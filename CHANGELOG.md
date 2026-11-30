@@ -89,6 +89,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Password prompts and the lock screen now wait for the fingerprint reader if kumaUI is still using it for an earlier check. A prompt opened soon after you unlocked with a password could send an empty password, and then stop trying the reader.
 - The lock screen can use a separate PAM service for fingerprints, `kuma-lock-touch`, if the system has one. Otherwise it uses `fingerprint-auth`, as before.
 - If the system cannot check a fingerprint, the lock screen no longer tries again every 5 seconds. It waits longer each time, up to a minute.
 - Password prompts no longer keep sending empty passwords when the system cannot check a fingerprint, or asks for a password after it. They stop trying the reader for that request, and you can still type your password.

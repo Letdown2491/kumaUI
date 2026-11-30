@@ -22,12 +22,12 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 
 use gpui::{
     App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    Render, SharedString, Window, WindowHandle,
+    Render, SharedString, Task, Window, WindowHandle,
     WindowOptions, div,
     layer_shell::KeyboardInteractivity,
     prelude::*,
@@ -158,6 +158,8 @@ struct Prompt {
     /// touch is over for this request, whichever account is chosen: an
     /// attempt failed in a way that trying again could repeat forever
     touch_stopped: bool,
+    /// waits for the reader, to start a touch attempt
+    touch_wait: Option<Task<()>>,
     /// how to kill the in-flight exchange (socket shutdown, or the
     /// setuid child): a typed password supersedes the listener
     cancel: Option<HelperCancel>,
@@ -196,6 +198,7 @@ impl Prompt {
     fn stop_touch(&mut self) {
         self.touch_stopped = true;
         self.finger_ready = false;
+        self.touch_wait = None;
     }
 }
 
@@ -275,6 +278,7 @@ impl PolkitState {
             finger: false,
             finger_ready: false,
             touch_stopped: false,
+            touch_wait: None,
             cancel: None,
             cancel_requested: false,
             cancelled: None,
@@ -296,6 +300,7 @@ impl PolkitState {
             return;
         };
         prompt.finger_ready = false;
+        prompt.touch_wait = None;
         if prompt.touch_stopped {
             return;
         }
@@ -317,7 +322,7 @@ impl PolkitState {
                 prompt.set_ready(ready);
                 let still_fresh = !prompt.busy && prompt.password.is_empty();
                 if prompt.finger_ready && still_fresh {
-                    this.start_exchange(cx);
+                    this.start_touch(cx);
                 }
             });
         })
@@ -391,6 +396,7 @@ impl PolkitState {
                     // typing supersedes the fingerprint listener: the
                     // reader stops, the password path takes over
                     if typed {
+                        prompt.touch_wait = None;
                         self.supersede_finger(cx);
                     }
                     cx.notify();
@@ -457,7 +463,54 @@ impl PolkitState {
             // typed over the fingerprint attempt: kill it, then submit
             self.supersede_finger(cx);
         }
-        self.start_exchange(cx);
+        if empty {
+            self.start_touch(cx);
+        } else {
+            self.start_exchange(fingerprint::ReaderUse::start(), cx);
+        }
+    }
+
+    /// Start a touch attempt, once the reader is free. Started while it
+    /// is busy, PAM would skip it and ask for a password, and the empty
+    /// answer would end touch for this request.
+    fn start_touch(&mut self, cx: &mut Context<Self>) {
+        if !self.touch_waits(cx) {
+            return;
+        }
+        let Some(prompt) = self.prompt.as_mut() else {
+            return;
+        };
+        if prompt.note.is_none() {
+            prompt.note = Some(AuthNote::Status(READER_BUSY.into()));
+            cx.notify();
+        }
+        // replacing or dropping it ends the wait
+        prompt.touch_wait = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(fingerprint::READER_POLL).await;
+                if !this.update(cx, |this, cx| this.touch_waits(cx)).unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Start the touch attempt if the reader is free. True if it is still
+    /// wanted, but the reader is busy.
+    fn touch_waits(&mut self, cx: &mut Context<Self>) -> bool {
+        let wanted = self.prompt.as_ref().is_some_and(|prompt| {
+            prompt.finger_ready && !prompt.busy && prompt.password.is_empty()
+        });
+        if !wanted {
+            return false;
+        }
+        match fingerprint::ReaderUse::try_start() {
+            Some(reader) => {
+                self.start_exchange(reader, cx);
+                false
+            }
+            None => true,
+        }
     }
 
     /// Kill the in-flight fingerprint exchange: the helper dies now, the
@@ -484,7 +537,9 @@ impl PolkitState {
     /// fingerprint attempt, anything typed is the password one. The
     /// helper connection is made on the worker, and its cancel handle
     /// rides back so the card can supersede the exchange mid-flight.
-    fn start_exchange(&mut self, cx: &mut Context<Self>) {
+    /// `reader` is its use of the reader: even a typed password's PAM
+    /// stack may start with it.
+    fn start_exchange(&mut self, reader: fingerprint::ReaderUse, cx: &mut Context<Self>) {
         let Some(prompt) = self.prompt.as_mut() else {
             return;
         };
@@ -540,9 +595,15 @@ impl PolkitState {
                     // several failed attempts, each otherwise a
                     // residue copy)
                     let mut password = password;
-                    let end = run_pump(&cookie, &candidate.name, &password, &note_tx, &cancel_tx);
+                    let started = Instant::now();
+                    let (end, asked) =
+                        run_pump(&cookie, &candidate.name, &password, &note_tx, &cancel_tx);
                     password.zeroize();
-                    end
+                    match cut_off_at(&end, asked, started) {
+                        Some(last_used) => reader.cut_off(last_used),
+                        None => drop(reader),
+                    }
+                    (end, asked)
                 })
                 .await;
             let _ = this.update(cx, |state, cx| state.pump_finished(generation, end, asked, cx));
@@ -632,7 +693,7 @@ impl PolkitState {
                                     && prompt.password.is_empty()
                                     && prompt.cancelled != Some(generation)
                                 {
-                                    this.start_exchange(cx);
+                                    this.start_touch(cx);
                                 }
                             });
                         })
@@ -1145,6 +1206,8 @@ enum PumpEnd {
 struct Asked {
     /// a finger
     finger: bool,
+    /// when it last did
+    finger_at: Option<Instant>,
     /// something else, after a finger: the reader is done, and the stack
     /// wants a password
     other_after_finger: bool,
@@ -1173,6 +1236,22 @@ fn after_touch(end: &PumpEnd, asked: Asked, cancelled: bool) -> AfterTouch {
         _ => AfterTouch::Stop,
     }
 }
+
+/// When an exchange last used the reader, if it ended without PAM
+/// finishing. The helper does not notice, and keeps the reader until its
+/// check times out. Once PAM asks for something else after a finger, or
+/// answers, the reader is free.
+fn cut_off_at(end: &PumpEnd, asked: Asked, started: Instant) -> Option<Instant> {
+    match end {
+        PumpEnd::Broke(_) if !asked.other_after_finger => {
+            Some(asked.finger_at.unwrap_or(started))
+        }
+        _ => None,
+    }
+}
+
+/// What the card says while it waits to use the reader.
+const READER_BUSY: &str = "Fingerprint reader busy. Type your password.";
 
 /// Where distros put the setuid helper (Fedora ships the first).
 const HELPER_BINARIES: [&str; 2] = [
@@ -1405,6 +1484,7 @@ fn pump_lines<R: std::io::Read, W: std::io::Write>(
                 let finger = fingerprint::finger_prompt(&text);
                 if finger {
                     asked.finger = true;
+                    asked.finger_at = Some(Instant::now());
                 } else if asked.finger {
                     asked.other_after_finger = true;
                 }
@@ -1870,8 +1950,8 @@ mod tests {
     #[test]
     fn a_cancelled_touch_does_not_stop_the_next_one() {
         let broke = PumpEnd::Broke("the helper closed the connection".into());
-        let reader = Asked { finger: true, other_after_finger: false };
-        let both = Asked { finger: true, other_after_finger: true };
+        let reader = Asked { finger: true, ..Asked::default() };
+        let both = Asked { finger: true, other_after_finger: true, ..Asked::default() };
         for asked in [Asked::default(), reader] {
             assert_eq!(after_touch(&broke, asked, true), AfterTouch::Nothing);
             assert_eq!(after_touch(&broke, asked, false), AfterTouch::Stop);
@@ -1895,6 +1975,7 @@ mod tests {
             finger: false,
             finger_ready: false,
             touch_stopped: false,
+            touch_wait: None,
             cancel: None,
             cancel_requested: false,
             cancelled: None,
@@ -1914,6 +1995,22 @@ mod tests {
         }
         prompt.password.push_str("opensesame");
         assert!(prompt.can_attempt());
+    }
+
+    #[test]
+    fn only_a_cut_off_check_keeps_the_reader() {
+        let started = Instant::now();
+        let asked_at = started + Duration::from_secs(3);
+        let broke = PumpEnd::Broke("the helper closed the connection".into());
+        let reader = Asked { finger: true, finger_at: Some(asked_at), ..Asked::default() };
+        // cut off before it asked: it may be about to
+        assert_eq!(cut_off_at(&broke, Asked::default(), started), Some(started));
+        assert_eq!(cut_off_at(&broke, reader, started), Some(asked_at));
+        // PAM is past the reader, or done
+        let past = Asked { other_after_finger: true, ..reader };
+        assert_eq!(cut_off_at(&broke, past, started), None);
+        assert_eq!(cut_off_at(&PumpEnd::Failure, reader, started), None);
+        assert_eq!(cut_off_at(&PumpEnd::Success, reader, started), None);
     }
 
     #[test]

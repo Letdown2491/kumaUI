@@ -119,6 +119,26 @@ Whether they reach faillock's count has not been tested.
 6. **The polkit helper gets 90 s, as greetd does**, so a typed password
    behind the reader is still sent.
 
+## Correction: one reader (2026-11-30)
+
+Only one check can use the reader, and pam_fprintd does not notice when
+its caller gives up. So after a typed password unlocks the screen, or
+replaces a polkit touch attempt, the old check keeps the reader for up
+to 30 s. A polkit touch attempt started in that time fell through to the
+password prompt and gave it an empty answer, which then ended touch for
+the request. This was seen on the laptop, in fprintd's log ("Device was
+already claimed"). The other way round, a lock screen attempt never
+asked for a finger, so its waits grew.
+
+The shell now counts its own uses of the reader (`ReaderUse`), and a
+touch attempt waits until they end. A typed password never waits, but it
+is counted, as its PAM stack may use the reader. A use ends when its
+PAM exchange does. Once a polkit exchange on the helper socket is cut
+off, its helper's end cannot be seen, so that use ends 35 s after its
+last finger prompt. A check cut off before it asked is counted from its
+start. Other programs' uses cannot be seen, so a touch attempt can still
+find the reader busy. The rules above then apply.
+
 ## Consequences
 
 - Enrolled machines unlock by touch at all three surfaces; machines

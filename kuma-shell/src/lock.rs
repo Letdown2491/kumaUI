@@ -552,13 +552,27 @@ impl LockState {
             if !usable || !this.update(cx, |this, _| holds(this)).unwrap_or(false) {
                 return;
             }
-            loop {
+            'attempts: loop {
+                // a check that another lock or a password prompt started
+                // may still have the reader
+                let reader = loop {
+                    if let Some(reader) = fingerprint::ReaderUse::try_start() {
+                        break reader;
+                    }
+                    cx.background_executor().timer(fingerprint::READER_POLL).await;
+                    if !this.update(cx, |this, _| holds(this)).unwrap_or(false) {
+                        break 'attempts;
+                    }
+                };
                 let user = user.clone();
                 let (note_tx, note_rx) = smol::channel::unbounded::<String>();
                 let asked = Arc::new(AtomicBool::new(false));
                 let saw = asked.clone();
-                let attempt = cx
-                    .background_spawn(async move { authenticate_fingerprint(&user, note_tx, saw) });
+                let attempt = cx.background_spawn(async move {
+                    let result = authenticate_fingerprint(&user, note_tx, saw);
+                    drop(reader);
+                    result
+                });
                 // the module's finger prompts land on the surface while
                 // the attempt runs ("place your finger on the
                 // fingerprint reader"); only while locked, so a password
