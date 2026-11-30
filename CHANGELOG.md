@@ -32,6 +32,8 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- The lock screen has a new look: a bigger clock, your name, an unlock button, and a lighter wallpaper that darkens only as much as its text needs. Messages no longer move anything.
+- Password prompts have a clear title, Cancel and Continue buttons, and a list to choose an account from. They also say when Caps Lock is on.
 - Settings is wider, with each page's name beside its icon, and short pages fit their contents. There are 7 pages instead of 11.
 - The Widgets and Ordering pages are one Widgets page, which shows what is on the bar in order. Add a widget to the section you choose, drag widgets to reorder or move them, or remove one with its ×. Displays are named, such as Icon and text.
 - Settings uses clearer words, such as Gap from the screen edge instead of Offset, and four corner buttons replace TL, TR, BL, and BR. Reload the settings file is on the About page instead of Wallpapers.
@@ -87,6 +89,11 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Backspace works in password prompts.
+- With a fingerprint reader, password prompts no longer say "checking…" while they wait for a touch, and changing the account changes whose fingerprint they check.
+- Pressing Enter in an empty password prompt without a fingerprint reader no longer sends an empty password over and over.
+- Password prompts no longer freeze the shell while they wait for a touch, on systems without polkit's helper socket.
+- Password prompts show the system's own reason for refusing a password, such as a locked account, instead of replacing it.
 - The lock screen is a real session lock, held by the compositor. It stays locked if kuma-shell crashes or restarts, and the lock screen comes back when kuma-shell does. A display connected while locked is covered too, and compositor shortcuts stop unless they are allowed while locked. Before, a crash removed the lock. Notifications and the volume and brightness messages no longer show while locked.
 - Lock and unlock requests that arrive together keep their order, so a lock right after an unlock is no longer lost.
 - Panels no longer open while the screen is locked. The launcher used to open over the lock screen, where it could start an app without a password.

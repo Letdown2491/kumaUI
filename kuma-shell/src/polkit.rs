@@ -26,17 +26,22 @@ use std::time::Duration;
 
 
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
     Render, SharedString, Window, WindowHandle,
     WindowOptions, div,
     layer_shell::KeyboardInteractivity,
     prelude::*,
     px, rgb, rgba,
 };
+use kuma_platform::design::{
+    RADIUS_CONTROL, RADIUS_INNER, RADIUS_SURFACE, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XL, SPACE_XS,
+    TEXT_BODY, TEXT_HEADING, TEXT_TITLE,
+};
 use smol::channel::{Sender, bounded, unbounded};
 use zbus::zvariant::{OwnedValue, Value};
 use zeroize::Zeroize;
 
+use crate::auth_ui::{self, icon};
 use crate::fingerprint;
 use crate::lock::{AuthNote, LockState};
 
@@ -138,6 +143,8 @@ struct Prompt {
     message: String,
     candidates: Vec<Candidate>,
     chosen: usize,
+    /// the list of accounts is open
+    choosing: bool,
     password: String,
     /// set while a helper exchange is in flight
     busy: bool,
@@ -163,6 +170,14 @@ struct Prompt {
     /// final status
     finished: Option<u64>,
     reply: Sender<Outcome>,
+}
+
+impl Prompt {
+    /// Whether a password is being checked. The fingerprint listener is
+    /// busy too, but leaves the field free for typing.
+    fn checking(&self) -> bool {
+        self.busy && !self.finger
+    }
 }
 
 impl Drop for Prompt {
@@ -232,6 +247,7 @@ impl PolkitState {
             message: request.message,
             candidates,
             chosen: 0,
+            choosing: false,
             password: String::new(),
             busy: false,
             finger: false,
@@ -245,18 +261,33 @@ impl PolkitState {
             reply: request.reply,
         });
         cx.notify();
-        // the fingerprint listener starts with the card: a touch should
-        // be enough, no enter first (GNOME's convention). Started only
-        // when the hardware can carry one, probed off the UI thread.
-        let user = self.prompt.as_ref().unwrap().candidates[0].name.clone();
+        self.listen(cx);
+        true
+    }
+
+    /// Start the fingerprint listener for the chosen account: a touch
+    /// should be enough, no enter first (GNOME's convention). Started only
+    /// when the hardware can carry one, probed off the UI thread.
+    fn listen(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.prompt.as_mut() else {
+            return;
+        };
+        prompt.finger_ready = false;
+        let cookie = prompt.cookie.clone();
+        let user = prompt.candidates[prompt.chosen].name.clone();
+        let probed = user.clone();
         cx.spawn(async move |this, cx| {
             let ready = cx
-                .background_spawn(async move { fingerprint::available(&user) })
+                .background_spawn(async move { fingerprint::available(&probed) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let Some(prompt) = this.prompt.as_mut() else {
                     return;
                 };
+                // another request, or another account, by now
+                if prompt.cookie != cookie || prompt.candidates[prompt.chosen].name != user {
+                    return;
+                }
                 prompt.finger_ready = ready;
                 let still_fresh = !prompt.busy && prompt.password.is_empty();
                 if ready && still_fresh {
@@ -265,7 +296,6 @@ impl PolkitState {
             });
         })
         .detach();
-        true
     }
 
     /// `CancelAuthentication` from polkitd: the caller went away.
@@ -313,70 +343,65 @@ impl PolkitState {
     }
 
     /// Key routing from the prompt surface (the lock field's shape, plus
-    /// escape to dismiss and arrows to cycle the identity).
+    /// escape to dismiss and arrows to change the account).
     fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        let Some(prompt) = self.prompt.as_mut() else {
+            return;
+        };
         match keystroke.key.as_str() {
+            "escape" | "enter" if prompt.choosing => self.toggle_accounts(cx),
             "escape" => self.dismiss(cx),
             "enter" => self.attempt(cx),
-            "left" => self.cycle(-1, cx),
-            "right" => self.cycle(1, cx),
+            "left" | "up" => self.cycle(-1, cx),
+            "right" | "down" => self.cycle(1, cx),
             "tab" => {}
-            // paste: a long credential is typed once, by the password
-            // manager (the lock field's shape includes its paste arm)
-            "v" if keystroke.modifiers.control || keystroke.modifiers.platform => {
-                if let Some(text) = crate::paste::pasted_text(cx) {
-                    self.supersede_finger(cx);
-                    if let Some(prompt) = self.prompt.as_mut() {
-                        prompt.password.push_str(&text);
-                        prompt.note = None;
-                        cx.notify();
-                    }
-                }
-            }
-            // kill line: a fat-fingered paste starts over
-            "u" if keystroke.modifiers.control || keystroke.modifiers.platform => {
-                if let Some(prompt) = self.prompt.as_mut()
-                    && !prompt.password.is_empty()
-                {
-                    prompt.password.clear();
+            // a password is being checked
+            _ if prompt.checking() => {}
+            _ => {
+                if crate::typing::edit(&mut prompt.password, keystroke, cx) {
                     prompt.note = None;
+                    let typed = !prompt.password.is_empty();
+                    // typing supersedes the fingerprint listener: the
+                    // reader stops, the password path takes over
+                    if typed {
+                        self.supersede_finger(cx);
+                    }
                     cx.notify();
                 }
             }
-            // Insert the typed character, not the key name (ADR-0007, as
-            // on the lock screen): shift+a reports key "a" with key_char
-            // "A"; with modifiers held the key is a shortcut, not input.
-            _ if !keystroke.modifiers.control
-                && !keystroke.modifiers.alt
-                && !keystroke.modifiers.platform
-                && !keystroke.modifiers.function =>
-            {
-                if let Some(character) = keystroke.key_char.as_deref() {
-                    // typing supersedes the fingerprint listener: the
-                    // reader stops, the password path takes over
-                    self.supersede_finger(cx);
-                    if let Some(prompt) = self.prompt.as_mut() {
-                        prompt.password.push_str(character);
-                        prompt.note = None;
-                        cx.notify();
-                    }
-                }
-            }
-            _ => {}
+        }
+    }
+
+    fn toggle_accounts(&mut self, cx: &mut Context<Self>) {
+        if let Some(prompt) = self.prompt.as_mut() {
+            prompt.choosing = !prompt.choosing;
+            cx.notify();
         }
     }
 
     fn cycle(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let Some(prompt) = self.prompt.as_ref() else {
+            return;
+        };
+        let n = prompt.candidates.len() as i32;
+        self.choose(((prompt.chosen as i32 + delta + n) % n) as usize, cx);
+    }
+
+    /// Change the account. The listener is for one account, so it starts
+    /// again for the one shown.
+    fn choose(&mut self, chosen: usize, cx: &mut Context<Self>) {
         let Some(prompt) = self.prompt.as_mut() else {
             return;
         };
-        if prompt.candidates.len() > 1 {
-            let n = prompt.candidates.len() as i32;
-            prompt.chosen = ((prompt.chosen as i32 + delta + n) % n) as usize;
-            prompt.note = None;
-            cx.notify();
+        if prompt.chosen == chosen || prompt.checking() {
+            return;
         }
+        prompt.chosen = chosen;
+        prompt.note = None;
+        self.supersede_finger(cx);
+        self.listen(cx);
+        cx.notify();
     }
 
     /// Enter pressed. The empty field is the fingerprint attempt: the
@@ -392,6 +417,11 @@ impl PolkitState {
             return;
         };
         let empty = prompt.password.is_empty();
+        if empty && !prompt.finger_ready {
+            // no reader, so this would only send an empty password, and
+            // the listener's retry would keep sending it
+            return;
+        }
         if prompt.busy {
             if empty || !prompt.finger {
                 // the listener (or a password exchange) already runs;
@@ -450,16 +480,16 @@ impl PolkitState {
         let (cancel_tx, cancel_rx) = unbounded::<HelperCancel>();
         cx.spawn(async move |this, cx| {
             while let Ok(cancel) = cancel_rx.recv().await {
-                let _ = this.update(cx, |this, _| {
-                    let Some(prompt) = this.prompt.as_mut() else {
-                        return;
-                    };
-                    if prompt.generation == generation {
+                let _ = this.update(cx, |this, _| match this.prompt.as_mut() {
+                    Some(prompt) if prompt.generation == generation => {
                         prompt.cancel = Some(cancel.clone());
                         if prompt.cancel_requested {
                             cancel.cancel();
                         }
                     }
+                    // its card closed, or a newer exchange took over,
+                    // before this one could be cancelled
+                    _ => cancel.cancel(),
                 });
             }
         })
@@ -500,6 +530,12 @@ impl PolkitState {
         };
         if prompt.generation == generation && prompt.finished != Some(generation) {
             let is_error = note.is_error;
+            if prompt.finger && !is_error && fingerprint::waiting(&note.text) {
+                // the card says this itself
+                prompt.note = None;
+                cx.notify();
+                return;
+            }
             let text = note_text(note);
             prompt.note = Some(if is_error {
                 AuthNote::Failure(text)
@@ -562,8 +598,9 @@ impl PolkitState {
                         })
                         .detach();
                     }
-                } else {
-                    prompt.note = Some(AuthNote::Failure("authentication failed".into()));
+                } else if !matches!(prompt.note, Some(AuthNote::Failure(_))) {
+                    // PAM's own reason, such as a locked account, says more
+                    prompt.note = Some(AuthNote::Failure("Wrong password. Try again.".into()));
                 }
                 cx.notify();
             }
@@ -578,7 +615,7 @@ impl PolkitState {
                 if was_cancelled {
                     prompt.note = None;
                 } else if !prompt.finger {
-                    prompt.note = Some(AuthNote::Failure("the authentication helper failed".into()));
+                    prompt.note = Some(AuthNote::Failure("The password could not be checked.".into()));
                 }
                 cx.notify();
             }
@@ -590,7 +627,7 @@ impl PolkitState {
 /// exclusive, so the field needs no focus widget: the surface's key
 /// listener routes everything (lock-screen style). Clicks outside are
 /// deliberately ignored (GNOME behaves the same): dismissal is escape or
-/// the cancel row, never a stray click.
+/// Cancel, never a stray click.
 pub struct PromptView {
     state: Entity<PolkitState>,
     focus_handle: FocusHandle,
@@ -614,50 +651,165 @@ impl Focusable for PromptView {
     }
 }
 
-impl Render for PromptView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl PromptView {
+    /// The account, as a list to choose from if there is more than one.
+    fn accounts(&self, prompt: &Prompt) -> gpui::AnyElement {
         let theme = crate::theme::current();
-        let (message, busy, note, candidates, chosen, password_len, finger_ready) = self
-            .state
-            .read(cx)
-            .prompt
-            .as_ref()
-            .map(|prompt| {
-                (
-                    prompt.message.clone(),
-                    prompt.busy,
-                    prompt.note.clone(),
-                    prompt.candidates.clone(),
-                    prompt.chosen,
-                    prompt.password.chars().count(),
-                    prompt.finger_ready,
-                )
-            })
-            .unwrap_or((String::new(), false, None, Vec::new(), 0, 0, false));
-        // the red border means the exchange failed: status text from
-        // the fingerprint reader never wears it
-        let failed = matches!(note, Some(AuthNote::Failure(_)));
-
-        let field: SharedString = if busy {
-            "checking…".into()
-        } else if password_len == 0 {
-            "type your password".into()
-        } else {
-            "•".repeat(password_len).into()
-        };
-
-        let picking = candidates.len() > 1;
-        let picker = |id: &'static str, delta: i32| {
-            let state = self.state.clone();
+        let name = prompt.candidates[prompt.chosen].name.clone();
+        if prompt.candidates.len() == 1 {
+            return div()
+                .flex()
+                .gap_1()
+                .child(div().text_color(rgb(theme.text_dim)).child("Account:"))
+                .child(name)
+                .into_any_element();
+        }
+        let state = self.state.clone();
+        let row = |id: gpui::ElementId, height: f32| {
             div()
                 .id(id)
-                .px_2()
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    state.update(cx, |state, cx| state.cycle(delta, cx));
-                })
-                .text_color(rgb(theme.text_dim))
-                .child(if delta < 0 { "<" } else { ">" })
+                .h(px(height))
+                .flex_none()
+                .px(px(SPACE_MD))
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(theme.surface_hover)))
         };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(SPACE_SM))
+            .child(
+                row("polkit-account".into(), 44.)
+                    .rounded(px(RADIUS_INNER))
+                    .bg(rgb(theme.surface))
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |state, cx| state.toggle_accounts(cx));
+                    })
+                    .child(format!("Account: {name}"))
+                    .child(icon("icons/chevron-down.svg", 16., theme.text)),
+            )
+            .when(prompt.choosing, |el| {
+                el.child(
+                    div()
+                        .id("polkit-accounts")
+                        .max_h(px(208.))
+                        .overflow_y_scroll()
+                        .p_1()
+                        .flex()
+                        .flex_col()
+                        .rounded(px(RADIUS_INNER))
+                        .bg(rgb(theme.inset))
+                        .children(prompt.candidates.iter().enumerate().map(|(ix, candidate)| {
+                            let chosen = ix == prompt.chosen;
+                            let state = self.state.clone();
+                            row(("polkit-account", ix).into(), 40.)
+                                .rounded(px(RADIUS_CONTROL))
+                                .when(chosen, |row| row.bg(rgb(theme.surface)))
+                                .on_click(move |_, _, cx| {
+                                    state.update(cx, |state, cx| {
+                                        state.choose(ix, cx);
+                                        state.toggle_accounts(cx);
+                                    });
+                                })
+                                .child(candidate.name.clone())
+                                .when(chosen, |row| {
+                                    row.child(icon("icons/check.svg", 16., theme.accent))
+                                })
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for PromptView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = crate::theme::current();
+        let caps_on = window.capslock().on;
+        let card = self.state.read(cx).prompt.as_ref().map(|prompt| {
+            let typed = prompt.password.chars().count();
+            let checking = prompt.checking();
+            let ready = typed > 0 && !checking;
+            let reader_waiting = prompt.finger_ready && prompt.busy && prompt.finger;
+            // red means the exchange failed: status text from the
+            // fingerprint reader never wears it
+            let failed = matches!(prompt.note, Some(AuthNote::Failure(_)));
+            let status = auth_ui::status(prompt.note.as_ref(), caps_on, reader_waiting);
+            let button = |id: &'static str, label: &'static str, bg: u32, text: u32| {
+                div()
+                    .id(id)
+                    .h(px(44.))
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(RADIUS_INNER))
+                    .bg(rgb(bg))
+                    .text_color(rgb(text))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label)
+            };
+            let (bg, text) = if ready {
+                (theme.accent, theme.accent_text)
+            } else {
+                (theme.surface, theme.text_dim)
+            };
+            let cancel = self.state.clone();
+            let submit = self.state.clone();
+            div()
+                .w(px(CARD_WIDTH))
+                .p(px(SPACE_XL))
+                .flex()
+                .flex_col()
+                .gap(px(SPACE_LG))
+                .rounded(px(RADIUS_SURFACE))
+                .bg(rgba(theme.panel_bg))
+                .text_size(px(TEXT_BODY))
+                .text_color(rgb(theme.text))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(SPACE_XS))
+                        .child(
+                            div()
+                                .text_size(px(TEXT_TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Password needed"),
+                        )
+                        .child(div().text_size(px(TEXT_HEADING)).child(prompt.message.clone())),
+                )
+                .child(self.accounts(prompt))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(SPACE_SM))
+                        .child(auth_ui::password_field(typed, checking, failed))
+                        .child(auth_ui::status_line(status)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(SPACE_SM))
+                        .child(
+                            button("polkit-cancel", "Cancel", theme.surface, theme.text)
+                                .cursor_pointer()
+                                .hover(|style| style.bg(rgb(theme.surface_hover)))
+                                .on_click(move |_, _, cx| {
+                                    cancel.update(cx, |state, cx| state.dismiss(cx));
+                                }),
+                        )
+                        .child(button("polkit-continue", "Continue", bg, text).when(ready, |el| {
+                            el.cursor_pointer().on_click(move |_, _, cx| {
+                                submit.update(cx, |state, cx| state.attempt(cx));
+                            })
+                        })),
+                )
+        });
 
         div()
             .id("polkit")
@@ -670,114 +822,11 @@ impl Render for PromptView {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.state
                     .update(cx, |state, cx| state.handle_key(event, cx));
+                // for the caps-lock line, as on the lock screen
+                cx.notify();
             }))
-            .child(
-                div()
-                    .w(px(CARD_WIDTH))
-                    .px_5()
-                    .py_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .rounded_xl()
-                    .bg(rgba(theme.panel_bg))
-                    .border_1()
-                    .border_color(rgb(theme.divider))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .text_color(rgb(theme.text))
-                            .child(message.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap_2()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme.text_dim))
-                            .when(picking, |row| {
-                                let name = candidates
-                                    .get(chosen)
-                                    .map(|candidate| candidate.name.clone())
-                                    .unwrap_or_default();
-                                row.child(picker("picker-prev", -1))
-                                    .child(
-                                        div()
-                                            .text_color(rgb(theme.text))
-                                            .child(SharedString::from(format!(
-                                                "authenticate as {name}"
-                                            ))),
-                                    )
-                                    .child(picker("picker-next", 1))
-                            })
-                            .when(!picking && !candidates.is_empty(), |row| {
-                                row.child(SharedString::from(format!(
-                                    "authenticating as {}",
-                                    candidates[0].name
-                                )))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("polkit-password")
-                            .flex()
-                            .items_center()
-                            .w_full()
-                            .px_4()
-                            .py_2()
-                            .rounded_xl()
-                            .bg(rgba(theme.inset))
-                            .border_1()
-                            .border_color(rgb(if failed {
-                                crate::theme::URGENT
-                            } else {
-                                theme.divider
-                            }))
-                            .text_size(px(13.))
-                            .text_color(rgb(if busy || password_len == 0 {
-                                theme.text_dim
-                            } else {
-                                theme.text
-                            }))
-                            .child(field),
-                    )
-                    .when(note.is_none() && finger_ready, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(theme.text_dim))
-                                .child(if busy {
-                                    "listening to the fingerprint reader; type a password to use that instead"
-                                } else {
-                                    "the fingerprint reader is listening, or type a password"
-                                }),
-                        )
-                    })
-                    .when_some(note, |el, note| {
-                        let text = match &note {
-                            AuthNote::Status(text) | AuthNote::Failure(text) => text.clone(),
-                        };
-                        el.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(theme.text_dim))
-                                .child(text),
-                        )
-                    })
-                    .child({
-                        let state = self.state.clone();
-                        div()
-                            .id("polkit-cancel")
-                            .text_size(px(11.))
-                            .text_color(rgb(theme.text_dim))
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                state.update(cx, |state, cx| state.dismiss(cx));
-                            })
-                            .child("cancel (esc)")
-                    }),
-            )
+            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
+            .children(card)
     }
 }
 
@@ -1090,18 +1139,19 @@ impl HelperCancel {
     /// Reap the setuid child after a natural end (its stdout closed, or
     /// the timeout wrapper fired): no zombie. The socket arm has
     /// nothing to reap.
+    ///
+    /// Only the worker may call this, as it waits for the helper. It was
+    /// once done on drop too, so the card's copy made the whole shell
+    /// wait for a touch.
     fn reap(&self) {
-        if let HelperCancel::Child(slot) = self
-            && let Some(mut child) = slot.lock().unwrap().take()
-        {
+        let HelperCancel::Child(slot) = self else {
+            return;
+        };
+        // not held during the wait, or cancelling would wait too
+        let child = slot.lock().unwrap().take();
+        if let Some(mut child) = child {
             let _ = child.wait();
         }
-    }
-}
-
-impl Drop for HelperCancel {
-    fn drop(&mut self) {
-        self.reap();
     }
 }
 
@@ -1663,8 +1713,21 @@ mod tests {
         let started = std::time::Instant::now();
         cancel.cancel();
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
-        // a second cancel (or a drop) on a reaped slot is a no-op
+        // a second cancel on a reaped slot is a no-op
         cancel.cancel();
+    }
+
+    #[test]
+    fn dropping_a_cancel_handle_leaves_the_helper_running() {
+        // the card's copies are dropped on the UI thread, which must not
+        // wait for a helper that is waiting for a touch
+        let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let slot = Arc::new(Mutex::new(Some(child)));
+        let started = std::time::Instant::now();
+        drop(HelperCancel::Child(slot.clone()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(slot.lock().unwrap().is_some());
+        HelperCancel::Child(slot).cancel();
     }
 
     #[test]

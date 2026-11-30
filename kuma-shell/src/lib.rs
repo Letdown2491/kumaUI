@@ -1,3 +1,4 @@
+pub mod auth_ui;
 pub mod app_watch;
 pub mod audio_devices;
 pub mod audio_events;

@@ -34,6 +34,13 @@ pub fn finger_prompt(text: &str) -> bool {
     lower.contains("finger") || lower.contains("timed out")
 }
 
+/// Whether the reader is only waiting for a first touch. The surfaces
+/// have their own words for that.
+pub fn waiting(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    lower.starts_with("place your") && !lower.contains("again")
+}
+
 /// The user the availability probe asks about: the process owner
 /// (`USER`, else `LOGNAME`). Empty when neither is set, which callers
 /// treat as fingerprint-unavailable.
@@ -115,7 +122,15 @@ pub fn available(user: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::finger_prompt;
+    use super::{finger_prompt, waiting};
+
+    #[test]
+    fn only_the_first_prompt_means_waiting() {
+        assert!(waiting("Place your finger on the fingerprint reader"));
+        assert!(!waiting("Place your finger on the reader again"));
+        assert!(!waiting("Verification timed out"));
+        assert!(!waiting("Password: "));
+    }
 
     #[test]
     fn finger_prompts_are_classified_and_secrets_are_not() {

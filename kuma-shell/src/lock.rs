@@ -21,13 +21,20 @@ use zeroize::Zeroize;
 use gpui::{
     App, AppContext, Context, DisplayId, Entity, FocusHandle, Focusable, KeyDownEvent,
     ObjectFit, Render, RenderImage, SessionLockEvent, SharedString, Window,
-    WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div, img,
+    FontWeight, WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, black, div,
+    img,
     layer_shell::KeyboardInteractivity,
     prelude::*,
-    px, rgb, rgba,
+    px, relative, rgb, rgba,
 };
 use smol::channel::{Receiver, Sender, unbounded};
 
+use kuma_platform::color::contrast;
+use kuma_platform::design::{
+    MIN_CONTRAST, RADIUS_CONTROL, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS, TEXT_HEADING, TEXT_TITLE,
+};
+
+use crate::auth_ui::{icon, password_field, status_line};
 use crate::fingerprint;
 use crate::imaging;
 use crate::settings::Settings;
@@ -240,7 +247,7 @@ impl AuthError {
     /// machine's failures, the terse conventional one for a rejection.
     fn surface_text(&self) -> String {
         match self {
-            AuthError::Rejected => "wrong password".to_string(),
+            AuthError::Rejected => "Wrong password. Try again.".to_string(),
             AuthError::Systemic(description) => {
                 let description = description.trim();
                 if description.is_empty() {
@@ -312,7 +319,13 @@ pub struct LockState {
     busy: bool,
     /// The last attempt's failure, or the fingerprint listener's status.
     message: Option<AuthNote>,
+    /// Set while a touch on the fingerprint reader would unlock.
+    reader_waiting: bool,
+    /// Whose password it is.
+    name: SharedString,
     wallpaper: Option<Arc<RenderImage>>,
+    /// How much the wallpaper is darkened, from 0 to 1.
+    dim: f32,
     wallpaper_path: Option<std::path::PathBuf>,
     surfaces: Vec<(DisplayId, WindowHandle<LockView>)>,
     settings: Entity<Settings>,
@@ -328,7 +341,10 @@ impl LockState {
             password: String::new(),
             busy: false,
             message: None,
+            reader_waiting: false,
+            name: SharedString::default(),
             wallpaper: None,
+            dim: MIN_DIM,
             wallpaper_path: None,
             surfaces: Vec::new(),
             settings,
@@ -347,6 +363,9 @@ impl LockState {
         self.password.zeroize();
         self.busy = false;
         self.message = None;
+        self.reader_waiting = false;
+        let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+        self.name = display_name(&passwd, &fingerprint::current_user()).into();
         cx.notify();
 
         // under the lock surfaces nothing else should be open
@@ -357,13 +376,22 @@ impl LockState {
         let path = self.settings.read(cx).background.current_path();
         if self.wallpaper_path.as_deref() != Some(path.as_path()) {
             self.wallpaper = None;
+            self.dim = MIN_DIM;
             self.wallpaper_path = Some(path.clone());
             cx.spawn(async move |this, cx| {
-                let image = cx
-                    .background_spawn(async move { imaging::decode_file(&path).map(Arc::new) })
+                let text = crate::theme::current().text;
+                let decoded = cx
+                    .background_spawn(async move {
+                        let image = imaging::decode_file(&path)?;
+                        let dim = dim_for(brightness(image.as_bytes(0)?), text);
+                        Some((Arc::new(image), dim))
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    this.wallpaper = image;
+                    if let Some((image, dim)) = decoded {
+                        this.wallpaper = Some(image);
+                        this.dim = dim;
+                    }
                     cx.notify();
                 });
             })
@@ -429,17 +457,27 @@ impl LockState {
                 cx.spawn(async move |cx| {
                     while let Ok(text) = note_rx.recv().await {
                         let _ = relay_this.update(cx, |this, cx| {
-                            if this.locked {
-                                this.message = Some(AuthNote::Status(text.into()));
-                                cx.notify();
+                            if !this.locked {
+                                return;
                             }
+                            this.reader_waiting = fingerprint::waiting(&text);
+                            if !this.reader_waiting {
+                                this.message = Some(AuthNote::Status(text.into()));
+                            } else if matches!(this.message, Some(AuthNote::Status(_))) {
+                                this.message = None;
+                            }
+                            cx.notify();
                         });
                     }
                 })
                 .detach();
                 let result = attempt.await;
                 let (still_locked, verified) = this
-                    .update(cx, |this, _| (this.locked, result.is_ok()))
+                    .update(cx, |this, cx| {
+                        this.reader_waiting = false;
+                        cx.notify();
+                        (this.locked, result.is_ok())
+                    })
                     .unwrap_or((false, false));
                 if verified && still_locked {
                     // the finger verified: same road a typed password
@@ -514,48 +552,15 @@ impl LockState {
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
             "enter" => self.attempt(cx),
-            "backspace" => {
-                self.password.pop();
-                self.message = None;
-                cx.notify();
-            }
-            "tab" => {}
-            // paste: a 40-char vault password is typed once, by the
-            // password manager. A lock screen already trusts the
-            // session's clipboard as far as it trusts its keyboard.
-            "v" if keystroke.modifiers.control || keystroke.modifiers.platform => {
-                if let Some(text) = crate::paste::pasted_text(cx) {
-                    self.password.push_str(&text);
+            // everything else: the field's own keys. Pasting is allowed, as
+            // a lock screen already trusts the session's clipboard as far
+            // as it trusts its keyboard.
+            _ => {
+                if crate::typing::edit(&mut self.password, keystroke, cx) {
                     self.message = None;
                     cx.notify();
                 }
             }
-            // kill line: a fat-fingered paste starts over
-            "u" if keystroke.modifiers.control || keystroke.modifiers.platform => {
-                if !self.password.is_empty() {
-                    self.password.clear();
-                    self.message = None;
-                    cx.notify();
-                }
-            }
-            // Insert the typed character, not the key name: shift+a and
-            // caps-lock+a both report key "a" with key_char "A", a composed
-            // accent reports a dead-key name with key_char "á", and space
-            // reports key "space" with key_char " ". Shift is the one
-            // modifier that still yields text; with the others the key is
-            // a shortcut, not input.
-            _ if !keystroke.modifiers.control
-                && !keystroke.modifiers.alt
-                && !keystroke.modifiers.platform
-                && !keystroke.modifiers.function =>
-            {
-                if let Some(character) = keystroke.key_char.as_deref() {
-                    self.password.push_str(character);
-                    self.message = None;
-                    cx.notify();
-                }
-            }
-            _ => {}
         }
     }
 
@@ -567,7 +572,7 @@ impl LockState {
             .or_else(|_| std::env::var("LOGNAME"))
             .unwrap_or_default();
         if user.is_empty() {
-            self.message = Some(AuthNote::Failure("no user to authenticate".into()));
+            self.message = Some(AuthNote::Failure("There is no user to unlock for.".into()));
             cx.notify();
             return;
         }
@@ -641,14 +646,46 @@ impl Render for LockView {
         );
         let date = now.format("%A, %B %e").to_string();
 
-        let field: SharedString = if busy {
-            "checking…".into()
-        } else if password_len == 0 {
-            "type your password".into()
-        } else {
-            "•".repeat(password_len).into()
-        };
+        let theme = crate::theme::current();
+        let name = state.name.clone();
+        let dim = state.dim;
+        let failed = matches!(message, Some(AuthNote::Failure(_)));
+        let reader_waiting = state.reader_waiting && !busy && password_len == 0;
+        let status = crate::auth_ui::status(message.as_ref(), caps_on, reader_waiting);
+        let ready = password_len > 0 && !busy;
+        let unlock = div()
+            .id("lock-unlock")
+            .size(px(36.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(RADIUS_CONTROL))
+            .bg(rgb(if ready { theme.accent } else { theme.surface }))
+            .when(ready, |button| {
+                let state = self.state.clone();
+                button
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| state.update(cx, |state, cx| state.attempt(cx)))
+            })
+            .child(icon(
+                "icons/arrow-right.svg",
+                18.,
+                if ready { theme.accent_text } else { theme.text_dim },
+            ));
 
+        // each part has its own place, so a message never moves the rest
+        let part = |top: f32| {
+            div()
+                .absolute()
+                .top(relative(top))
+                .left_0()
+                .w_full()
+                .px(px(SPACE_LG))
+                .flex()
+                .flex_col()
+                .items_center()
+        };
         div()
             .id("lock")
             .size_full()
@@ -658,11 +695,13 @@ impl Render for LockView {
                 this.state
                     .update(cx, |state, cx| state.handle_key(event, cx));
                 // a repaint picks up the caps-lock state the platform
-                // just refreshed (the field's hint reads it at render);
+                // just refreshed (the line under the field reads it);
                 // one notify per keydown on a lock surface is nothing
                 cx.notify();
             }))
+            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .bg(rgb(0x11111B))
+            .text_color(rgb(theme.text))
             .when_some(wallpaper, |el, image| {
                 el.child(
                     img(gpui::ImageSource::Render(image))
@@ -671,73 +710,94 @@ impl Render for LockView {
                         .absolute(),
                 )
             })
-            .child(div().absolute().size_full().bg(rgba(0x000000B4)))
+            .child(div().absolute().size_full().bg(black().opacity(dim)))
             .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_4()
-                    .child(div().text_size(px(64.)).text_color(rgb(crate::theme::current().text)).child(time))
+                part(0.19)
+                    .gap(px(SPACE_XS))
                     .child(
                         div()
-                            .text_size(px(14.))
-                            .text_color(rgb(crate::theme::current().text_dim))
-                            .child(date),
+                            .text_size(px(96.))
+                            .line_height(px(104.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(time),
                     )
+                    .child(div().text_size(px(TEXT_TITLE)).child(date)),
+            )
+            .child(
+                part(0.62)
+                    .gap(px(SPACE_MD))
                     .child(
                         div()
-                            .id("lock-password")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(280.))
-                            .px_4()
-                            .py_2()
-                            .rounded_xl()
-                            .bg(rgba(crate::theme::current().panel_bg))
-                            .border_1()
-                            .border_color(rgb(if matches!(message, Some(AuthNote::Failure(_))) {
-                                crate::theme::URGENT
-                            } else {
-                                crate::theme::current().divider
-                            }))
-                            .text_size(px(13.))
-                            .text_color(rgb(if busy || password_len == 0 {
-                                crate::theme::current().text_dim
-                            } else {
-                                crate::theme::current().text
-                            }))
-                            .child(field),
+                            .text_size(px(TEXT_HEADING))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
                     )
-                    .when(caps_on, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(crate::theme::current().text_dim))
-                                .child("caps lock is on"),
-                        )
-                    })
-                    .when_some(message, |el, message| {
-                        let (text, is_failure) = match &message {
-                            AuthNote::Status(text) => (text.clone(), false),
-                            AuthNote::Failure(text) => (text.clone(), true),
-                        };
-                        el.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(if is_failure {
-                                    crate::theme::URGENT
-                                } else {
-                                    crate::theme::current().text_dim
-                                }))
-                                .child(text),
-                        )
-                    }),
+                    .child(
+                        password_field(password_len, busy, failed)
+                            .w(px(320.))
+                            .child(unlock),
+                    )
+                    .child(
+                        status_line(status)
+                            .max_w(px(480.))
+                            .px(px(SPACE_SM))
+                            .rounded(px(RADIUS_CONTROL))
+                            // red alone is hard to read on a picture
+                            .when(failed, |line| line.bg(rgba(theme.panel_bg))),
+                    ),
             )
     }
+}
+
+/// The least the wallpaper is darkened, and the most.
+const MIN_DIM: f32 = 0.45;
+const MAX_DIM: f32 = 0.75;
+
+/// How bright a picture's bright parts are, from its BGRA pixels: 95% of
+/// it is darker. An average would miss a bright sky.
+fn brightness(bgra: &[u8]) -> u8 {
+    let pixels = bgra.len() / 4;
+    let step = (pixels / 20_000).max(1);
+    let mut counts = [0usize; 256];
+    let mut total = 0;
+    for pixel in bgra.chunks_exact(4).step_by(step) {
+        let [b, g, r] = [pixel[0], pixel[1], pixel[2]].map(u32::from);
+        counts[((r * 54 + g * 183 + b * 19) >> 8) as usize] += 1;
+        total += 1;
+    }
+    let mut seen = 0;
+    for (level, count) in counts.iter().enumerate() {
+        seen += count;
+        if total > 0 && seen * 100 >= total * 95 {
+            return level as u8;
+        }
+    }
+    0
+}
+
+/// How much to darken a picture that bright for the text on it to be read.
+fn dim_for(brightness: u8, text: u32) -> f32 {
+    let readable = |dim: f32| {
+        let level = (f32::from(brightness) * (1. - dim)) as u32;
+        contrast(text, level << 16 | level << 8 | level) >= MIN_CONTRAST
+    };
+    let mut dim = MIN_DIM;
+    while dim < MAX_DIM && !readable(dim) {
+        dim += 0.01;
+    }
+    dim.min(MAX_DIM)
+}
+
+/// A user's full name, or the login name without one.
+fn display_name(passwd: &str, user: &str) -> String {
+    passwd
+        .lines()
+        .map(|line| line.split(':').collect::<Vec<_>>())
+        .find(|fields| fields[0] == user)
+        .and_then(|fields| fields.get(4)?.split(',').next().map(str::trim))
+        .filter(|name| !name.is_empty())
+        .unwrap_or(user)
+        .to_owned()
 }
 
 /// One lock surface: fullscreen on its display, and opaque. It is part of
@@ -1030,7 +1090,7 @@ async fn run_lock_listener(tx: Sender<LockEvent>, hint_rx: Receiver<bool>) -> an
 
 #[cfg(test)]
 mod tests {
-    use super::{has_auth_stack, uncovered, AuthError, FingerConversation,
+    use super::{MAX_DIM, MIN_DIM, brightness, dim_for, display_name, has_auth_stack, uncovered, AuthError, FingerConversation,
         PasswordConversation};
     use std::ffi::CString;
 
@@ -1105,6 +1165,32 @@ mod tests {
     }
 
     #[test]
+    fn bright_wallpapers_are_darkened_more() {
+        let text = crate::theme::TEXT;
+        assert_eq!(dim_for(0, text), MIN_DIM);
+        assert_eq!(dim_for(120, text), MIN_DIM);
+        let white = dim_for(255, text);
+        assert!(white > MIN_DIM && white < MAX_DIM, "{white}");
+        // a bright tenth of the picture counts, a few pixels do not
+        let mut pixels = vec![0u8; 400];
+        assert_eq!(brightness(&pixels), 0);
+        pixels[..8].fill(255);
+        assert_eq!(brightness(&pixels), 0);
+        pixels[..40].fill(255);
+        assert_eq!(brightness(&pixels), 255);
+        assert_eq!(brightness(&[]), 0);
+    }
+
+    #[test]
+    fn the_name_is_the_full_one_when_there_is_one() {
+        let passwd = "sam:x:1000:1000:Sam Doe,Room 1:/home/sam:/bin/bash\nalex:x:1001:1001::/home/alex:/bin/sh\n";
+        assert_eq!(display_name(passwd, "sam"), "Sam Doe");
+        assert_eq!(display_name(passwd, "alex"), "alex");
+        assert_eq!(display_name(passwd, "nobody"), "nobody");
+        assert_eq!(display_name("", "sam"), "sam");
+    }
+
+    #[test]
     fn every_display_gets_one_lock_surface() {
         // all of them at first, then only ones that connect
         assert_eq!(uncovered(&[1, 2], &[]), [1, 2]);
@@ -1119,7 +1205,7 @@ mod tests {
     #[test]
     fn the_surface_reads_rejections_as_typos_and_machine_failures_honestly() {
         // a rejection is the terse conventional line, unchanged
-        assert_eq!(AuthError::Rejected.surface_text(), "wrong password");
+        assert_eq!(AuthError::Rejected.surface_text(), "Wrong password. Try again.");
         // a machine failure says what broke, PAM's own text
         assert_eq!(
             AuthError::Systemic("Account expired".into()).surface_text(),
