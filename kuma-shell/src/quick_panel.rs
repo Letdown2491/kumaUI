@@ -459,8 +459,16 @@ impl QuickPanelView {
                     .gap(px(design::SPACE_SM))
                     .child(div().flex_1().min_w_0().children(battery.map(battery_line)))
                     .child(
+                        // named: a gear alone went unnoticed. The bar's button
+                        // is the sliders, so a gear always means Settings
                         square_button("quick-all-settings", "icons/gear.svg")
-                            .tooltip(kit::text_tooltip("All settings".into()))
+                            .w_auto()
+                            .px(px(design::SPACE_MD))
+                            .gap(px(design::SPACE_SM))
+                            .text_size(px(design::TEXT_BODY))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(crate::theme::current().text))
+                            .child("All settings")
                             .on_click(|_, _, cx| {
                                 crate::panel::switch_panel(PanelKind::Settings, cx)
                             }),

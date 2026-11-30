@@ -587,7 +587,7 @@ impl PanelKind {
 }
 
 /// The seam every panel consumer talks to. Lives as a gpui Global so views in
-/// any window (scrim clicks, escape keys, the bar's gear) reach the same host.
+/// any window (scrim clicks, escape keys, the bar's buttons) reach the same host.
 /// Borrowing rule: the global is only held in short blocks, never across a
 /// call that also needs `cx`.
 pub struct PanelHost {

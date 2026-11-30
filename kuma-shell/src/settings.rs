@@ -23,7 +23,7 @@ pub enum WidgetKind {
     /// them needs attention.
     System,
     /// The network, volume and battery in one button, which opens
-    /// quick settings and stands in for the gear.
+    /// quick settings and stands in for its button.
     Status,
     Cpu,
     Ram,
@@ -1054,7 +1054,7 @@ impl Default for Settings {
         }
         // The shipped arrangement: apps and workspaces on the left, the
         // clock alone in the center, and the status cluster on the right
-        // (tray, notifications, volume, internet, battery), the gear
+        // (tray, notifications, volume, internet, battery), the button
         // after it as the bar's last element. Simple and fully
         // functional out of the box; a user's first settings commit
         // takes over from there.
@@ -1160,9 +1160,9 @@ impl Settings {
     /// The built-in kinds placed on the bar, first seen, all sections.
     /// The sysmon poll gates its expensive passes on this: a pass
     /// feeding no placed widget is subprocess work for nobody.
-    /// Whether the gear ends the bar. The Status widget opens the same
-    /// panel, so the gear makes way for it.
-    pub fn shows_gear(&self) -> bool {
+    /// Whether the quick settings button ends the bar. The Status widget opens the same
+    /// panel, so the button makes way for it.
+    pub fn shows_quick_settings(&self) -> bool {
         self.bar.quick_settings && !self.placed_builtin_kinds().contains(&WidgetKind::Status)
     }
 
@@ -2136,19 +2136,19 @@ kind = \"nostr\"
     }
 
     #[test]
-    fn the_gear_makes_way_for_the_status_widget() {
+    fn the_quick_settings_button_makes_way_for_the_status_widget() {
         let mut settings = Settings::default();
-        assert!(settings.shows_gear());
+        assert!(settings.shows_quick_settings());
         settings.bar.left.push(WidgetConfig {
             kind: WidgetRef::Builtin(WidgetKind::Status),
             mode: WidgetMode::Icon,
         });
-        assert!(!settings.shows_gear());
+        assert!(!settings.shows_quick_settings());
         // and returns when the widget goes, unless it was turned off
         settings.bar.left.pop();
-        assert!(settings.shows_gear());
+        assert!(settings.shows_quick_settings());
         settings.bar.quick_settings = false;
-        assert!(!settings.shows_gear());
+        assert!(!settings.shows_quick_settings());
     }
 
     #[test]

@@ -368,8 +368,8 @@ impl Render for ShellBar {
                 .when_some(sharing_state(self, cx), |el, (casts, what)| {
                     el.child(sharing_indicator(&casts, &what, cx, tooltips_on))
                 })
-                .when(self.settings.read(cx).shows_gear(), |el| {
-                    el.child(gear_button(cx, tooltips_on))
+                .when(self.settings.read(cx).shows_quick_settings(), |el| {
+                    el.child(quick_settings_button(cx, tooltips_on))
                 }),
         );
 
@@ -2248,9 +2248,9 @@ fn sharing_indicator(
         )
 }
 
-fn gear_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Stateful<Div> {
+fn quick_settings_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Stateful<Div> {
     div()
-        .id("settings-gear")
+        .id("quick-settings-button")
         .cursor_pointer()
         .when(tooltips_on, |el| {
             el.tooltip(text_tooltip("Quick settings".into()))
@@ -2261,7 +2261,7 @@ fn gear_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Stateful<Div>
         }))
         .child(
             svg()
-                .path("icons/gear.svg")
+                .path("icons/sliders.svg")
                 .size(px(16.))
                 .text_color(rgb(crate::theme::current().text)),
         )

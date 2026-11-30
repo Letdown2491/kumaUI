@@ -690,7 +690,7 @@ impl SettingsView {
             .child(kit::setting_row("Rounded corners", self.corner_toggles(cx)))
             .child(crate::controls::toggle_row(
                 "toggle-quick-settings",
-                "icons/gear.svg",
+                "icons/sliders.svg",
                 "Quick settings button",
                 bar.quick_settings,
                 cx.listener(|this, _, _, cx| {

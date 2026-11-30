@@ -31,7 +31,7 @@ pub enum Request {
     /// keybind's and the app grid's road. An offer must come with a
     /// URI; a hand coming from a keybind has none.
     NostrPanel,
-    /// Toggle the quick settings panel, as the bar's gear does.
+    /// Toggle the quick settings panel, as the bar's button does.
     QuickSettings,
     /// The settings keybind's road: toggle the
     /// settings panel. The road out of the KUMA_DEBUG_OPEN_SETTINGS
