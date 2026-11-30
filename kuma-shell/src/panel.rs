@@ -191,6 +191,8 @@ pub enum PanelPlacement {
         y: f32,
         dock: crate::settings::DockPosition,
         offset: f32,
+        /// Where the dock starts along its edge, and its length.
+        span: (f32, f32),
     },
 }
 
@@ -441,7 +443,7 @@ impl PanelKind {
                 .into(),
             PanelKind::Launcher => cx
                 .new(|cx| {
-                    crate::launcher::LauncherView::new(window, cx, geometry)
+                    crate::launcher::LauncherView::new(settings, window, cx, geometry)
                 })
                 .into(),
             PanelKind::Calendar => cx
@@ -557,7 +559,10 @@ impl PanelKind {
                 .into(),
             PanelKind::DockMenu => {
                 let context = cx.global::<PanelHost>().dock_menu();
-                cx.new(|cx| crate::dock::DockMenuView::new(context, settings, window, cx, geometry))
+                let session = cx.global::<PanelHost>().niri.clone();
+                cx.new(|cx| {
+                    crate::dock::DockMenuView::new(context, settings, session, cx, geometry)
+                })
                     .into()
             }
             PanelKind::TrayMenu => {
@@ -823,9 +828,10 @@ pub fn toggle_panel_at(
     y: f32,
     dock: crate::settings::DockPosition,
     offset: f32,
+    span: (f32, f32),
     cx: &mut App,
 ) {
-    cx.global_mut::<PanelHost>().placement = PanelPlacement::At { x, y, dock, offset };
+    cx.global_mut::<PanelHost>().placement = PanelPlacement::At { x, y, dock, offset, span };
     open_panel(kind, Some(output.to_owned()), cx);
 }
 
@@ -1096,7 +1102,7 @@ fn drawer_origin(
                 .min((content_right - width).max(0.));
             (x, bar_y)
         }
-        PanelPlacement::At { x, y, dock, offset } => match dock {
+        PanelPlacement::At { x, y, dock, offset, .. } => match dock {
             // horizontal dock: menu above/below it, centered on the cell
             crate::settings::DockPosition::Bottom => {
                 ((x - width / 2.).max(0.).min(on_screen_right), hang_above(offset))
@@ -1114,6 +1120,48 @@ fn drawer_origin(
             ),
         },
     }
+}
+
+/// A dock menu's placement in screen coordinates. The dock sits inside
+/// the space the bar takes: past it on the same edge, and for a side
+/// dock, starting below a top bar.
+fn past_the_bar(placement: PanelPlacement, bar: BarGeometry) -> PanelPlacement {
+    use crate::settings::{BarPosition, DockPosition};
+    let PanelPlacement::At { x, mut y, dock, mut offset, mut span } = placement else {
+        return placement;
+    };
+    match (dock, bar.position) {
+        (DockPosition::Top, BarPosition::Top) | (DockPosition::Bottom, BarPosition::Bottom) => {
+            offset += bar.bar_edge;
+        }
+        (DockPosition::Left | DockPosition::Right, BarPosition::Top) => {
+            y += bar.bar_edge;
+            span.0 += bar.bar_edge;
+        }
+        _ => {}
+    }
+    PanelPlacement::At { x, y, dock, offset, span }
+}
+
+/// Where a dock menu can join its dock: moved, if it has to be, so both
+/// coves meet the dock's straight edge. None when it is too long for
+/// that. Bar panels always join.
+fn joined(placement: PanelPlacement, width: f32, height: f32) -> Option<PanelPlacement> {
+    let PanelPlacement::At { mut x, mut y, dock, offset, span } = placement else {
+        return Some(placement);
+    };
+    let (center, length) = if dock.is_horizontal() {
+        (&mut x, width)
+    } else {
+        (&mut y, height)
+    };
+    let first = span.0 + CORNER_RADIUS + length / 2.;
+    let last = span.0 + span.1 - CORNER_RADIUS - length / 2.;
+    if first > last {
+        return None;
+    }
+    *center = center.clamp(first, last);
+    Some(PanelPlacement::At { x, y, dock, offset, span })
 }
 
 /// The body inside a drawer's rect: what is left between the coves,
@@ -1170,14 +1218,15 @@ pub fn chrome(
     let (drawer_left, drawer_top, cove_side, attached) = {
         let host = cx.global::<PanelHost>();
         let bar = host.bar();
-        let attached = host.settings.read(cx).bar.attach_panels;
         let viewport = window.viewport_size();
-        let (left, top) = if attached {
-            drawer_origin(host.placement, bar, viewport, width, height)
-        } else {
-            detached_origin(host.placement, bar, viewport, geometry)
+        let placement = past_the_bar(host.placement, bar);
+        let joined = joined(placement, width, height)
+            .filter(|_| host.settings.read(cx).bar.attach_panels);
+        let (left, top) = match joined {
+            Some(placement) => drawer_origin(placement, bar, viewport, width, height),
+            None => detached_origin(placement, bar, viewport, geometry),
         };
-        (left, top, cove_side_for(host.placement, bar.position), attached)
+        (left, top, cove_side_for(placement, bar.position), joined.is_some())
     };
     // map the input region to the body rect: the cove slivers at the
     // attachment edge stay click-through, so the exclusion runs along
@@ -1243,7 +1292,9 @@ pub fn chrome(
                 .left(px(drawer_left))
                 .w(px(width))
                 .h(px(height))
-                .px(px(cove))
+                // the coves run along the attachment edge
+                .px(px(inset_x))
+                .py(px(inset_y))
                 .child(content),
         )
 }
@@ -1322,6 +1373,47 @@ mod tests {
     }
 
     #[test]
+    fn dock_menus_allow_for_the_bar() {
+        use crate::settings::{BarPosition, DockPosition};
+        let at = |dock| PanelPlacement::At { x: 500., y: 300., dock, offset: 64., span: (200., 400.) };
+        let moved = |dock, position| {
+            let bar = BarGeometry { bar_edge: 40., position, ..BarGeometry::default() };
+            let PanelPlacement::At { y, offset, span, .. } = past_the_bar(at(dock), bar) else {
+                unreachable!();
+            };
+            (y, offset, span.0)
+        };
+        assert_eq!(moved(DockPosition::Top, BarPosition::Top), (300., 104., 200.));
+        assert_eq!(moved(DockPosition::Bottom, BarPosition::Bottom), (300., 104., 200.));
+        assert_eq!(moved(DockPosition::Bottom, BarPosition::Top), (300., 64., 200.));
+        assert_eq!(moved(DockPosition::Left, BarPosition::Top), (340., 64., 240.));
+        assert_eq!(moved(DockPosition::Right, BarPosition::Bottom), (300., 64., 200.));
+    }
+
+    #[test]
+    fn a_dock_menu_joins_only_a_dock_it_fits() {
+        use crate::settings::DockPosition;
+        let join = |x, y, dock, length| {
+            let at = PanelPlacement::At { x, y, dock, offset: 64., span: (500., length) };
+            joined(at, 212., 150.).map(|placement| match placement {
+                PanelPlacement::At { x, y, .. } => (x, y),
+                _ => unreachable!(),
+            })
+        };
+        // in the middle it stays, and near an end it moves in
+        assert_eq!(join(650., 9., DockPosition::Bottom, 300.), Some((650., 9.)));
+        assert_eq!(join(510., 9., DockPosition::Top, 300.), Some((622., 9.)));
+        assert_eq!(join(790., 9., DockPosition::Bottom, 300.), Some((678., 9.)));
+        // 212 and two corners is the shortest dock it joins
+        assert_eq!(join(600., 9., DockPosition::Bottom, 244.), Some((622., 9.)));
+        assert_eq!(join(600., 9., DockPosition::Bottom, 243.), None);
+        // a side dock goes by height
+        assert_eq!(join(9., 510., DockPosition::Left, 200.), Some((9., 591.)));
+        assert_eq!(join(9., 510., DockPosition::Right, 181.), None);
+        assert_eq!(joined(PanelPlacement::Bar, 9e9, 9e9), Some(PanelPlacement::Bar));
+    }
+
+    #[test]
     fn panel_surfaces_are_full_output_overlays() {
         // the surface carries no placement at all: all four edges, no
         // margins, and the client never resizes it (a size on an
@@ -1334,7 +1426,7 @@ mod tests {
                 x: 500.,
                 y: 20.,
                 dock: crate::settings::DockPosition::Bottom,
-                offset: 72.,
+                offset: 72., span: (0., 4000.)
             },
         ] {
             let _ = &placement;
@@ -1401,7 +1493,7 @@ mod tests {
     fn a_detached_dock_menu_keeps_its_gap_on_every_side_of_the_screen() {
         use crate::settings::DockPosition;
         let body = |dock, x, y| {
-            let placement = PanelPlacement::At { x, y, dock, offset: 64. };
+            let placement = PanelPlacement::At { x, y, dock, offset: 64. , span: (0., 4000.)};
             detached_body(placement, BarGeometry::default())
         };
         assert_eq!(body(DockPosition::Bottom, 640., 10.).3, 720. - 72.);
@@ -1466,7 +1558,7 @@ mod tests {
             x: 0.,
             y: 0.,
             dock,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         // a top bar: bar panels cove up, but a bottom dock's menu must
         // cove down toward the dock
@@ -1667,7 +1759,7 @@ mod tests {
             x: 500.,
             y: 20.,
             dock: crate::settings::DockPosition::Bottom,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         assert_eq!(
             origin(placement, BarGeometry::default(), (1000., 800.), 180., 96.),
@@ -1679,7 +1771,7 @@ mod tests {
             x: 500.,
             y: 20.,
             dock: crate::settings::DockPosition::Top,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         assert_eq!(
             origin(placement, BarGeometry::default(), (1000., 800.), 180., 96.),
@@ -1691,7 +1783,7 @@ mod tests {
             x: 20.,
             y: 600.,
             dock: crate::settings::DockPosition::Left,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         assert_eq!(
             origin(placement, BarGeometry::default(), (1000., 1080.), 180., 96.),
@@ -1703,7 +1795,7 @@ mod tests {
             x: 20.,
             y: 600.,
             dock: crate::settings::DockPosition::Right,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         assert_eq!(
             origin(placement, BarGeometry::default(), (1000., 1080.), 180., 96.),
@@ -1719,7 +1811,7 @@ mod tests {
             x: 990.,
             y: 20.,
             dock: crate::settings::DockPosition::Bottom,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         assert_eq!(
             origin(placement, BarGeometry::default(), (1000., 800.), 180., 96.),
@@ -1732,7 +1824,7 @@ mod tests {
             x: 20.,
             y: 1050.,
             dock: crate::settings::DockPosition::Left,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         assert_eq!(
             origin(placement, BarGeometry::default(), (1000., 1080.), 180., 96.),

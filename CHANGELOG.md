@@ -6,6 +6,8 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Added
 
+- The dock's menu lists the app's open windows, its own shortcuts (such as New Private Window), New window, and Close window or Close all windows. Windows that match no app have a menu too.
+- Right-click an app in the launcher to open it, or to pin it to the dock or unpin it.
 - In the dock, middle-click opens a new window, scrolling switches between an app's windows, and a red dot marks an app that wants attention.
 - A System widget that combines CPU, memory, temperature, and disk. It is one icon until something needs attention, then says what, such as "Memory 93%". CPU, memory, and disk warn after 10 seconds at 90% or more, and clear at 85% or less. The CPU temperature warns a little below the limit its sensor names, or at 90°C when it names none, and clears 5°C lower. Choose icon+text on the Widgets page to always show the CPU and memory numbers. A click opens one panel for all four, with any problem at the top and a button for the system monitor when it is installed. Add it on the Widgets page: existing bars do not change, and the separate widgets stay.
 - The quick settings button at the end of the bar can be turned off, on the Bar page in Settings. It stays on until you turn it off. Without it, `kuma-shell msg quick-settings` opens the panel.
@@ -20,6 +22,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- The dock's menu fits its contents. One too long to join the dock opens as a separate card. It used to stick out past the end of a small dock.
 - Clicking an app in the dock goes to the window you used last, and each further click to its next one. It used to start from the oldest. A dot shows for each open window, up to three, and a bar marks the app in use.
 - Until you change the dock's pins, it shows the first installed terminal (Higuma first), the first installed browser (Zen first), and Koguma, and follows what is installed. It used to choose once, could not choose Higuma or Zen, and kept an empty list if it found nothing. Pins you already have stay as they are.
 - The dock shows an app as soon as it is installed. It used to look only when an open window matched no app it knew.
@@ -45,6 +48,8 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- The bar always takes the screen edge, with the dock inside it. At startup the dock came first, so with both at the top, panels covered the bar, and beside a side dock, the bar did not run the full width.
+- The dock's menu opens in the right place when the bar is on the same edge or the dock is on a side. A side dock's menu no longer has its text too high, and tooltips no longer cover the menu.
 - The shell notices right away when a window or workspace wants attention, or no longer does, on niri. It used to wait until something else about it changed.
 - Dock pins stay when an app moves to another folder, its file changes between upper and lower case, or another copy of it is used more. Pins are saved by app ID instead of by path, and existing ones are converted. An app that is not installed stays pinned, dimmed, with Remove from dock in its menu. It used to disappear.
 - Moving a dock pin one place to the right, or to the end, works. Dropping an app on one that is not pinned no longer pins it.

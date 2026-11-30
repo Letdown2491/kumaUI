@@ -227,6 +227,7 @@ pub fn ensure(cx: &mut App) {
             Err(err) => surface_error(&err.to_string(), cx),
         }
     }
+    let mut new_bars = Vec::new();
     for (name, display_id) in missing_bars {
         let SurfaceDeps {
             niri,
@@ -253,6 +254,7 @@ pub fn ensure(cx: &mut App) {
             Ok(handle) => {
                 let host = cx.global_mut::<SurfaceHost>();
                 host.bar.insert(name.clone(), *handle);
+                new_bars.push(name.clone());
                 host.bar_position = Some(config.position);
                 host.last_error = None;
                 log::info!("surfaces: bar opened on {name}");
@@ -269,7 +271,7 @@ pub fn ensure(cx: &mut App) {
         let deps = SurfaceHost::deps(cx);
         (deps.niri, deps.settings)
     };
-    crate::dock::ensure(&niri, &settings, cx);
+    crate::dock::ensure(&niri, &settings, &new_bars, cx);
 }
 
 /// Run the watch: heartbeat the survey every tick, recreating whatever

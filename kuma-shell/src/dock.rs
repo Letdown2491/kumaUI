@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Bounds, Context, Div, DisplayId, Entity, ImageSource, Render, SharedString,
+    App, AppContext, Bounds, Context, Div, DisplayId, Entity, ImageSource, Render,
     Window, WindowHandle, WindowOptions, div, img,
     layer_shell::{Anchor, Layer},
     point,
@@ -17,7 +17,10 @@ use gpui::{
 };
 
 use crate::imaging::IconImage;
-use crate::launcher::{AppEntry, launch_app, launch_new_window, load_apps_by_id};
+use crate::launcher::{
+    AppEntry, launch_action, launch_app, launch_new_window, load_apps_by_id,
+};
+use crate::panel_kit as kit;
 use crate::scroll::{ScrollSteps, Swipe};
 use crate::surfaces::display_key;
 use crate::session::{SessionState, SessionWindow};
@@ -370,8 +373,15 @@ impl DockHost {
     }
 
     fn close(&mut self, cx: &mut Context<Self>) {
-        for (_, window) in std::mem::take(&mut self.windows) {
-            if let Err(err) = window.update(cx, |_, window, _| window.remove_window()) {
+        let outputs: Vec<String> = self.windows.keys().cloned().collect();
+        self.close_on(&outputs, cx);
+    }
+
+    fn close_on(&mut self, outputs: &[String], cx: &mut Context<Self>) {
+        for output in outputs {
+            if let Some(window) = self.windows.remove(output)
+                && let Err(err) = window.update(cx, |_, window, _| window.remove_window())
+            {
                 log::error!("closing dock window failed: {err:#}");
             }
         }
@@ -401,20 +411,32 @@ pub fn run(niri: Entity<SessionState>, settings: Entity<Settings>, cx: &mut App)
             position: DockPosition::default(),
         }
     });
-    cx.set_global(DockHostGlobal(host.clone()));
-    let _ = host.update(cx, |host, cx| host.sync(&niri, &settings, cx));
+    // the windows open with the first surfaces check, after the bar's
+    cx.set_global(DockHostGlobal(host));
 }
 
 /// The surfaces watch's dock arm: re-run the sync, which no-ops while
 /// the window is alive and recreates it when it died with its output.
-pub fn ensure(niri: &Entity<SessionState>, settings: &Entity<Settings>, cx: &mut App) {
+///
+/// The compositor gives the screen edge to whichever surface came first,
+/// and panels are placed as if that is the bar. So the dock on an output
+/// with a new bar is opened again, behind it.
+pub fn ensure(
+    niri: &Entity<SessionState>,
+    settings: &Entity<Settings>,
+    new_bars: &[String],
+    cx: &mut App,
+) {
     let Some(host) = cx
         .try_global::<DockHostGlobal>()
         .map(|global| global.0.clone())
     else {
         return;
     };
-    let _ = host.update(cx, |host, cx| host.sync(niri, settings, cx));
+    let _ = host.update(cx, |host, cx| {
+        host.close_on(new_bars, cx);
+        host.sync(niri, settings, cx)
+    });
 }
 
 /// The dock surface: a rounded card of entries centered on a stretched,
@@ -450,6 +472,9 @@ pub struct DockView {
     /// The card's last-known rect (offset along the stretch axis, length):
     /// gates the input region update.
     applied_card: Option<(f32, f32)>,
+    /// A menu was opened here: no tooltip until the pointer is back
+    /// from it, or it would cover the menu.
+    menu_open: bool,
     /// The scroll over the dock so far, by the app's key.
     scroll: ScrollSteps<String>,
 }
@@ -523,6 +548,7 @@ impl DockView {
             fruitless_scans: 0,
             last_unmatched: Vec::new(),
             applied_card: None,
+            menu_open: false,
             scroll: ScrollSteps::default(),
         }
     }
@@ -661,7 +687,14 @@ impl Render for DockView {
 
         let horizontal = position.is_horizontal();
 
-        div().id("dock").size_full().relative().child(
+        let menu_open = self.menu_open;
+        let back = cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| {
+            if this.menu_open && !crate::panel::is_open(&crate::panel::PanelKind::DockMenu, cx) {
+                this.menu_open = false;
+                cx.notify();
+            }
+        });
+        div().id("dock").size_full().relative().on_mouse_move(back).child(
             div()
                 .absolute()
                 .when(horizontal, |el| {
@@ -684,7 +717,7 @@ impl Render for DockView {
                 .children(
                     all_entries
                         .into_iter()
-                        .map(|entry| dock_icon(entry, &self.icons, position, cx)),
+                        .map(|entry| dock_icon(entry, &self.icons, position, !menu_open, cx)),
                 ),
         )
     }
@@ -705,111 +738,250 @@ fn launcher_entry() -> DockEntry {
 }
 
 /// The right-click target on a dock cell, consumed by [`DockMenuView`].
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct DockMenuContext {
     pub key: String,
     pub label: String,
     pub pinned: bool,
     /// The pinned app is not installed.
     pub missing: bool,
+    /// False for a window that matches no app.
+    pub can_pin: bool,
+    pub app: Option<AppEntry>,
+    /// Its windows when the menu opened. The menu's own surface can take
+    /// the focus, so the focused one is remembered too.
+    pub windows: Vec<u64>,
+    pub focused: Option<u64>,
     /// The pins on show when the menu opened.
     pub shown: Vec<String>,
 }
 
-/// The right-click menu on a dock cell: "Pin to dock" (or unpin) hanging
-/// beside the dock at the pointer. A small plain card (the toast's
-/// language): menus are transient, not drawers.
+/// What a dock menu's row does.
+#[derive(Clone, Debug, PartialEq)]
+enum MenuAct {
+    Focus(u64),
+    NewWindow,
+    /// One of the app's own shortcuts: its command.
+    Shortcut(String),
+    Pin,
+    Unpin,
+    Close(Vec<u64>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum MenuItem {
+    Divider,
+    Row { label: String, current: bool, act: MenuAct },
+}
+
+/// A dock menu's rows: the open windows, what the app can open, then
+/// what changes the dock or closes windows. `windows` is each open
+/// window's ID and title.
+fn menu_items(context: &DockMenuContext, windows: &[(u64, String)]) -> Vec<MenuItem> {
+    let row = |label: &str, act| MenuItem::Row { label: label.to_string(), current: false, act };
+    let open = windows
+        .iter()
+        .map(|(id, title)| MenuItem::Row {
+            label: title.clone(),
+            current: context.focused == Some(*id),
+            act: MenuAct::Focus(*id),
+        })
+        .collect();
+    let mut launch = Vec::new();
+    if let Some(app) = &context.app {
+        launch.push(row("New window", MenuAct::NewWindow));
+        // the app's own New window is the row above
+        for (name, exec) in &app.actions {
+            if Some(exec.as_str()) != app.new_window() {
+                launch.push(row(name, MenuAct::Shortcut(exec.clone())));
+            }
+        }
+    }
+    let mut manage = Vec::new();
+    if context.missing {
+        manage.push(row("Remove from dock", MenuAct::Unpin));
+    } else if context.pinned {
+        manage.push(row("Unpin from dock", MenuAct::Unpin));
+    } else if context.can_pin {
+        manage.push(row("Pin to dock", MenuAct::Pin));
+    }
+    let ids: Vec<u64> = windows.iter().map(|(id, _)| *id).collect();
+    match ids.len() {
+        0 => {}
+        1 => manage.push(row("Close window", MenuAct::Close(ids))),
+        _ => manage.push(row("Close all windows", MenuAct::Close(ids))),
+    }
+
+    let mut items = Vec::new();
+    for group in [open, launch, manage] {
+        if !items.is_empty() && !group.is_empty() {
+            items.push(MenuItem::Divider);
+        }
+        items.extend(group);
+    }
+    items
+}
+
+/// The narrowest and widest a menu gets, and the tallest before it
+/// scrolls.
+const MENU_MIN_WIDTH: f32 = 180.;
+const MENU_MAX_WIDTH: f32 = 320.;
+const MENU_MAX_HEIGHT: f32 = 480.;
+/// The mark beside the window in use.
+const CURRENT_MARK: f32 = 8.;
+
+/// The right-click menu on a dock cell, beside the dock at the pointer.
+/// It fits its rows, and joins the dock where there is room.
 pub struct DockMenuView {
     settings: Entity<Settings>,
+    session: Entity<SessionState>,
     context: Option<DockMenuContext>,
     geometry: crate::panel::PanelGeometry,
+    /// The measured height of the rows.
+    height: f32,
 }
 
 impl DockMenuView {
     pub fn new(
         context: Option<DockMenuContext>,
         settings: Entity<Settings>,
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        session: Entity<SessionState>,
+        cx: &mut Context<Self>,
         geometry: crate::panel::PanelGeometry,
     ) -> Self {
-        Self { settings, context, geometry }
+        // titles change and windows close while it is open
+        cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        Self { settings, session, context, height: geometry.height, geometry }
+    }
+
+    fn act(&self, act: &MenuAct, cx: &mut App) {
+        let Some(context) = &self.context else {
+            return;
+        };
+        let launched = match (act, &context.app) {
+            (MenuAct::NewWindow, Some(app)) => launch_new_window(app),
+            (MenuAct::Shortcut(exec), Some(app)) => launch_action(app, exec),
+            _ => Ok(()),
+        };
+        if let Err(err) = launched {
+            log::error!("launching {} failed: {err:#}", context.label);
+        }
+        match act {
+            MenuAct::Focus(id) => focus_window(*id, cx),
+            MenuAct::Pin => self.settings.update(cx, |settings, cx| {
+                settings.dock_pin(&context.key, &context.shown, cx);
+            }),
+            MenuAct::Unpin => self.settings.update(cx, |settings, cx| {
+                settings.dock_unpin(&context.key, &context.shown, cx);
+            }),
+            MenuAct::Close(ids) => {
+                let ids = ids.clone();
+                cx.background_spawn(async move {
+                    for id in ids {
+                        if let Err(err) = crate::session::close_window(id) {
+                            log::error!("close-window failed: {err:#}");
+                        }
+                    }
+                })
+                .detach();
+            }
+            MenuAct::NewWindow | MenuAct::Shortcut(_) => {}
+        }
+        crate::panel::close_panels(cx);
     }
 }
 
 impl Render for DockMenuView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // the host's drawer chrome: the card rides the shared panel
-        // surface at the placement rect, and the input region maps to it
-        let content = self.menu_content();
-        crate::panel::chrome(self.geometry, window, cx, content)
-    }
-}
+        let (title, items) = match &self.context {
+            Some(context) => {
+                let windows: Vec<(u64, String)> = self
+                    .session
+                    .read(cx)
+                    .windows()
+                    .into_iter()
+                    .filter(|window| context.windows.contains(&window.id))
+                    .map(|window| {
+                        let title = window.title.clone().filter(|title| !title.is_empty());
+                        (window.id, title.unwrap_or_else(|| context.label.clone()))
+                    })
+                    .collect();
+                let title = if context.missing {
+                    format!("{} (not installed)", context.label)
+                } else {
+                    context.label.clone()
+                };
+                (title, menu_items(context, &windows))
+            }
+            None => (String::new(), Vec::new()),
+        };
 
-impl DockMenuView {
-    fn menu_content(&mut self) -> gpui::AnyElement {
-        div()
+        // the widest line decides, and only window rows can have a mark
+        let mut text = kit::text_width(&title, design::TEXT_SMALL, window);
+        for item in &items {
+            if let MenuItem::Row { label, current, .. } = item {
+                let mark = if *current { CURRENT_MARK + design::SPACE_SM } else { 0. };
+                text = text.max(kit::text_width(label, design::TEXT_BODY, window) + mark);
+            }
+        }
+        let body = (text.ceil() + 2. * (design::SPACE_MD + kit::MENU_PADDING))
+            .clamp(MENU_MIN_WIDTH, MENU_MAX_WIDTH);
+        let coves = 2. * self.geometry.cove;
+        let horizontal = self.settings.read(cx).dock.position.is_horizontal();
+        self.geometry.width = if horizontal { body + coves } else { body };
+        self.geometry.height = if horizontal { self.height } else { self.height + coves };
+
+        let rows: Vec<gpui::AnyElement> = items
+            .into_iter()
+            .enumerate()
+            .map(|(index, item)| match item {
+                MenuItem::Divider => kit::menu_divider().into_any_element(),
+                MenuItem::Row { label, current, act } => {
+                    kit::menu_row(format!("dock-menu-{index}"), label)
+                        .when(current, |el| {
+                            el.child(
+                                div()
+                                    .flex_none()
+                                    .size(px(CURRENT_MARK))
+                                    .rounded_full()
+                                    .bg(rgb(crate::theme::current().accent)),
+                            )
+                        })
+                        .on_click(cx.listener(move |this, _, _, cx| this.act(&act, cx)))
+                        .into_any_element()
+                }
+            })
+            .collect();
+        let content = div()
             .id("dock-menu")
             .flex()
             .flex_col()
-            .p(px(4.))
-            .when_some(self.context.clone(), |el, context| {
-                let settings = self.settings.clone();
-                el.child(
-                    div()
-                        .text_size(px(design::TEXT_LABEL))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .px_2()
-                        .py_1()
-                        .truncate()
-                        .child(if context.missing {
-                            format!("{} (not installed)", context.label)
-                        } else {
-                            context.label
-                        }),
-                )
-                .child({
-                    let key = context.key.clone();
-                    let pinned = context.pinned;
-                    let shown = context.shown.clone();
-                    menu_row(
-                        if context.missing {
-                            "Remove from dock"
-                        } else if context.pinned {
-                            "Unpin from dock"
-                        } else {
-                            "Pin to dock"
-                        },
-                        move |cx| {
-                            settings.update(cx, |settings, cx| {
-                                if pinned {
-                                    settings.dock_unpin(&key, &shown, cx);
-                                } else {
-                                    settings.dock_pin(&key, &shown, cx);
-                                }
-                            });
-                            crate::panel::close_panels(cx);
-                        },
-                    )
-                })
-            })
-            .into_any_element()
+            .w(px(body))
+            .max_h(px(MENU_MAX_HEIGHT))
+            .overflow_y_scroll()
+            .p(px(kit::MENU_PADDING))
+            .child(
+                div()
+                    .flex_none()
+                    .px(px(design::SPACE_MD))
+                    .py(px(design::SPACE_XS))
+                    .text_size(px(design::TEXT_SMALL))
+                    .text_color(rgb(crate::theme::current().text_dim))
+                    .truncate()
+                    .child(title),
+            )
+            .children(rows);
+        let view = cx.weak_entity();
+        let measured = crate::panel::MeasureHeight::new(content, move |height, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                if (this.height - height).abs() > 0.5 {
+                    this.height = height;
+                    cx.notify();
+                }
+            });
+        });
+        crate::panel::chrome(self.geometry, window, cx, measured)
     }
-}
-
-/// One menu row: hover-tinted, click runs the action and closes the menu.
-fn menu_row(label: &'static str, on_click: impl Fn(&mut App) + 'static) -> gpui::Stateful<Div> {
-    div()
-        .id(SharedString::from(label.replace(' ', "-")))
-        .px_2()
-        .py_1p5()
-        .rounded(px(design::RADIUS_CONTROL))
-        .cursor_pointer()
-        .hover(|el| el.bg(rgb(crate::theme::current().surface)))
-        .text_size(px(design::TEXT_BODY))
-        .text_color(rgb(crate::theme::current().text))
-        .on_click(move |_, _, cx| on_click(cx))
-        .child(label)
 }
 
 /// Open the dock context menu beside the dock at the pointer. `x`/`y` are
@@ -821,6 +993,7 @@ pub fn open_dock_menu(
     x: f32,
     y: f32,
     dock: DockPosition,
+    span: (f32, f32),
     cx: &mut App,
 ) {
     cx.global_mut::<crate::panel::PanelHost>()
@@ -832,6 +1005,7 @@ pub fn open_dock_menu(
         y,
         dock,
         STRIP,
+        span,
         cx,
     );
 }
@@ -867,6 +1041,7 @@ fn dock_icon(
     entry: DockEntry,
     icons: &HashMap<String, Option<IconImage>>,
     dock: DockPosition,
+    tooltips: bool,
     cx: &mut Context<DockView>,
 ) -> gpui::Stateful<Div> {
     let missing = entry.is_missing();
@@ -891,6 +1066,7 @@ fn dock_icon(
     let aux_app = app.clone();
     let scroll_windows = windows.clone();
     let scroll_key = key.clone();
+    let menu_windows = windows.clone();
     // a window that matches no app has nothing to pin, by menu or drag
     let can_pin = app.is_some() || pinned;
     let click_app = app;
@@ -935,7 +1111,7 @@ fn dock_icon(
         .cursor_pointer()
         .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
         .when(focused, |el| el.bg(rgb(crate::theme::current().surface)))
-        .tooltip(crate::panel_kit::text_tooltip(tooltip.into()))
+        .when(tooltips, |el| el.tooltip(kit::text_tooltip(tooltip.into())))
         .on_click(cx.listener(move |this, _, _, cx| {
             if is_fixture {
                 crate::panel::toggle_panel_on(&this.output, crate::panel::PanelKind::Launcher, cx);
@@ -961,8 +1137,7 @@ fn dock_icon(
                 }
                 return;
             }
-            // raw unmatched entries have no desktop file to pin
-            if mouse.down.button != gpui::MouseButton::Right || !can_pin {
+            if mouse.down.button != gpui::MouseButton::Right || is_fixture {
                 return;
             }
             let context = DockMenuContext {
@@ -970,13 +1145,20 @@ fn dock_icon(
                 label: pin_label.clone(),
                 pinned: pin_pinned,
                 missing,
+                can_pin,
+                app: aux_app.clone(),
+                windows: menu_windows.clone(),
+                focused: focused_window,
                 shown: this.settings.read(cx).dock.shown_pins(&this.apps),
             };
             let (x, y) = (f32::from(event.position().x), f32::from(event.position().y));
             // the menu hangs beside the dock at the cell; which axis it
             // centers on depends on the dock's edge. The menu opens on
             // the dock's own output.
-            open_dock_menu(context, &this.output, x, y, pin_dock, cx);
+            let span = this.applied_card.unwrap_or_default();
+            open_dock_menu(context, &this.output, x, y, pin_dock, span, cx);
+            this.menu_open = true;
+            cx.notify();
         }))
         .on_scroll_wheel(cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
             let key = scroll_key.clone();
@@ -1082,6 +1264,51 @@ mod tests {
             is_urgent: false,
             focus_timestamp: None,
         }
+    }
+
+    #[test]
+    fn the_menu_offers_what_the_app_can_do() {
+        let mut web = app("/x/web.desktop", "Web", "web");
+        web.actions = vec![
+            ("New Window".into(), "web --new".into()),
+            ("New Private Window".into(), "web --private".into()),
+        ];
+        let context = DockMenuContext {
+            key: "web".into(),
+            label: "Web".into(),
+            pinned: false,
+            missing: false,
+            can_pin: true,
+            app: Some(web),
+            windows: vec![1, 2],
+            focused: Some(2),
+            shown: Vec::new(),
+        };
+        let labels = |context: &DockMenuContext, windows: &[(u64, &str)]| -> Vec<String> {
+            let windows: Vec<_> = windows.iter().map(|(id, t)| (*id, t.to_string())).collect();
+            menu_items(context, &windows)
+                .into_iter()
+                .map(|item| match item {
+                    MenuItem::Divider => "-".to_string(),
+                    MenuItem::Row { label, current: true, .. } => format!("*{label}"),
+                    MenuItem::Row { label, .. } => label,
+                })
+                .collect()
+        };
+        // its own New window is not listed twice
+        assert_eq!(
+            labels(&context, &[(1, "Mail"), (2, "News")]),
+            ["Mail", "*News", "-", "New window", "New Private Window", "-", "Pin to dock", "Close all windows"]
+        );
+        assert_eq!(
+            labels(&DockMenuContext { pinned: true, ..context.clone() }, &[]),
+            ["New window", "New Private Window", "-", "Unpin from dock"]
+        );
+        // a window that matches no app, and a pin whose app is gone
+        let unmatched = DockMenuContext { app: None, can_pin: false, ..context.clone() };
+        assert_eq!(labels(&unmatched, &[(1, "Mail")]), ["Mail", "-", "Close window"]);
+        let missing = DockMenuContext { app: None, pinned: true, missing: true, ..context };
+        assert_eq!(labels(&missing, &[]), ["Remove from dock"]);
     }
 
     #[test]

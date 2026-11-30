@@ -30,6 +30,47 @@ pub fn card(id: impl Into<SharedString>) -> gpui::Stateful<Div> {
         .bg(rgb(crate::theme::current().surface))
 }
 
+/// A menu row's height, and the space around a menu's rows.
+pub const MENU_ROW: f32 = 36.;
+pub const MENU_PADDING: f32 = design::SPACE_SM;
+
+/// One row of a menu. The caller adds what it does.
+pub fn menu_row(id: impl Into<SharedString>, label: impl Into<SharedString>) -> gpui::Stateful<Div> {
+    div()
+        .id(id.into())
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(design::SPACE_SM))
+        .h(px(MENU_ROW))
+        .px(px(design::SPACE_MD))
+        .rounded(px(design::RADIUS_CONTROL))
+        .cursor_pointer()
+        .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+        .text_size(px(design::TEXT_BODY))
+        .text_color(rgb(crate::theme::current().text))
+        .child(div().flex_1().min_w_0().truncate().child(label.into()))
+}
+
+/// The line between a menu's groups.
+pub fn menu_divider() -> Div {
+    div()
+        .flex_none()
+        .h(px(1.))
+        .mx(px(design::SPACE_MD))
+        .my(px(design::SPACE_XS))
+        .bg(rgba(crate::theme::current().divider_soft))
+}
+
+/// How wide a line of text is, for a menu that fits its rows.
+pub fn text_width(text: &str, size: f32, window: &Window) -> f32 {
+    // one line: shaping takes no line breaks
+    let text = text.replace(['\n', '\r'], " ");
+    let runs = [window.text_style().to_run(text.len())];
+    let line = window.text_system().shape_line(text.into(), px(size), &runs, None);
+    f32::from(line.width())
+}
+
 /// A card's title: the semibold heading every card opens with, over
 /// its small dim description (when it has one).
 pub fn card_title(title: &str) -> Div {

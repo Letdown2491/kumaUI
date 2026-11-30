@@ -1022,9 +1022,12 @@ pub struct DockSettings {
 impl DockSettings {
     /// The pins the dock shows, given the installed apps.
     pub fn shown_pins(&self, apps: &[AppEntry]) -> Vec<String> {
-        self.pins.clone().unwrap_or_else(|| {
-            default_pins(|id| apps.iter().any(|app| app.id.eq_ignore_ascii_case(id)))
-        })
+        self.shown_pins_with(|id| apps.iter().any(|app| app.id.eq_ignore_ascii_case(id)))
+    }
+
+    /// The same, for a caller without the whole list.
+    pub fn shown_pins_with(&self, installed: impl Fn(&str) -> bool) -> Vec<String> {
+        self.pins.clone().unwrap_or_else(|| default_pins(installed))
     }
 
     /// Edit the pins. The first edit starts from the ones on show.

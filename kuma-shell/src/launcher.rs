@@ -66,7 +66,18 @@ pub fn load_apps_by_id() -> Vec<AppEntry> {
 }
 
 pub fn load_apps() -> Vec<AppEntry> {
+    one_per_name(scan_apps())
+}
+
+/// The launcher's list, and every installed ID: the list keeps one
+/// entry per name, and a default pin can be the one left out.
+fn load_apps_and_ids() -> (Vec<AppEntry>, Vec<String>) {
     let apps = scan_apps();
+    let ids = apps.iter().map(|app| app.id.clone()).collect();
+    (one_per_name(apps), ids)
+}
+
+fn one_per_name(apps: Vec<AppEntry>) -> Vec<AppEntry> {
     // same app can ship from several sources (system + flatpak): keep the
     // most-used entry per name
     let mut by_name: HashMap<String, AppEntry> = HashMap::new();
@@ -530,7 +541,17 @@ pub struct LauncherView {
     results_scroll: gpui::ScrollHandle,
     query: String,
     selected: usize,
+    settings: gpui::Entity<crate::settings::Settings>,
+    /// Every installed app's ID.
+    installed: Vec<String>,
+    /// The app whose menu is open, and where it was clicked.
+    menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    /// Where the launcher was last painted, to keep the menu inside it:
+    /// clicks outside it close the launcher.
+    bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
+
+const ROW_MENU_WIDTH: f32 = 180.;
 
 /// The apps matching the query, best first: fuzzy score with the
 /// generic-name and keyword fallbacks penalized, then name order.
@@ -614,6 +635,7 @@ fn sectioned_items(apps: &[AppEntry], query: &str) -> Vec<LauncherItem> {
 
 impl LauncherView {
     pub fn new(
+        settings: gpui::Entity<crate::settings::Settings>,
         window: &mut Window,
         cx: &mut Context<Self>,
         geometry: crate::panel::PanelGeometry,
@@ -624,9 +646,11 @@ impl LauncherView {
             // the desktop scan is a readdir over several trees plus a
             // read of every .desktop file: it belongs off the open
             // path, and the grid paints empty for the frames it takes
-            let apps = cx.background_spawn(async move { load_apps() }).await;
+            let (apps, installed) =
+                cx.background_spawn(async move { load_apps_and_ids() }).await;
             let Ok(icon_keys) = this.update(cx, |this, cx| {
                 this.apps = apps;
+                this.installed = installed;
                 cx.notify();
                 this.apps.iter().map(|app| app.icon.clone()).collect::<Vec<String>>()
             }) else {
@@ -666,7 +690,85 @@ impl LauncherView {
             results_scroll: gpui::ScrollHandle::new(),
             query: String::new(),
             selected: 0,
+            settings,
+            installed: Vec::new(),
+            menu: None,
+            bounds: Default::default(),
         }
+    }
+
+    /// The right-click menu on an app, over a layer that closes it.
+    fn row_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (app_index, at) = self.menu?;
+        let app = self.apps.get(app_index)?;
+        let shown = self.settings.read(cx).dock.shown_pins_with(|id| {
+            self.installed.iter().any(|known| known.eq_ignore_ascii_case(id))
+        });
+        let pinned = crate::settings::pin_index(&shown, &app.id).is_some();
+        let id = app.id.clone();
+
+        let bounds = self.bounds.get();
+        let height = 2. * (kit::MENU_ROW + kit::MENU_PADDING);
+        let inside = |at: gpui::Pixels, room: gpui::Pixels, size: f32| {
+            f32::from(at).min(f32::from(room) - size - design::SPACE_SM).max(design::SPACE_SM)
+        };
+        let left = inside(at.x - bounds.origin.x, bounds.size.width, ROW_MENU_WIDTH);
+        let top = inside(at.y - bounds.origin.y, bounds.size.height, height);
+
+        let card = div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(ROW_MENU_WIDTH))
+            .p(px(kit::MENU_PADDING))
+            .flex()
+            .flex_col()
+            .rounded(px(design::RADIUS_SURFACE))
+            // the dropdowns' look, which stands out over any row
+            .bg(rgb(crate::theme::current().surface))
+            .border_1()
+            .border_color(rgb(crate::theme::current().divider))
+            .shadow_lg()
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(kit::menu_row("launcher-menu-open", "Open").on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.menu = None;
+                    this.launch_at(app_index, cx);
+                    cx.notify();
+                },
+            )))
+            .child(
+                kit::menu_row(
+                    "launcher-menu-pin",
+                    if pinned { "Unpin from dock" } else { "Pin to dock" },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.settings.update(cx, |settings, cx| {
+                        if pinned {
+                            settings.dock_unpin(&id, &shown, cx);
+                        } else {
+                            settings.dock_pin(&id, &shown, cx);
+                        }
+                    });
+                    cx.notify();
+                })),
+            );
+        let layer = div()
+            .id("launcher-menu-layer")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(card);
+        Some(layer.into_any_element())
     }
 
     fn launch_at(&mut self, app_index: usize, cx: &mut Context<Self>) -> bool {
@@ -728,6 +830,14 @@ impl LauncherView {
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows();
         let key = event.keystroke.key.as_str();
+        // any key puts an open menu away, and Esc or Enter does only that
+        if self.menu.take().is_some() {
+            cx.notify();
+            if key == "escape" || key == "enter" {
+                cx.stop_propagation();
+                return;
+            }
+        }
         match key {
             "escape" => {
                 // a live filter clears first (kuma-files' convention);
@@ -874,10 +984,19 @@ impl Render for LauncherView {
                             }
                         },
                     );
-                    app_row(app, app_index, at == selected, icon, hover).into_any_element()
+                    let menu = cx.listener(
+                        move |this: &mut Self, event: &gpui::MouseDownEvent, _, cx| {
+                            this.menu = Some((app_index, event.position));
+                            this.selected = at;
+                            cx.notify();
+                        },
+                    );
+                    app_row(app, app_index, at == selected, icon, hover, menu).into_any_element()
                 }
             })
             .collect();
+        let menu = self.row_menu(cx);
+        let painted = self.bounds.clone();
         let query = self.query.clone();
         let key_handler = cx.listener(Self::handle_key);
         let clear = cx.listener(move |this, _, _, cx| {
@@ -892,7 +1011,15 @@ impl Render for LauncherView {
             cx,
             div()
                 .id("launcher")
+                .relative()
                 .size_full()
+                .child(
+                    gpui::canvas(move |bounds, _, _| painted.set(bounds), |_, _, _, _| {})
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
                 .flex()
                 .flex_col()
                 .track_focus(&self.focus_handle)
@@ -966,7 +1093,8 @@ impl Render for LauncherView {
                             ))
                         })
                         .children(list),
-                ),
+                )
+                .children(menu),
         )
     }
 }
@@ -1000,6 +1128,7 @@ fn app_row(
     is_selected: bool,
     icon: Option<IconImage>,
     on_hover: impl Fn(&gpui::MouseMoveEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_menu: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<Div> {
     let clicked = app.clone();
     div()
@@ -1018,6 +1147,7 @@ fn app_row(
             crate::theme::current().inset
         }))
         .on_mouse_move(on_hover)
+        .on_mouse_down(gpui::MouseButton::Right, on_menu)
         .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
             // a failed launch keeps the panel open, the same
             // contract the keyboard path keeps
