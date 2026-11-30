@@ -6,6 +6,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Added
 
+- Scroll over the Workspaces widget to switch workspaces. It stops at the first and last, and a touchpad swipe moves one. A workspace that wants attention has a red dot as well as a red number.
 - The dock's menu lists the app's open windows, its own shortcuts (such as New Private Window), New window, and Close window or Close all windows. Windows that match no app have a menu too.
 - Right-click an app in the launcher to open it, or to pin it to the dock or unpin it.
 - Drag an app into a gap between the dock's pins to pin or move it there, with a line showing where it will land. Drag a pinned app off the dock to unpin it.
@@ -29,6 +30,14 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- Notifications, Nostr Signer, and Kuma Updates always show a count when something is waiting, so they no longer offer an icon-only display. One set to icon only now shows its count.
+- The Notifications icon is a crossed-out bell while Do Not Disturb is on, even with unread notifications.
+- Kuma Updates shows a restart icon once updates are ready and only a restart is left.
+- Keyboard layout always shows a short code, such as EN, with the full name in its tooltip. Layouts that share a code are numbered, such as EN1 and EN2. It no longer offers an icon-only display.
+- The VPN widget is only a dim icon while the VPN is off, and the dim color follows the theme.
+- The Window title widget shows nothing when no window is focused, instead of "kuma".
+- A tray app with no icon at all shows its first letter instead of a dot.
+- The Weather tooltip adds the conditions and what it feels like. The clock no longer has an extra space before a one-digit day.
 - The bar and the dock no longer share an edge. The Dock page does not offer the bar's edge, and a dock on it moves to the opposite edge, such as when you move the bar there. The bar stays where you put it.
 - The Backgrounds page in Settings is now called Wallpapers. Your settings stay the same.
 - The dock has no border, rounds only the corners away from the screen edge, and has a line between pinned and running apps. Clicks at the very edge of the screen reach its apps.
@@ -59,6 +68,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Icons that were blank now show: Keyboard layout, the arrow on an open group of notifications, and the Nostr backup buttons.
 - The Keyboard layout widget works on sway. kumaUI asked sway for the wrong information, so the widget never showed.
 - The bar always takes the screen edge, with the dock inside it. At startup the dock came first, so with both at the top, panels covered the bar, and beside a side dock, the bar did not run the full width.
 - The dock's menu opens in the right place when the bar is on the same edge or the dock is on a side. A side dock's menu no longer has its text too high, and tooltips no longer cover the menu.

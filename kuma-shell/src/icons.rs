@@ -61,6 +61,10 @@ impl AssetSource for KumaAssets {
             "icons/link.svg" => Some(include_bytes!("../icons/link.svg").as_slice()),
             "icons/puzzle.svg" => Some(include_bytes!("../icons/puzzle.svg").as_slice()),
             "icons/grip.svg" => Some(include_bytes!("../icons/grip.svg").as_slice()),
+            "icons/bell-off.svg" => Some(include_bytes!("../icons/bell-off.svg").as_slice()),
+            "icons/keyboard.svg" => Some(include_bytes!("../icons/keyboard.svg").as_slice()),
+            "icons/arrow-up.svg" => Some(include_bytes!("../icons/arrow-up.svg").as_slice()),
+            "icons/download.svg" => Some(include_bytes!("../icons/download.svg").as_slice()),
             "icons/order.svg" => Some(include_bytes!("../icons/order.svg").as_slice()),
             "icons/mic.svg" => Some(include_bytes!("../icons/mic.svg").as_slice()),
             "icons/trash.svg" => Some(include_bytes!("../icons/trash.svg").as_slice()),
@@ -98,5 +102,37 @@ impl AssetSource for KumaAssets {
 
     fn list(&self, _path: &str) -> anyhow::Result<Vec<SharedString>> {
         Ok(Vec::new())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One that is missing draws nothing, without an error.
+    #[test]
+    fn every_icon_the_code_names_is_included() {
+        let mut named = 0;
+        let mut folders = vec![std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("src")];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                    continue;
+                }
+                let code = std::fs::read_to_string(&path).unwrap_or_default();
+                for rest in code.split("\"icons/").skip(1) {
+                    let name = rest.split('"').next().unwrap_or_default();
+                    if name.ends_with(".svg") {
+                        let icon = format!("icons/{name}");
+                        let found = KumaAssets.load(&icon).unwrap().is_some();
+                        assert!(found, "{icon}, in {}", path.display());
+                        named += 1;
+                    }
+                }
+            }
+        }
+        assert!(named > 50);
     }
 }

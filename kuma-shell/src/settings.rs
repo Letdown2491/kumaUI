@@ -65,6 +65,8 @@ pub const MODES_DATA: &[WidgetMode] =
 /// Count-bearing chips: the icon is the subject and the count is its
 /// shadow; the text alone ("5", "connected") is cryptic.
 pub const MODES_CHIP: &[WidgetMode] = &[WidgetMode::Icon, WidgetMode::IconText];
+/// Chips whose text is there only when it matters: nothing to choose.
+pub const MODES_COUNT: &[WidgetMode] = &[WidgetMode::IconText];
 /// The clock's dial: what it says, never how.
 pub const MODES_CLOCK: &[WidgetMode] =
     &[WidgetMode::DateTime, WidgetMode::Time, WidgetMode::Date];
@@ -204,13 +206,13 @@ pub const WIDGETS: &[WidgetSpec] = &[
         kind: WidgetKind::KeyboardLayout,
         label: "Keyboard layout",
         icon: Some(WidgetIconSpec::Path("icons/keyboard.svg")),
-        modes: MODES_CHIP,
+        modes: MODES_COUNT,
     },
     WidgetSpec {
         kind: WidgetKind::Notifications,
         label: "Notifications",
         icon: Some(WidgetIconSpec::Path("icons/bell.svg")),
-        modes: MODES_CHIP,
+        modes: MODES_COUNT,
     },
     WidgetSpec {
         kind: WidgetKind::Tray,
@@ -222,7 +224,7 @@ pub const WIDGETS: &[WidgetSpec] = &[
         kind: WidgetKind::Nostr,
         label: "Nostr Signer",
         icon: Some(WidgetIconSpec::Path("icons/shield-lock.svg")),
-        modes: MODES_CHIP,
+        modes: MODES_COUNT,
     },
     WidgetSpec {
         kind: WidgetKind::Weather,
@@ -234,7 +236,7 @@ pub const WIDGETS: &[WidgetSpec] = &[
         kind: WidgetKind::Updates,
         label: "Kuma Updates",
         icon: Some(WidgetIconSpec::Path("icons/updates.svg")),
-        modes: MODES_CHIP,
+        modes: MODES_COUNT,
     },
 ];
 
@@ -2277,8 +2279,8 @@ kind = \"volume\"
         );
 
         // a chip cannot go bare text: its text alone is cryptic, so
-        // the dial clamps back to the icon+text default (volume is a
-        // data widget and may go bare; its neighbor cannot)
+        // the dial clamps back to the icon+text default
+        settings.widgets_mut(Section::Right)[1].kind = WidgetRef::Builtin(WidgetKind::Vpn);
         settings.widgets_mut(Section::Right)[1].mode = WidgetMode::Text;
         settings.clamp_modes();
         assert_eq!(
@@ -2290,6 +2292,11 @@ kind = \"volume\"
         settings.widgets_mut(Section::Right)[1].mode = WidgetMode::Icon;
         settings.clamp_modes();
         assert_eq!(settings.widgets(Section::Right)[1].mode, WidgetMode::Icon);
+
+        // the icon alone used to hide these counts
+        settings.widgets_mut(Section::Right)[1].kind = WidgetRef::Builtin(WidgetKind::Notifications);
+        settings.clamp_modes();
+        assert_eq!(settings.widgets(Section::Right)[1].mode, WidgetMode::IconText);
     }
 
     #[test]
