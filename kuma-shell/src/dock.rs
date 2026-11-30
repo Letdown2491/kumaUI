@@ -943,6 +943,25 @@ impl Render for DockView {
             .when(showing, |el| {
                 el.child(round(card).bg(rgba(theme.panel_bg))).child(
                 reach
+                    // an app's own menu stops here
+                    .on_aux_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                        if !event.is_right_click() {
+                            return;
+                        }
+                        let at = event.position();
+                        open_dock_menu(
+                            DockMenuContext::dock(),
+                            &this.output,
+                            f32::from(at.x),
+                            f32::from(at.y),
+                            shape.position,
+                            depth,
+                            (layout.offset, layout.length),
+                            cx,
+                        );
+                        this.menu_open = true;
+                        cx.notify();
+                    }))
                     .when(layout.overflow() > 0., |el| {
                         el.on_scroll_wheel(cx.listener(
                             move |this, event: &gpui::ScrollWheelEvent, _, cx| {
@@ -1097,6 +1116,23 @@ pub struct DockMenuContext {
     pub shown: Vec<String>,
 }
 
+impl DockMenuContext {
+    /// The dock itself: the launcher button, or where there is no app.
+    fn dock() -> Self {
+        Self {
+            key: LAUNCHER_KEY.into(),
+            label: "Dock".into(),
+            pinned: false,
+            missing: false,
+            can_pin: false,
+            app: None,
+            windows: Vec::new(),
+            focused: None,
+            shown: Vec::new(),
+        }
+    }
+}
+
 /// What a dock menu's row does.
 #[derive(Clone, Debug, PartialEq)]
 enum MenuAct {
@@ -1107,6 +1143,7 @@ enum MenuAct {
     Pin,
     Unpin,
     Close(Vec<u64>),
+    DockSettings,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1120,6 +1157,9 @@ enum MenuItem {
 /// window's ID and title.
 fn menu_items(context: &DockMenuContext, windows: &[(u64, String)]) -> Vec<MenuItem> {
     let row = |label: &str, act| MenuItem::Row { label: label.to_string(), current: false, act };
+    if context.key == LAUNCHER_KEY {
+        return vec![row("Dock settings", MenuAct::DockSettings)];
+    }
     let open = windows
         .iter()
         .map(|(id, title)| MenuItem::Row {
@@ -1225,6 +1265,12 @@ impl DockMenuView {
                     }
                 })
                 .detach();
+            }
+            MenuAct::DockSettings => {
+                // takes the menu's place, on the same screen
+                crate::settings_view::choose_page(crate::settings_view::Page::Dock, cx);
+                crate::panel::switch_panel(crate::panel::PanelKind::Settings, cx);
+                return;
             }
             MenuAct::NewWindow | MenuAct::Shortcut(_) => {}
         }
@@ -1486,9 +1532,11 @@ fn dock_icon(
                 }
                 return;
             }
+            // the launcher button has the dock's own menu
             if mouse.down.button != gpui::MouseButton::Right || is_fixture {
                 return;
             }
+            cx.stop_propagation();
             let context = DockMenuContext {
                 key: pin_key.clone(),
                 label: pin_label.clone(),

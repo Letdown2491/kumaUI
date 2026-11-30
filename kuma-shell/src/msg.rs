@@ -12,6 +12,7 @@
 use anyhow::Context;
 
 use crate::media::MediaAct;
+use crate::settings_view::Page;
 
 /// What the MSG socket can ask the running shell to do.
 #[derive(Clone, Debug, PartialEq)]
@@ -35,8 +36,9 @@ pub enum Request {
     QuickSettings,
     /// The settings keybind's road: toggle the
     /// settings panel. The road out of the KUMA_DEBUG_OPEN_SETTINGS
-    /// scaffolding the panel was built behind.
-    Settings,
+    /// scaffolding the panel was built behind. With a page, it opens
+    /// there, switches there, or closes if it is there.
+    Settings(Option<Page>),
     /// Toggle the Kuma Updates panel: the memory probe's and scripted
     /// sessions' road into the row-and-badge render.
     Updates,
@@ -80,7 +82,7 @@ impl Request {
             Request::Nostr(_) => "Nostr",
             Request::NostrPanel => "NostrPanel",
             Request::QuickSettings => "QuickSettings",
-            Request::Settings => "Settings",
+            Request::Settings(_) => "Settings",
             Request::Updates => "Updates",
             Request::Notify { .. } => "Notify",
             Request::Volume(_) => "Volume",
@@ -98,7 +100,7 @@ impl Request {
             Request::Nostr(uri) => uri.clone(),
             Request::NostrPanel => "Open".into(),
             Request::QuickSettings => "Toggle".into(),
-            Request::Settings => "Toggle".into(),
+            Request::Settings(page) => page.map_or("Toggle", Page::name).into(),
             Request::Updates => "Toggle".into(),
             // the object payload path in to_line handles Notify;
             // value() never sees it
@@ -184,7 +186,8 @@ pub fn parse(line: &str) -> Option<Request> {
                 "nostr" => Some(Request::Nostr(value.to_string())),
                 "nostrpanel" => Some(Request::NostrPanel),
                 "quicksettings" => Some(Request::QuickSettings),
-                "settings" => Some(Request::Settings),
+                "settings" if value.eq_ignore_ascii_case("toggle") => Some(Request::Settings(None)),
+                "settings" => Page::named(value).map(|page| Request::Settings(Some(page))),
                 "updates" => Some(Request::Updates),
                 "volume" => match value.to_lowercase().as_str() {
                     "up" => Some(Request::Volume(VolumeCmd::Up)),
@@ -401,12 +404,22 @@ mod tests {
     #[test]
     fn the_settings_verb_toggles_the_panel() {
         // launcher semantics: the same press that opened closes
-        assert_eq!(parse(&to_line(&Request::Settings)), Some(Request::Settings));
+        assert_eq!(parse(&to_line(&Request::Settings(None))), Some(Request::Settings(None)));
+        for page in Page::ALL {
+            let request = Request::Settings(Some(page));
+            assert_eq!(parse(&to_line(&request)), Some(request));
+        }
+        assert_eq!(
+            to_line(&Request::Settings(Some(Page::Backgrounds))),
+            "{\"Settings\":\"wallpapers\"}"
+        );
+        // a page it does not know opens nothing
+        assert_eq!(parse("{\"Settings\":\"backgrounds\"}"), None);
         assert_eq!(
             parse(&to_line(&Request::QuickSettings)),
             Some(Request::QuickSettings)
         );
-        assert_eq!(to_line(&Request::Settings), "{\"Settings\":\"Toggle\"}");
+        assert_eq!(to_line(&Request::Settings(None)), "{\"Settings\":\"Toggle\"}");
     }
 
     #[test]

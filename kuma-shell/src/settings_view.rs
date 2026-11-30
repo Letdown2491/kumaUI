@@ -112,7 +112,7 @@ fn transform_label(transform: crate::displays::Transform) -> &'static str {
 /// One continuous drawer silhouette: concave coves flaring out to the bar at
 /// the top, straight sides, convex rounded bottom corners.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Page {
+pub enum Page {
     Bar,
     Widgets,
     Ordering,
@@ -143,7 +143,7 @@ impl Page {
             Page::Displays => "Displays",
             Page::Notifications => "Notifications",
             Page::Idle => "Idle",
-            Page::Backgrounds => "Backgrounds",
+            Page::Backgrounds => "Wallpapers",
             Page::Weather => "Weather",
             Page::NightLight => "Night Light",
             Page::About => "About",
@@ -166,13 +166,35 @@ impl Page {
         }
     }
 
-    const ALL: [Page; 11] = [
+    /// Its name in `kuma-shell msg settings <page>`. Keybinds hold
+    /// these, so a new label leaves them alone.
+    pub fn name(self) -> &'static str {
+        match self {
+            Page::Bar => "bar",
+            Page::Widgets => "widgets",
+            Page::Ordering => "ordering",
+            Page::Dock => "dock",
+            Page::Displays => "displays",
+            Page::Notifications => "notifications",
+            Page::Idle => "idle",
+            Page::Backgrounds => "wallpapers",
+            Page::Weather => "weather",
+            Page::NightLight => "night-light",
+            Page::About => "about",
+        }
+    }
+
+    pub fn named(name: &str) -> Option<Page> {
+        Page::ALL.into_iter().find(|page| page.name().eq_ignore_ascii_case(name))
+    }
+
+    pub const ALL: [Page; 11] = [
         Page::Bar,
         Page::Widgets,
         Page::Ordering,
         Page::Dock,
         Page::Displays,
-        // scripts/memory-probe.sh clicks Backgrounds, the eighth
+        // scripts/memory-probe.sh clicks Wallpapers, the eighth
         Page::Notifications,
         Page::Idle,
         Page::Backgrounds,
@@ -180,6 +202,30 @@ impl Page {
         Page::NightLight,
         Page::About,
     ];
+}
+
+/// The page the panel shows, or would open on.
+fn last_page(cx: &gpui::App) -> Page {
+    cx.try_global::<LastPage>().and_then(|last| last.0).unwrap_or(Page::Bar)
+}
+
+/// Choose the page. An open panel follows it.
+pub fn choose_page(page: Page, cx: &mut gpui::App) {
+    cx.set_global(LastPage(Some(page)));
+}
+
+/// A keybind's page: open on it, switch to it where the panel already
+/// is, or close the panel if it is on it.
+pub fn toggle_page(page: Page, cx: &mut gpui::App) {
+    let kind = crate::panel::PanelKind::Settings;
+    let other = last_page(cx) != page;
+    let switch = other && crate::panel::is_open(&kind, cx);
+    if other {
+        choose_page(page, cx);
+    }
+    if !switch {
+        crate::panel::toggle_panel(kind, cx);
+    }
 }
 
 /// Where a widget drag would land: before the given index in a section.
@@ -374,6 +420,7 @@ impl SettingsView {
         cx.observe(&widgets, |_, _, cx| cx.notify()).detach();
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
+        cx.observe_global::<LastPage>(|this, cx| this.page_chosen(cx)).detach();
         let view = Self {
             settings,
             widgets,
@@ -382,10 +429,7 @@ impl SettingsView {
             // reopen on the page a person left: the panel view is
             // rebuilt per open, the memory outlives it (the nostr
             // panel remembers its tab the same way)
-            page: cx
-                .try_global::<LastPage>()
-                .and_then(|last| last.0)
-                .unwrap_or(Page::Bar),
+            page: last_page(cx),
             drop_preview: None,
             thumbs: HashMap::new(),
             num_edit: None,
@@ -429,6 +473,18 @@ impl SettingsView {
         })
         .detach();
         view
+    }
+
+    fn page_chosen(&mut self, cx: &mut Context<Self>) {
+        self.page = last_page(cx);
+        // the memory probe waits for this line
+        log::info!("settings page: {}", self.page.label());
+        if self.page == Page::Displays {
+            // the page's first truth arrives right now, not on the
+            // next tick
+            self.probe_soon(cx);
+        }
+        cx.notify();
     }
 
     fn segmented<T: Copy + PartialEq + std::fmt::Debug + 'static>(
@@ -3293,18 +3349,7 @@ impl Render for SettingsView {
                     page.label(),
                     self.page == page,
                     None,
-                    cx.listener(move |this, _, _, cx| {
-                        // the memory probe waits for this line
-                        log::info!("settings page: {}", page.label());
-                        this.page = page;
-                        cx.set_global(LastPage(Some(page)));
-                        if page == Page::Displays {
-                            // the page's first truth arrives right now,
-                            // not on the next tick
-                            this.probe_soon(cx);
-                        }
-                        cx.notify();
-                    }),
+                    move |_, _, cx| choose_page(page, cx),
                 )
             }));
 

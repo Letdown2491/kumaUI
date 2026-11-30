@@ -179,7 +179,10 @@ fn main() {
                                 cx,
                             );
                         }
-                        kuma_shell::msg::Request::Settings => {
+                        kuma_shell::msg::Request::Settings(Some(page)) => {
+                            kuma_shell::settings_view::toggle_page(page, cx);
+                        }
+                        kuma_shell::msg::Request::Settings(None) => {
                             kuma_shell::panel::toggle_panel(
                                 kuma_shell::panel::PanelKind::Settings,
                                 cx,
@@ -324,7 +327,22 @@ fn run_cli(args: &[String]) -> i32 {
         ),
         "launcher-toggle" => kuma_shell::msg::send(&kuma_shell::msg::Request::Launcher),
         "quick-settings" => kuma_shell::msg::send(&kuma_shell::msg::Request::QuickSettings),
-        "settings" => kuma_shell::msg::send(&kuma_shell::msg::Request::Settings),
+        "settings" => {
+            use kuma_shell::settings_view::Page;
+            let page = match iter.next() {
+                None => None,
+                Some(name) => match Page::named(name) {
+                    Some(page) => Some(page),
+                    None => {
+                        eprintln!("kuma-shell: unknown settings page {name:?}");
+                        let names: Vec<&str> = Page::ALL.into_iter().map(Page::name).collect();
+                        eprintln!("usage: kuma-shell msg settings [{}]", names.join("|"));
+                        return 1;
+                    }
+                },
+            };
+            kuma_shell::msg::send(&kuma_shell::msg::Request::Settings(page))
+        }
         "updates" => kuma_shell::msg::send(&kuma_shell::msg::Request::Updates),
         "notifications" => kuma_shell::msg::send(&kuma_shell::msg::Request::NotificationsPanel),
         "notifications-dnd" => kuma_shell::msg::send(&kuma_shell::msg::Request::Notifications),
@@ -421,7 +439,7 @@ fn run_cli(args: &[String]) -> i32 {
         other => {
             eprintln!("kuma-shell: unknown command {other:?}");
             eprintln!(
-                "usage: kuma-shell [msg] volume-up | volume-down | volume-mute | mute | mic-mute | launcher-toggle | quick-settings | settings | updates | notifications | notifications-dnd | nostr [uri] | media <play-pause|stop|next|previous> | brightness-up [step] | brightness-down [step] | workspace <n> | layout <next|prev|n>"
+                "usage: kuma-shell [msg] volume-up | volume-down | volume-mute | mute | mic-mute | launcher-toggle | quick-settings | settings [page] | updates | notifications | notifications-dnd | nostr [uri] | media <play-pause|stop|next|previous> | brightness-up [step] | brightness-down [step] | workspace <n> | layout <next|prev|n>"
             );
             return 1;
         }
