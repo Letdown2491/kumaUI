@@ -2805,8 +2805,14 @@ impl SettingsView {
                     .min_w_0()
                     .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(if enabled { crate::theme::current().text } else { crate::theme::current().text_dim }))
-                    .truncate()
-                    .child(kind.label()),
+                    .child(div().truncate().child(kind.label()))
+                    .children(kind.shows_when().map(|when| {
+                        div()
+                            .text_size(px(design::TEXT_SMALL))
+                            .text_color(rgb(crate::theme::current().text_dim))
+                            .truncate()
+                            .child(when)
+                    })),
             )
             // the pill set a widget offers comes from the registry:
             // the clock gets faces, the chips get icon shapes, and a

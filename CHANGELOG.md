@@ -30,13 +30,14 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- The Widgets page says when a widget shows, for those that can be on but hidden: Keyboard layout, Kuma Updates, Media, System tray, VPN, Weather, and Window title.
 - Everything you can click on the bar responds across the bar's full height, so with no offset, clicks at the very edge of the screen count. It also shows a highlight under the pointer, except the workspace you are on. Nothing on the bar moves.
 - Notifications, Nostr Signer, and Kuma Updates always show a count when something is waiting, so they no longer offer an icon-only display. One set to icon only now shows its count.
 - The Notifications icon is a crossed-out bell while Do Not Disturb is on, even with unread notifications.
 - Kuma Updates shows a restart icon once updates are ready and only a restart is left.
 - Keyboard layout always shows a short code, such as EN, with the full name in its tooltip. Layouts that share a code are numbered, such as EN1 and EN2. It no longer offers an icon-only display.
 - The VPN widget is only a dim icon while the VPN is off, and the dim color follows the theme.
-- The Window title widget shows nothing when no window is focused, instead of "kuma".
+- The Window title widget shows nothing on an empty workspace, instead of "kuma". With a panel open, it keeps the title of the last window you used there.
 - A tray app with no icon at all shows its first letter instead of a dot.
 - The Weather tooltip adds the conditions and what it feels like. The clock no longer has an extra space before a one-digit day.
 - The bar and the dock no longer share an edge. The Dock page does not offer the bar's edge, and a dock on it moves to the opposite edge, such as when you move the bar there. The bar stays where you put it.
@@ -69,6 +70,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- A long window title no longer pushes other widgets off the right side of the bar. It shortens first.
 - Bar tooltips go away when the pointer leaves the bar, and no longer cover it. The keyboard layout's stays up to date while it shows.
 - A window title too long for the bar ends in "…" instead of partway through a letter.
 - Icons that were blank now show: Keyboard layout, the arrow on an open group of notifications, and the Nostr backup buttons.

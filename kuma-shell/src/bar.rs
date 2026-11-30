@@ -531,7 +531,9 @@ impl ShellBar {
         // the settings' own slice, borrowed: the widgets clone was a
         // per-render copy of a Vec that never changed between frames
         let settings = self.settings.read(cx);
-        div().h_full().flex().flex_row().items_center().children(
+        // it can be narrower than its widgets, so that a long title
+        // gives way instead of pushing the others off the bar
+        div().h_full().min_w_0().flex().flex_row().items_center().children(
             settings
                 .widgets(section)
                 .iter()
@@ -576,7 +578,7 @@ impl ShellBar {
             }
             WidgetKind::WindowTitle => {
                 let title = niri
-                    .focused_window()
+                    .current_window()
                     .and_then(|window| window.title.clone())
                     .filter(|title| !title.is_empty())?;
                 Some(window_title_widget(&title, tooltips_on).into_any_element())
@@ -1783,6 +1785,7 @@ impl ShellBar {
             bar_area(element_id)
         };
         let element = area
+            .flex_shrink(1.)
             .gap_1()
             .when(tooltips_on, |el| {
                 el.tooltip(text_tooltip(SharedString::from(tooltip)))
@@ -2038,6 +2041,7 @@ fn bar_area(id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
         .relative()
         .h_full()
         .flex()
+        .flex_none()
         .items_center()
         .px(px(BUTTON_ROOM))
 }
@@ -2113,6 +2117,7 @@ fn sys_widget(
 ) -> gpui::Stateful<Div> {
     let text = text.filter(|text| mode != WidgetMode::Icon && !text.is_empty());
     bar_button(SharedString::from(format!("widget-{kind:?}")))
+        .flex_shrink(1.)
         .gap_1()
         .when(tooltips_on, |el| {
             el.tooltip(live_tooltip(sysmon, tooltip))
@@ -2297,6 +2302,8 @@ fn workspaces_widget(
 
 fn window_title_widget(title: &str, tooltips_on: bool) -> gpui::Stateful<Div> {
     bar_area("widget-window-title")
+        // long before anything else does
+        .flex_shrink(1000.)
         .min_w_0()
         .when(tooltips_on, |el| el.tooltip(text_tooltip(title.into())))
         .child(

@@ -271,6 +271,21 @@ impl WidgetKind {
         }
     }
 
+    /// When a widget that is on still shows nothing, for the Widgets
+    /// page: without this, turning one on can look broken.
+    pub fn shows_when(self) -> Option<&'static str> {
+        match self {
+            WidgetKind::WindowTitle => Some("Shows when a window is open"),
+            WidgetKind::Media => Some("Shows when a media player is open"),
+            WidgetKind::Vpn => Some("Shows when a VPN is set up"),
+            WidgetKind::KeyboardLayout => Some("Shows with two or more keyboard layouts"),
+            WidgetKind::Tray => Some("Shows when an app uses it"),
+            WidgetKind::Weather => Some("Shows when a location is set"),
+            WidgetKind::Updates => Some("Shows when there are updates"),
+            _ => None,
+        }
+    }
+
     pub fn icon_spec(self) -> Option<WidgetIconSpec> {
         self.spec().icon
     }

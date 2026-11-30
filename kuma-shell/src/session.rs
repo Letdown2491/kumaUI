@@ -196,6 +196,24 @@ impl SessionState {
         self.windows.get(&id)
     }
 
+    /// The focused window, or the last one used on this workspace. niri
+    /// reports no focused window while a panel has the keyboard, and
+    /// the window is still the one in use. None on an empty workspace,
+    /// where sway still reports the window it left.
+    pub fn current_window(&self) -> Option<&SessionWindow> {
+        let workspace = self.workspaces.iter().find(|workspace| workspace.is_focused)?.id;
+        let here = |window: &&SessionWindow| window.workspace_id == Some(workspace);
+        self.focused_window()
+            .filter(|window| window.workspace_id.is_none() || here(window))
+            .or_else(|| {
+                self.windows
+                    .values()
+                    .filter(here)
+                    .filter(|window| self.focus_rank(window.id) > 0)
+                    .max_by_key(|window| self.focus_rank(window.id))
+            })
+    }
+
     /// How recently a window had focus: higher is more recent, and 0
     /// is never, as far as the mirror knows.
     pub fn focus_rank(&self, id: u64) -> u64 {
@@ -596,6 +614,38 @@ mod tests {
             },
             is_active: true,
         }
+    }
+
+    #[test]
+    fn a_panel_with_the_keyboard_leaves_the_current_window() {
+        let mut state = SessionState::default();
+        let id = |state: &SessionState| state.current_window().map(|window| window.id);
+        let both = |first| {
+            vec![
+                workspace(5, 1, "eDP-1", first, first),
+                workspace(6, 2, "eDP-1", !first, !first),
+            ]
+        };
+        state.apply(SessionEvent::Workspaces(both(true)));
+        let windows = [window(1, 5, false), window(2, 5, false), window(3, 6, false)];
+        state.apply(SessionEvent::Windows(windows.map(|w| (w.id, w)).into()));
+        // none has been used yet
+        assert_eq!(id(&state), None);
+        for focus in [3, 1, 2, 3, 1] {
+            state.apply(SessionEvent::WindowFocusChanged(Some(focus)));
+        }
+        assert_eq!(id(&state), Some(1));
+        // what niri sends when a panel opens
+        state.apply(SessionEvent::WindowFocusChanged(None));
+        assert_eq!(id(&state), Some(1));
+        // another workspace has its own, and an empty one has none
+        state.apply(SessionEvent::Workspaces(both(false)));
+        assert_eq!(id(&state), Some(3));
+        state.apply(SessionEvent::WindowClosed(3));
+        assert_eq!(id(&state), None);
+        // even if one elsewhere is said to be focused, as sway does
+        state.apply(SessionEvent::WindowFocusChanged(Some(1)));
+        assert_eq!(id(&state), None);
     }
 
     #[test]
