@@ -480,10 +480,11 @@ impl GreeterView {
         placeholder: &'static str,
         focused: bool,
         busy: bool,
-    ) -> gpui::Stateful<gpui::Div> {        let shown: gpui::SharedString = if value.is_empty() {
+    ) -> gpui::Stateful<gpui::Div> {
+        let shown: gpui::SharedString = if value.is_empty() {
             placeholder.into()
         } else {
-            "•".repeat(value.chars().count()).into()
+            value.to_string().into()
         };
         div()
             .id(placeholder)
@@ -507,10 +508,11 @@ impl GreeterView {
                 theme::current().text
             }))
             .when(busy, |el| el.text_color(rgb(theme::current().text_dim)))
-            .child(shown)
+            // a long name stays in its box
+            .child(div().min_w_0().flex_1().truncate().child(shown))
     }
 
-    /// Same field, fed a count instead of the password itself: the
+    /// Same field, fed dots for a count instead of the password itself: the
     /// render never clones secret text onto the heap (the lock
     /// screen's rule), so a keystroke's repaint adds no fresh copies
     /// of a half-typed password.
