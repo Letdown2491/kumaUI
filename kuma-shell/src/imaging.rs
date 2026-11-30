@@ -448,7 +448,7 @@ mod tests {
         format!("{}/icons/clock.svg", env!("CARGO_MANIFEST_DIR"))
     }
     fn raster_key() -> String {
-        format!("{}/../docs/kumaUI.png", env!("CARGO_MANIFEST_DIR"))
+        format!("{}/../kuma-files/packaging/kuma-files.png", env!("CARGO_MANIFEST_DIR"))
     }
 
     #[test]

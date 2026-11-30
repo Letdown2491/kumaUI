@@ -4,7 +4,7 @@ A Wayland desktop shell built on [gpui](https://github.com/zed-industries/zed) (
 
 The binary is `kuma-shell`: a top bar, an app launcher, drawer panels, and a session lock screen, all rendered by gpui on layer-shell and session lock surfaces. Beside it, `kuma-files` (Koguma) is the desktop's own file manager, `kuma-term` (Higuma) the terminal, and `kuma-monitor` (Kamuy) the system monitor.
 
-![The kuma-shell bar (workspaces, clock, widget cluster) and the app dock over the wallpaper](docs/kumaUI.png)
+![The kuma-shell bar (workspaces, clock, widgets) and the dock, in colors taken from the wallpaper](docs/kumaUI.webp)
 
 ## What's in the shell
 
@@ -19,6 +19,8 @@ The binary is `kuma-shell`: a top bar, an app launcher, drawer panels, and a ses
 - **msg CLI**: `kuma-shell msg <verb>`, thin client subcommands (volume up/down/mute, mic-mute, brightness up/down, media, launcher, settings, updates, notifications, nostr, workspace) that niri keybinds spawn, riding a unix socket into the running shell. Audio and brightness verbs prefer the socket and fall back to standalone `wpctl`/`brightnessctl` when no shell is running.
 
 ## What's in the file manager
+
+![Koguma with its sidebar, a folder in the grid view, and the details pane](docs/kuma-files.webp)
 
 `kuma-files` (Koguma) is the workspace's second app: kuma's own file manager, replacing Thunar ([issue #25](https://github.com/Letdown2491/kumaUI/issues/25)). Distro-agnostic by construction: every kumaOS integration is opportunistic and falls back to built-ins. Phases 1 (local browsing) and 2 (network places) are complete:
 
@@ -37,11 +39,15 @@ A fresh start opens at 125% zoom with the info rail docked at the bottom; the st
 
 ## What's in the terminal
 
+![Higuma, translucent over the wallpaper](docs/kuma-term.webp)
+
 `kuma-term` (Higuma) works with any shell out of the box; no shell integration is required. It exports `KUMA_TERM=1` into the shell's environment so dotfiles can recognize it (the fish prompt and greeting in the kumaOS image key on it), and nothing else. `kuma-term -e <command...>` runs the command in place of the shell (the kitty/alacritty convention): everything after `-e` is the command, executed directly, and the terminal closes when it exits; this is how kuma-launch runs its verb scripts. Its theme is a line-based key value config at `$XDG_CONFIG_HOME/kuma-term/kuma-term.conf` with kitty-compatible key names, so a kitty theme's colors block pastes in unchanged, and it honors `kuma-shell`'s published wallpaper palette when the shell is present. The built-in theme, used when no conf exists, is the shipped pastel palette (the ANSI 16 and the chrome colors).
 
 Everyday terminal features: scrollback search (`ctrl+shift+f`, kitty's binding: a floating bar that never reflows the grid, case-insensitive matching unless the query has uppercase, `ctrl+enter` toggles regex mode with an inline "bad pattern" status, enter and the arrows cycle matches through history, `esc` closes), URL click-to-open through the desktop handler, vector-drawn box drawing and powerline glyphs, and font zoom (`ctrl+=` and `ctrl+-` step a point, `ctrl+0` returns to the configured size; the program on screen reflows the way a window resize reflows it). A right-click opens a small Copy / Paste menu at the pointer, and `copy_on_select true` lands every finished selection on the clipboard by itself. The terminal speaks the kitty keyboard protocol too: a program that pushes the disambiguation mode gets `shift+enter`, `ctrl+tab`, and `ctrl+letter` as distinct escapes instead of legacy bytes, and without the push every keystroke encodes exactly as it always did. Clipboard writes through OSC 52 ask first: a small card at the prompt shows a content preview and waits for y to allow or n or escape to deny, so a stray `printf` can no longer silently rewrite the clipboard.
 
 ## What's in the monitor
+
+![Kamuy with its CPU, memory, disk and network tiles above the table of apps](docs/kuma-monitor.webp)
 
 `kuma-monitor` (Kamuy) is the desktop's own system monitor. It watches first and acts second: the arrow keys walk the table (wrapping, the view following), `ctrl+k` sends the cursor row's process one SIGTERM, and a second `ctrl+k` arms a confirm card whose Enter sends SIGKILL, since a process that ignored the polite ask is killed on purpose or not at all; it renices nothing. One window: the CPU graph, a row of vitals cards (cpu, memory, temperature when a sensor exists, runnable tasks), and the process table under them. The table speaks in apps, not processes: every process an app owns folds under one row (the windowed process and its helpers together), a click unfolds the member roster in place, and the session's background plumbing hides behind one summary line. The memory column is private pages, not RSS. Type-to-filter, sparklines behind the rows, and drop-down cards for per-core bars, memory anatomy, disks, and interfaces fill it out; the sort and filter persist across launches in a small state file under `~/.config/kuma-monitor`. Like the terminal it wears the shell's published palette and a translucent background, recoloring when the wallpaper changes.
 
