@@ -3299,6 +3299,8 @@ impl Render for SettingsView {
                     self.page == page,
                     None,
                     cx.listener(move |this, _, _, cx| {
+                        // the memory probe waits for this line
+                        log::info!("settings page: {}", page.label());
                         this.page = page;
                         cx.set_global(LastPage(Some(page)));
                         if page == Page::Displays {

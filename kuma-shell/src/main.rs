@@ -6,8 +6,29 @@ use kuma_shell::settings::Settings;
 
 use gpui_platform::application;
 
+/// How many heap arenas glibc may spread the Shell's threads over.
+const ARENA_MAX: libc::c_int = 2;
+
+/// Cap glibc's arenas, before any thread exists to claim one. Its
+/// default is eight per core, and what a burst of image decodes leaves
+/// behind in them mostly stays: the 30 s trim alone did not get it back
+/// (ADR-0011). A MALLOC_ARENA_MAX in the environment wins, so
+/// a measurement can still compare values.
+fn cap_arenas() -> bool {
+    if std::env::var_os("MALLOC_ARENA_MAX").is_some() {
+        return true;
+    }
+    // SAFETY: mallopt only sets an allocator parameter, and main has
+    // not started any other thread yet.
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, ARENA_MAX) == 1 }
+}
+
 fn main() {
+    let arenas_capped = cap_arenas();
     kuma_platform::logging::init();
+    if !arenas_capped {
+        log::warn!("glibc refused the arena cap; expect a larger footprint");
+    }
 
     // Startup instrumentation: every marker logs elapsed-since-main, so
     // one journalctl pass over a login prices the phases (config read,

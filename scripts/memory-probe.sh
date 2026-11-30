@@ -16,6 +16,8 @@
 #   idle        settle after startup
 #   notify      60 notifications over the session bus
 #   panels      20 settings-panel open/close cycles over the msg CLI
+#   wallpapers  5 settings open/close cycles on the Backgrounds page,
+#               over 20 generated 4K images: the thumbnail decodes
 #   launcher    3 launcher open/close cycles
 #   widgets     2 custom widgets planted and removed live: 60s of
 #               1s-cadence spawns (watcher install, runner, prune)
@@ -37,16 +39,29 @@ export WLR_BACKENDS=headless
 export WLR_LIBINPUT_NO_DEVICES=1
 export WLR_RENDERER=pixman
 export RUST_LOG=info
-# the shipped configuration runs with this cap (the shell's override
-# sets it): glibc's arena-per-thread spread otherwise pads the probe's
-# numbers by hundreds of MB and drowns the phase deltas
-export MALLOC_ARENA_MAX=2
+# the Shell caps its own arenas (main.rs, ADR-0011), and the variable
+# would win over that cap: leave it unset, so the probe measures what a
+# session really runs
+unset MALLOC_ARENA_MAX
 # the widget pools and the settings config both resolve here, so the
 # probe's shell runs on its own private config home; the fake kuma on
 # PATH turns the availability probe's answer to yes and gives the
 # updates chip something to drive
 export XDG_CONFIG_HOME=/tmp/xdg-config
-mkdir -p "$XDG_CONFIG_HOME" /tmp/fake-bin
+mkdir -p "$XDG_CONFIG_HOME/kuma-shell" /tmp/fake-bin /tmp/walls
+printf '[background]\nfolder = "/tmp/walls"\n' > "$XDG_CONFIG_HOME/kuma-shell/config.toml"
+# a decode costs its pixels, not its file size, so flat rows will do
+python3 -I - <<'EOF'
+import struct, zlib
+W, H = 3840, 2160
+def chunk(kind, data):
+    return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+for n in range(20):
+    rows = b"".join(b"\0" + bytes((n * 12, y % 256, 128)) * W for y in range(H))
+    with open(f"/tmp/walls/{n:02}.png", "wb") as f:
+        f.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", W, H, 8, 2, 0, 0, 0))
+                + chunk(b"IDAT", zlib.compress(rows, 1)) + chunk(b"IEND", b""))
+EOF
 cat > /tmp/fake-bin/kuma <<'EOF'
 #!/bin/sh
 # the check's shape is kuma's own contract: moved rows with the
@@ -118,6 +133,43 @@ for i in $(seq $((20 * LOAD_SCALE))); do
 	sleep 0.7
 done
 sleep 8
+
+set_phase wallpapers
+# Settings opens on Quick Settings and then remembers its page, so one
+# real click on the rail's Backgrounds tab covers every later open. The
+# tab sits at 410,338 on a 1280x720 output; which output the panel took
+# is the Shell's call, so try each. A miss must fail: without the page
+# there are no thumbnails, and the phase would pass on nothing.
+outputs="$(swaymsg -t get_outputs -r)"
+layout_w="$(jq '[.[].rect | .x + .width] | max' <<<"$outputs")"
+layout_h="$(jq '[.[].rect | .y + .height] | max' <<<"$outputs")"
+mkfifo "$XDG_RUNTIME_DIR/pointer"
+python3 -I "$(dirname "$0")/virtual-pointer.py" "$layout_w" "$layout_h" <"$XDG_RUNTIME_DIR/pointer" &
+exec 9>"$XDG_RUNTIME_DIR/pointer"
+"$SHELL_BIN" settings >/dev/null
+sleep 2
+on_backgrounds() { grep -q 'settings page: Backgrounds' /tmp/kuma-shell.log; }
+while read -r x y; do
+	printf 'move %d %d\n' $((x + 410)) $((y + 338)) >&9
+	sleep 0.5
+	echo down >&9
+	sleep 0.1
+	echo up >&9
+	sleep 1
+	if on_backgrounds; then break; fi
+done < <(jq -r '.[].rect | "\(.x) \(.y)"' <<<"$outputs")
+exec 9>&-
+on_backgrounds || { echo "FAIL: the click missed the Backgrounds tab"; exit 1; }
+for i in $(seq 5); do
+	for _ in $(seq 8); do sample; sleep 1; done
+	"$SHELL_BIN" settings >/dev/null
+	sleep 2
+	sample
+	[ "$i" = 5 ] || "$SHELL_BIN" settings >/dev/null
+done
+# two of the Shell's 30 s trims, so the last sample is what stayed
+sleep 70
+sample
 
 set_phase launcher
 # the launcher decodes every installed app's icon for the grid: the
