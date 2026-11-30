@@ -1,0 +1,869 @@
+//! The quick settings panel: the switches and sliders people reach for
+//! most, with the Wi-Fi, Bluetooth and power pages opening in place.
+
+use std::rc::Rc;
+
+use gpui::{
+    App, ClickEvent, Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent,
+    MouseMoveEvent, Render, SharedString, Stateful, Window, div, prelude::*, px, rgb, svg,
+};
+use kuma_platform::design;
+use log::error;
+
+use crate::bluetooth_panel::BluetoothPanelView;
+use crate::controls;
+use crate::panel::{PanelGeometry, PanelKind};
+use crate::panel_kit as kit;
+use crate::settings::Settings;
+use crate::sysmon::{Battery, BluetoothState, NetworkState, PROFILES, PowerProfile, SysMon};
+use crate::wifi_panel::WifiPanelView;
+
+/// The square buttons, the slider rows, and the profile choices.
+const TARGET: f32 = 44.;
+const TILE: f32 = 64.;
+
+/// Whether the Wi-Fi list shows in the panel, for the scan's gate. It
+/// means something only while the panel is open: each open resets it.
+#[derive(Default)]
+struct WifiListShown(bool);
+
+impl gpui::Global for WifiListShown {}
+
+pub fn wifi_list_shown(cx: &App) -> bool {
+    cx.try_global::<WifiListShown>().is_some_and(|shown| shown.0)
+}
+
+#[derive(Clone)]
+enum Page {
+    Main,
+    Wifi(Entity<WifiPanelView>),
+    Bluetooth(Entity<BluetoothPanelView>),
+    Power,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Slider {
+    Volume,
+    Brightness,
+    Mic,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PowerAct {
+    Lock,
+    Suspend,
+    LogOut,
+    Restart,
+    ShutDown,
+}
+
+impl PowerAct {
+    fn label(self) -> &'static str {
+        match self {
+            PowerAct::Lock => "Lock",
+            PowerAct::Suspend => "Suspend",
+            PowerAct::LogOut => "Log out",
+            PowerAct::Restart => "Restart",
+            PowerAct::ShutDown => "Shut down",
+        }
+    }
+
+    fn icon(self) -> &'static str {
+        match self {
+            PowerAct::Lock => "icons/lock.svg",
+            PowerAct::Suspend => "icons/moon.svg",
+            PowerAct::LogOut => "icons/logout.svg",
+            PowerAct::Restart => "icons/refresh.svg",
+            PowerAct::ShutDown => "icons/power.svg",
+        }
+    }
+
+    /// The ones that close every app ask first. Waking up undoes the
+    /// others.
+    fn asks(self) -> bool {
+        !matches!(self, PowerAct::Lock | PowerAct::Suspend)
+    }
+
+    fn command(self) -> (&'static str, &'static [&'static str]) {
+        match self {
+            PowerAct::Lock => ("loginctl", &["lock-session"]),
+            PowerAct::Suspend => ("systemctl", &["suspend"]),
+            // the question was already asked
+            PowerAct::LogOut => ("niri", &["msg", "action", "quit", "--skip-confirmation"]),
+            PowerAct::Restart => ("systemctl", &["reboot"]),
+            PowerAct::ShutDown => ("systemctl", &["poweroff"]),
+        }
+    }
+
+    fn run(self, cx: &mut App) {
+        crate::panel::close_panels(cx);
+        let (command, args) = self.command();
+        cx.background_spawn(async move {
+            match std::process::Command::new(command).args(args).output() {
+                Ok(output) if output.status.success() => {}
+                Ok(output) => error!(
+                    "{} failed: {}",
+                    self.label(),
+                    String::from_utf8_lossy(&output.stderr).trim()
+                ),
+                Err(err) => error!("{} failed: {err}", self.label()),
+            }
+        })
+        .detach();
+    }
+}
+
+pub struct QuickPanelView {
+    settings: Entity<Settings>,
+    sysmon: Entity<SysMon>,
+    geometry: PanelGeometry,
+    page: Page,
+    /// The power action waiting for its answer.
+    asking: Option<PowerAct>,
+    dragging: Option<(Slider, controls::TrackStash)>,
+}
+
+impl QuickPanelView {
+    pub fn new(
+        settings: Entity<Settings>,
+        sysmon: Entity<SysMon>,
+        cx: &mut Context<Self>,
+        geometry: PanelGeometry,
+    ) -> Self {
+        cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        cx.observe(&sysmon, |_, _, cx| cx.notify()).detach();
+        cx.set_global(WifiListShown(false));
+        Self {
+            settings,
+            sysmon,
+            geometry,
+            page: Page::Main,
+            asking: None,
+            dragging: None,
+        }
+    }
+
+    fn go(&mut self, page: Page, cx: &mut Context<Self>) {
+        cx.set_global(WifiListShown(matches!(page, Page::Wifi(_))));
+        self.page = page;
+        self.asking = None;
+        self.dragging = None;
+        cx.notify();
+    }
+
+    /// What a page's Back button does.
+    fn back(cx: &mut Context<Self>) -> kit::OnBack {
+        let view = cx.weak_entity();
+        Rc::new(move |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+            let _ = view.update(cx, |this, cx| this.go(Page::Main, cx));
+        })
+    }
+
+    fn slide(&self, which: Slider, percent: u8, cx: &mut Context<Self>) {
+        self.sysmon.update(cx, |sysmon, cx| match which {
+            Slider::Volume => sysmon.request_set_volume(percent, cx),
+            Slider::Brightness => sysmon.request_set_brightness(percent, cx),
+            Slider::Mic => sysmon.request_set_mic_volume(percent, cx),
+        });
+    }
+
+    /// One slider. Only the track slides, so the icon is free to mute.
+    fn slider(
+        &self,
+        which: Slider,
+        percent: u8,
+        muted: Option<bool>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = crate::theme::current();
+        let (icon, name) = match which {
+            Slider::Volume => ("icons/volume.svg", "sound"),
+            Slider::Brightness => ("icons/brightness.svg", "brightness"),
+            Slider::Mic => ("icons/mic.svg", "microphone"),
+        };
+        let is_muted = muted == Some(true);
+        let glyph = svg()
+            .path(icon)
+            .size(px(18.))
+            .flex_none()
+            .text_color(rgb(if is_muted { crate::theme::URGENT } else { theme.text }));
+        let square = div()
+            .id(SharedString::from(format!("quick-{name}")))
+            .size(px(TARGET))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(design::RADIUS_CONTROL))
+            .child(glyph);
+        let square = if muted.is_some() {
+            let verb = if is_muted { "Unmute" } else { "Mute" };
+            square
+                .cursor_pointer()
+                .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                .tooltip(kit::text_tooltip(format!("{verb} {name}").into()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.sysmon.update(cx, |sysmon, cx| match which {
+                        Slider::Mic => sysmon.request_mic_toggle(cx),
+                        _ => sysmon.request_mute_toggle(cx),
+                    });
+                }))
+        } else {
+            square
+        };
+        let track = controls::track_stash();
+        let grip = track.clone();
+        div()
+            .flex()
+            .items_center()
+            .gap(px(design::SPACE_SM))
+            .child(square)
+            .child(
+                // taller than the track it holds, so it is easy to grab
+                div()
+                    .flex_1()
+                    .h(px(TARGET))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .child(controls::slider_track_on(theme.inset, percent, track))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            this.dragging = Some((which, grip.clone()));
+                            if let Some(percent) = grip
+                                .get()
+                                .and_then(|bounds| controls::value_at(event.position.x, bounds))
+                            {
+                                this.slide(which, percent, cx);
+                            }
+                        }),
+                    ),
+            )
+            .child(
+                div()
+                    .w(px(40.))
+                    .flex_none()
+                    .text_right()
+                    .text_size(px(design::TEXT_BODY))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(theme.text))
+                    .child(format!("{percent}%")),
+            )
+    }
+
+    fn tiles(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        let sysmon = self.sysmon.read(cx);
+        let network = sysmon
+            .network
+            .as_ref()
+            .map(|network| (network.wifi_enabled, wifi_status(network)));
+        let bluetooth = sysmon
+            .bluetooth
+            .as_ref()
+            .map(|state| (state.enabled, bluetooth_status(state)));
+        let settings = self.settings.read(cx);
+        let notifications = settings.notifications;
+        let quiet_hours =
+            notifications.quiet_from.is_some() && notifications.quiet_to.is_some();
+        let night = (
+            settings.night_light.enabled,
+            settings.night_light.window_start.is_some()
+                && settings.night_light.window_end.is_some(),
+        );
+
+        let mut tiles = Vec::new();
+        if let Some((on, status)) = network {
+            tiles.push(tile(
+                "wifi",
+                "icons/wifi.svg",
+                "Wi-Fi",
+                status,
+                on,
+                cx.listener(|this, _, _, cx| {
+                    this.sysmon
+                        .update(cx, |sysmon, cx| sysmon.request_wifi_toggle(cx));
+                }),
+                Some((
+                    "Networks",
+                    Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        let (sysmon, geometry) = (this.sysmon.clone(), this.geometry);
+                        let back = Self::back(cx);
+                        let page = cx.new(|cx| {
+                            WifiPanelView::new(sysmon, window, cx, geometry).embedded(back)
+                        });
+                        this.go(Page::Wifi(page), cx);
+                    })),
+                )),
+            ));
+        }
+        if let Some((on, status)) = bluetooth {
+            tiles.push(tile(
+                "bluetooth",
+                "icons/bluetooth.svg",
+                "Bluetooth",
+                status,
+                on,
+                cx.listener(|this, _, _, cx| {
+                    this.sysmon
+                        .update(cx, |sysmon, cx| sysmon.request_bluetooth_toggle(cx));
+                }),
+                Some((
+                    "Devices",
+                    Box::new(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        let (sysmon, geometry) = (this.sysmon.clone(), this.geometry);
+                        let back = Self::back(cx);
+                        let page = cx.new(|cx| {
+                            BluetoothPanelView::new(sysmon, window, cx, geometry).embedded(back)
+                        });
+                        this.go(Page::Bluetooth(page), cx);
+                    })),
+                )),
+            ));
+        }
+        tiles.push(tile(
+            "dnd",
+            "icons/bell.svg",
+            "Do not disturb",
+            on_status(notifications.dnd, quiet_hours, "Quiet hours").into(),
+            notifications.dnd,
+            cx.listener(|this, _, _, cx| {
+                this.settings.update(cx, |settings, cx| {
+                    let dnd = !settings.notifications.dnd;
+                    settings.set_notifications_dnd(dnd, cx);
+                });
+            }),
+            None,
+        ));
+        tiles.push(tile(
+            "night-light",
+            "icons/moon.svg",
+            "Night light",
+            on_status(night.0, night.1, "Scheduled").into(),
+            night.0,
+            cx.listener(|this, _, _, cx| {
+                this.settings.update(cx, |settings, cx| {
+                    let on = !settings.night_light.enabled;
+                    settings.set_night_light_enabled(on, cx);
+                });
+            }),
+            None,
+        ));
+        tiles
+    }
+
+    fn profiles(&self, current: PowerProfile, cx: &mut Context<Self>) -> Div {
+        let theme = crate::theme::current();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(design::SPACE_SM))
+            .child(kit::card_title("Power profile"))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(design::SPACE_XS))
+                    .p(px(design::SPACE_XS))
+                    .rounded(px(design::RADIUS_INNER))
+                    .bg(rgb(theme.inset))
+                    .children(PROFILES.into_iter().map(|profile| {
+                        let chosen = profile == current;
+                        div()
+                            .id(SharedString::from(format!("quick-{}", profile.as_str())))
+                            .flex_1()
+                            .h(px(TARGET))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(design::RADIUS_CONTROL))
+                            .text_size(px(design::TEXT_BODY))
+                            .cursor_pointer()
+                            .map(|el| {
+                                if chosen {
+                                    el.bg(rgb(theme.accent))
+                                        .text_color(rgb(theme.accent_text))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                } else {
+                                    el.text_color(rgb(theme.text)).hover(|el| {
+                                        el.bg(rgb(crate::theme::current().surface))
+                                    })
+                                }
+                            })
+                            .child(match profile {
+                                PowerProfile::PowerSaver => "Power saver",
+                                PowerProfile::Balanced => "Balanced",
+                                PowerProfile::Performance => "Performance",
+                            })
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.sysmon.update(cx, |sysmon, cx| {
+                                    sysmon.request_power_profile(profile, cx)
+                                });
+                            }))
+                    })),
+            )
+    }
+
+    fn main_page(&self, cx: &mut Context<Self>) -> Div {
+        let sysmon = self.sysmon.read(cx);
+        let (volume, brightness, mic) = (sysmon.volume, sysmon.brightness, sysmon.mic);
+        let (profile, battery) = (sysmon.power_profile, sysmon.battery);
+
+        let mut tiles = self.tiles(cx).into_iter();
+        let mut rows = Vec::new();
+        while let Some(first) = tiles.next() {
+            rows.push(
+                div()
+                    .flex()
+                    .gap(px(design::SPACE_SM))
+                    .child(first)
+                    .children(tiles.next()),
+            );
+        }
+
+        let mut sliders = Vec::new();
+        if let Some(volume) = volume {
+            sliders.push(self.slider(Slider::Volume, volume.percent, Some(volume.muted), cx));
+        }
+        if let Some(brightness) = brightness {
+            sliders.push(self.slider(Slider::Brightness, brightness.percent, None, cx));
+        }
+        if let Some(mic) = mic {
+            sliders.push(self.slider(Slider::Mic, mic.percent, Some(mic.muted), cx));
+        }
+
+        page()
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(design::SPACE_SM))
+                    .children(rows),
+            )
+            .when(!sliders.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .p(px(design::SPACE_XS))
+                        .pr(px(design::SPACE_LG))
+                        .rounded(px(design::RADIUS_INNER))
+                        .bg(rgb(crate::theme::current().surface))
+                        .children(sliders),
+                )
+            })
+            .children(profile.map(|profile| self.profiles(profile, cx)))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(design::SPACE_SM))
+                    .child(div().flex_1().min_w_0().children(battery.map(battery_line)))
+                    .child(
+                        square_button("quick-all-settings", "icons/gear.svg")
+                            .tooltip(kit::text_tooltip("All settings".into()))
+                            .on_click(|_, _, cx| {
+                                crate::panel::switch_panel(PanelKind::Settings, cx)
+                            }),
+                    )
+                    .child(
+                        square_button("quick-power", "icons/power.svg")
+                            .tooltip(kit::text_tooltip("Power options".into()))
+                            .on_click(cx.listener(|this, _, _, cx| this.go(Page::Power, cx))),
+                    ),
+            )
+    }
+
+    fn power_page(&self, cx: &mut Context<Self>) -> Div {
+        let row = |act: PowerAct, height: f32, cx: &mut Context<Self>| {
+            let theme = crate::theme::current();
+            div()
+                .id(SharedString::from(format!("power-{act:?}")))
+                .flex_1()
+                .flex_none()
+                .h(px(height))
+                .px(px(design::SPACE_LG))
+                .flex()
+                .items_center()
+                .gap(px(design::SPACE_MD))
+                .rounded(px(design::RADIUS_INNER))
+                .bg(rgb(theme.surface))
+                .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                .cursor_pointer()
+                .text_size(px(design::TEXT_BODY))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.text))
+                .child(power_icon(act))
+                .child(act.label())
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if act.asks() {
+                        this.asking = Some(act);
+                        cx.notify();
+                    } else {
+                        act.run(cx);
+                    }
+                }))
+        };
+        let quick = [PowerAct::Lock, PowerAct::Suspend]
+            .map(|act| div().flex_1().min_w_0().child(row(act, TILE, cx)));
+        let ending = [PowerAct::LogOut, PowerAct::Restart, PowerAct::ShutDown].map(|act| {
+            if self.asking == Some(act) {
+                self.question(act, cx).into_any_element()
+            } else {
+                row(act, 52., cx).into_any_element()
+            }
+        });
+        page()
+            .child(kit::back_header("Power", Self::back(cx)))
+            .child(div().flex().gap(px(design::SPACE_SM)).children(quick))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(design::SPACE_SM))
+                    .children(ending),
+            )
+    }
+
+    /// Takes the place of the clicked row. Its buttons sit below where
+    /// that row was, so a double click lands on the words.
+    fn question(&self, act: PowerAct, cx: &mut Context<Self>) -> Div {
+        let theme = crate::theme::current();
+        let answer = |id: &'static str, label: &'static str, bg: u32, fg: u32| {
+            div()
+                .id(id)
+                .flex_1()
+                .h(px(TARGET))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(design::RADIUS_CONTROL))
+                .bg(rgb(bg))
+                .text_color(rgb(fg))
+                .font_weight(FontWeight::SEMIBOLD)
+                .cursor_pointer()
+                .child(label)
+        };
+        div()
+            .p(px(design::SPACE_LG))
+            .flex()
+            .flex_col()
+            .gap(px(design::SPACE_MD))
+            .rounded(px(design::RADIUS_INNER))
+            .bg(rgb(theme.surface))
+            .text_size(px(design::TEXT_BODY))
+            .text_color(rgb(theme.text))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(design::SPACE_MD))
+                    .child(power_icon(act))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(format!("{} now?", act.label())),
+                            )
+                            .child("Unsaved work in open apps may be lost."),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap(px(design::SPACE_SM))
+                    .child(
+                        answer("power-cancel", "Cancel", theme.inset, theme.text).on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.asking = None;
+                                cx.notify();
+                            }),
+                        ),
+                    )
+                    .child(
+                        answer(
+                            "power-confirm",
+                            act.label(),
+                            crate::theme::URGENT,
+                            theme.accent_text,
+                        )
+                        .on_click(move |_, _, cx| act.run(cx)),
+                    ),
+            )
+    }
+}
+
+fn page() -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .p(px(design::SPACE_XL))
+        .gap(px(design::SPACE_LG))
+}
+
+fn power_icon(act: PowerAct) -> gpui::Svg {
+    svg()
+        .path(act.icon())
+        .size(px(18.))
+        .flex_none()
+        .text_color(rgb(crate::theme::current().text))
+}
+
+fn square_button(id: &'static str, icon: &'static str) -> Stateful<Div> {
+    let theme = crate::theme::current();
+    div()
+        .id(id)
+        .size(px(TARGET))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(design::RADIUS_INNER))
+        .bg(rgb(theme.surface))
+        .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+        .cursor_pointer()
+        .child(svg().path(icon).size(px(18.)).text_color(rgb(theme.text)))
+}
+
+type OnClick = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// A switch that fills when it is on. One with a list has an arrow
+/// beside the switch, never inside it.
+fn tile(
+    id: &'static str,
+    icon: &'static str,
+    name: &'static str,
+    status: String,
+    on: bool,
+    toggle: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    list: Option<(&'static str, OnClick)>,
+) -> Div {
+    let theme = crate::theme::current();
+    let (bg, fg) = if on {
+        (theme.accent, theme.accent_text)
+    } else {
+        (theme.surface, theme.text)
+    };
+    div()
+        .flex_1()
+        .min_w_0()
+        .h(px(TILE))
+        .flex()
+        .rounded(px(design::RADIUS_INNER))
+        .bg(rgb(bg))
+        .text_color(rgb(fg))
+        .child(
+            div()
+                .id(SharedString::from(format!("tile-{id}")))
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .pl(px(design::SPACE_MD))
+                .flex()
+                .items_center()
+                .gap(px(design::SPACE_SM))
+                .cursor_pointer()
+                .child(
+                    svg()
+                        .path(icon)
+                        .size(px(18.))
+                        .flex_none()
+                        .text_color(rgb(fg)),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .text_size(px(design::TEXT_BODY))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .truncate()
+                                .child(name),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(design::TEXT_SMALL))
+                                .truncate()
+                                .child(status),
+                        ),
+                )
+                .on_click(toggle),
+        )
+        .children(list.map(|(label, open)| {
+            div()
+                .id(SharedString::from(format!("tile-{id}-list")))
+                .w(px(TARGET))
+                .h_full()
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .border_l_1()
+                .border_color(gpui::Hsla::from(rgb(fg)).opacity(0.25))
+                .cursor_pointer()
+                .tooltip(kit::text_tooltip(label.into()))
+                .child(
+                    svg()
+                        .path("icons/chevron-right.svg")
+                        .size(px(16.))
+                        .text_color(rgb(fg)),
+                )
+                .on_click(move |event, window, cx| open(event, window, cx))
+        }))
+}
+
+fn battery_line(battery: Battery) -> Div {
+    let theme = crate::theme::current();
+    let low = battery.percent <= 15 && !battery.on_ac;
+    let color = if low { crate::theme::URGENT } else { theme.text };
+    let status = battery_status(&battery);
+    let icon =
+        crate::bar::battery_icon_svg(battery.percent, battery.charging, battery.on_ac);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(design::SPACE_SM))
+        .text_size(px(design::TEXT_BODY))
+        .text_color(rgb(color))
+        .child(
+            svg()
+                .data(&icon)
+                .size(px(18.))
+                .flex_none()
+                .text_color(rgb(color)),
+        )
+        .child(
+            div()
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(format!("{}%", battery.percent.min(100))),
+        )
+        .child(div().min_w_0().truncate().child(status))
+}
+
+fn battery_status(battery: &Battery) -> &'static str {
+    if battery.percent >= 100 {
+        "Full"
+    } else if battery.charging {
+        "Charging"
+    } else if battery.on_ac {
+        "Plugged in"
+    } else {
+        "On battery"
+    }
+}
+
+fn on_status(on: bool, scheduled: bool, schedule: &'static str) -> &'static str {
+    match (on, scheduled) {
+        (false, _) => "Off",
+        (true, false) => "On",
+        (true, true) => schedule,
+    }
+}
+
+fn wifi_status(network: &NetworkState) -> String {
+    match network.ssid.as_deref() {
+        _ if !network.wifi_enabled => "Off".into(),
+        Some(ssid) if !ssid.is_empty() => ssid.into(),
+        // a hidden network broadcasts no name
+        _ if network.wifi => "Connected".into(),
+        _ => "Not connected".into(),
+    }
+}
+
+fn bluetooth_status(state: &BluetoothState) -> String {
+    let mut connected = state.devices.iter().filter(|device| device.connected);
+    match (connected.next(), connected.count()) {
+        _ if !state.enabled => "Off".into(),
+        (None, _) => "Not connected".into(),
+        (Some(device), 0) => device.alias.clone(),
+        (Some(_), more) => format!("{} devices", more + 1),
+    }
+}
+
+impl Render for QuickPanelView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = match self.page.clone() {
+            Page::Main => self.main_page(cx),
+            Page::Wifi(page) => div().child(page),
+            Page::Bluetooth(page) => div().child(page),
+            Page::Power => self.power_page(cx),
+        };
+        let content = content
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                // a release outside the panel is never heard here
+                if event.pressed_button != Some(MouseButton::Left) {
+                    this.dragging = None;
+                }
+                if let Some((which, track)) = &this.dragging
+                    && let Some(percent) = track
+                        .get()
+                        .and_then(|bounds| controls::value_at(event.position.x, bounds))
+                {
+                    this.slide(*which, percent, cx);
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, _| this.dragging = None),
+            );
+
+        let view = cx.weak_entity();
+        let measured = crate::panel::MeasureHeight::new(content, move |height, _window, cx| {
+            let Some(view) = view.upgrade() else {
+                return;
+            };
+            view.update(cx, |this, cx| {
+                if (this.geometry.height - height).abs() > 0.5 {
+                    this.geometry.height = height;
+                    cx.notify();
+                }
+            });
+        });
+        crate::panel::chrome(self.geometry, window, cx, measured)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_what_closes_apps_asks_first() {
+        let asks = |act: PowerAct| act.asks();
+        assert!(!asks(PowerAct::Lock) && !asks(PowerAct::Suspend));
+        assert!(asks(PowerAct::LogOut) && asks(PowerAct::Restart) && asks(PowerAct::ShutDown));
+    }
+
+    #[test]
+    fn a_schedule_shows_only_while_it_is_on() {
+        assert_eq!(on_status(false, true, "Scheduled"), "Off");
+        assert_eq!(on_status(true, true, "Scheduled"), "Scheduled");
+        assert_eq!(on_status(true, false, "Scheduled"), "On");
+    }
+
+    #[test]
+    fn the_bluetooth_tile_names_one_device_and_counts_more() {
+        let device = |alias: &str, connected| crate::sysmon::BluetoothDevice {
+            mac: alias.into(),
+            alias: alias.into(),
+            connected,
+            paired: true,
+            trusted: true,
+            battery: None,
+        };
+        let mut state = BluetoothState {
+            enabled: true,
+            devices: vec![device("Mouse", false)],
+        };
+        assert_eq!(bluetooth_status(&state), "Not connected");
+        state.devices.push(device("Headphones", true));
+        assert_eq!(bluetooth_status(&state), "Headphones");
+        state.devices.push(device("Keyboard", true));
+        assert_eq!(bluetooth_status(&state), "2 devices");
+        state.enabled = false;
+        assert_eq!(bluetooth_status(&state), "Off");
+    }
+}

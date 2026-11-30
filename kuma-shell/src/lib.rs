@@ -40,6 +40,7 @@ pub mod slider_panel;
 pub mod surfaces;
 pub mod sway;
 pub mod sysinfo_panel;
+pub mod quick_panel;
 pub mod system_alert;
 pub mod system_panel;
 pub mod sysmon;

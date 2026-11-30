@@ -31,7 +31,9 @@ pub enum Request {
     /// keybind's and the app grid's road. An offer must come with a
     /// URI; a hand coming from a keybind has none.
     NostrPanel,
-    /// The bar gear's and the settings keybind's road: toggle the
+    /// Toggle the quick settings panel, as the bar's gear does.
+    QuickSettings,
+    /// The settings keybind's road: toggle the
     /// settings panel. The road out of the KUMA_DEBUG_OPEN_SETTINGS
     /// scaffolding the panel was built behind.
     Settings,
@@ -77,6 +79,7 @@ impl Request {
             Request::NotificationsPanel => "NotificationsPanel",
             Request::Nostr(_) => "Nostr",
             Request::NostrPanel => "NostrPanel",
+            Request::QuickSettings => "QuickSettings",
             Request::Settings => "Settings",
             Request::Updates => "Updates",
             Request::Notify { .. } => "Notify",
@@ -94,6 +97,7 @@ impl Request {
             Request::NotificationsPanel => "Open".into(),
             Request::Nostr(uri) => uri.clone(),
             Request::NostrPanel => "Open".into(),
+            Request::QuickSettings => "Toggle".into(),
             Request::Settings => "Toggle".into(),
             Request::Updates => "Toggle".into(),
             // the object payload path in to_line handles Notify;
@@ -179,6 +183,7 @@ pub fn parse(line: &str) -> Option<Request> {
                 "notificationspanel" => Some(Request::NotificationsPanel),
                 "nostr" => Some(Request::Nostr(value.to_string())),
                 "nostrpanel" => Some(Request::NostrPanel),
+                "quicksettings" => Some(Request::QuickSettings),
                 "settings" => Some(Request::Settings),
                 "updates" => Some(Request::Updates),
                 "volume" => match value.to_lowercase().as_str() {
@@ -397,6 +402,10 @@ mod tests {
     fn the_settings_verb_toggles_the_panel() {
         // launcher semantics: the same press that opened closes
         assert_eq!(parse(&to_line(&Request::Settings)), Some(Request::Settings));
+        assert_eq!(
+            parse(&to_line(&Request::QuickSettings)),
+            Some(Request::QuickSettings)
+        );
         assert_eq!(to_line(&Request::Settings), "{\"Settings\":\"Toggle\"}");
     }
 

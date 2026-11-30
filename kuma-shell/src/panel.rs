@@ -315,6 +315,7 @@ pub struct BarGeometry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelKind {
     Settings,
+    QuickSettings,
     Launcher,
     Calendar,
     Notifications,
@@ -343,6 +344,8 @@ impl PanelKind {
     fn geometry(self) -> (f32, f32, KeyboardInteractivity) {
         match self {
             PanelKind::Settings => (560., 640., KeyboardInteractivity::OnDemand),
+            // 392 between the curves; measured height refines this
+            PanelKind::QuickSettings => (424., 480., KeyboardInteractivity::OnDemand),
             PanelKind::Launcher => (560., 640., KeyboardInteractivity::Exclusive),
             PanelKind::Calendar => (400., 330., KeyboardInteractivity::OnDemand),
             PanelKind::Notifications => (560., 520., KeyboardInteractivity::OnDemand),
@@ -375,6 +378,7 @@ impl PanelKind {
     pub fn namespace(self) -> &'static str {
         match self {
             PanelKind::Settings => "settings",
+            PanelKind::QuickSettings => "quick-settings",
             PanelKind::Launcher => "launcher",
             PanelKind::Calendar => "calendar",
             PanelKind::Notifications => "notifications",
@@ -423,8 +427,13 @@ impl PanelKind {
             PanelKind::Settings => cx
                 .new(|cx| {
                     crate::settings_view::SettingsView::new(
-                        settings, sysmon, widgets, window, cx, geometry,
+                        settings, widgets, window, cx, geometry,
                     )
+                })
+                .into(),
+            PanelKind::QuickSettings => cx
+                .new(|cx| {
+                    crate::quick_panel::QuickPanelView::new(settings, sysmon, cx, geometry)
                 })
                 .into(),
             PanelKind::Launcher => cx
@@ -768,6 +777,16 @@ pub fn toggle_panel(kind: PanelKind, cx: &mut App) {
             .or_else(|| host.bars.keys().next().cloned())
     };
     cx.global_mut::<PanelHost>().placement = PanelPlacement::Bar;
+    open_panel(kind, target, cx);
+}
+
+/// Swaps the open panel for another on the same output.
+pub fn switch_panel(kind: PanelKind, cx: &mut App) {
+    let target = {
+        let host = cx.global_mut::<PanelHost>();
+        host.placement = PanelPlacement::Bar;
+        host.target.clone()
+    };
     open_panel(kind, target, cx);
 }
 
@@ -1631,6 +1650,8 @@ mod tests {
     fn every_panel_kind_has_a_complete_row() {
         for kind in [
             PanelKind::Settings,
+            PanelKind::QuickSettings,
+            PanelKind::System,
             PanelKind::Launcher,
             PanelKind::Calendar,
             PanelKind::Notifications,

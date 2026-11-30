@@ -1763,7 +1763,7 @@ fn widget_icon(kind: WidgetKind) -> Option<WidgetIcon> {
 /// on-ac) triple is rendered once and re-parsed never. The keys are
 /// bounded (101 x 2 x 2); a full map is smaller than one frame's
 /// string churn.
-fn battery_icon_svg(percent: u8, charging: bool, on_ac: bool) -> std::sync::Arc<[u8]> {
+pub(crate) fn battery_icon_svg(percent: u8, charging: bool, on_ac: bool) -> std::sync::Arc<[u8]> {
     static CACHE: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<(u8, bool, bool), std::sync::Arc<[u8]>>>,
     > = std::sync::OnceLock::new();
@@ -2109,9 +2109,9 @@ fn gear_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Stateful<Div>
         .when(tooltips_on, |el| {
             el.tooltip(text_tooltip("Quick settings".into()))
         })
-        .on_click(cx.listener(|this, _, _, cx| {
-            // the settings panel opens onto its quick page
-            this.toggle_panel(crate::panel::PanelKind::Settings, cx)
+        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+            let anchor = f32::from(event.position().x);
+            this.toggle_panel_anchored(crate::panel::PanelKind::QuickSettings, anchor, cx)
         }))
         .child(
             svg()

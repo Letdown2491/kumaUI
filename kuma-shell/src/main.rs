@@ -173,6 +173,12 @@ fn main() {
                                 cx,
                             );
                         }
+                        kuma_shell::msg::Request::QuickSettings => {
+                            kuma_shell::panel::toggle_panel(
+                                kuma_shell::panel::PanelKind::QuickSettings,
+                                cx,
+                            );
+                        }
                         kuma_shell::msg::Request::Settings => {
                             kuma_shell::panel::toggle_panel(
                                 kuma_shell::panel::PanelKind::Settings,
@@ -317,6 +323,7 @@ fn run_cli(args: &[String]) -> i32 {
             kuma_shell::sysmon::toggle_mic,
         ),
         "launcher-toggle" => kuma_shell::msg::send(&kuma_shell::msg::Request::Launcher),
+        "quick-settings" => kuma_shell::msg::send(&kuma_shell::msg::Request::QuickSettings),
         "settings" => kuma_shell::msg::send(&kuma_shell::msg::Request::Settings),
         "updates" => kuma_shell::msg::send(&kuma_shell::msg::Request::Updates),
         "notifications" => kuma_shell::msg::send(&kuma_shell::msg::Request::NotificationsPanel),
@@ -414,7 +421,7 @@ fn run_cli(args: &[String]) -> i32 {
         other => {
             eprintln!("kuma-shell: unknown command {other:?}");
             eprintln!(
-                "usage: kuma-shell [msg] volume-up | volume-down | volume-mute | mute | mic-mute | launcher-toggle | settings | updates | notifications | notifications-dnd | nostr [uri] | media <play-pause|stop|next|previous> | brightness-up [step] | brightness-down [step] | workspace <n> | layout <next|prev|n>"
+                "usage: kuma-shell [msg] volume-up | volume-down | volume-mute | mute | mic-mute | launcher-toggle | quick-settings | settings | updates | notifications | notifications-dnd | nostr [uri] | media <play-pause|stop|next|previous> | brightness-up [step] | brightness-down [step] | workspace <n> | layout <next|prev|n>"
             );
             return 1;
         }

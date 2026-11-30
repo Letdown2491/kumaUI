@@ -10,6 +10,9 @@ use crate::sysmon::{BluetoothAct, BluetoothDevice, SysMon};
 /// the device scan rides the poll's panel-open gate plus a
 /// scan-now on open.
 pub struct BluetoothPanelView {
+    /// Set when this is a page of the quick settings panel, which
+    /// draws the drawer around it.
+    on_back: Option<kit::OnBack>,
     geometry: crate::panel::PanelGeometry,
     sysmon: Entity<SysMon>,
     /// The unpair button's armed confirm: the mac waiting for its
@@ -30,11 +33,18 @@ impl BluetoothPanelView {
         cx.observe(&sysmon, |_, _, cx| cx.notify()).detach();
         sysmon.update(cx, |sysmon, _| sysmon.refresh_bluetooth());
         Self {
+            on_back: None,
             geometry,
             sysmon,
             armed_remove: None,
             remove_arm: 0,
         }
+    }
+
+    /// The same view as a page inside another panel.
+    pub fn embedded(mut self, on_back: kit::OnBack) -> Self {
+        self.on_back = Some(on_back);
+        self
     }
 
     /// Arm (or confirm) the unpair for one device: the first click
@@ -198,7 +208,10 @@ impl BluetoothPanelView {
         content: Div,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::AnyElement {
+        if self.on_back.is_some() {
+            return content.p(px(design::SPACE_XL)).into_any_element();
+        }
         let view = cx.weak_entity();
         let measured = crate::panel::MeasureHeight::new(content, move |height, _window, cx| {
             let Some(view) = view.upgrade() else {
@@ -211,7 +224,7 @@ impl BluetoothPanelView {
                 }
             });
         });
-        crate::panel::chrome(self.geometry, window, cx, measured)
+        crate::panel::chrome(self.geometry, window, cx, measured).into_any_element()
     }
 }
 
@@ -228,7 +241,10 @@ impl Render for BluetoothPanelView {
             .px(px(16.))
             .pb(px(12.))
             .gap_2()
-            .child(kit::pane_header("Bluetooth"))
+            .child(match &self.on_back {
+                Some(on_back) => kit::back_header("Bluetooth", on_back.clone()),
+                None => kit::pane_header("Bluetooth"),
+            })
             .child(controls::toggle_row(
                 "bluetooth-radio-toggle",
                 "icons/bluetooth.svg",

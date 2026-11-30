@@ -32,6 +32,16 @@ pub fn value_at(x: Pixels, bounds: Bounds<Pixels>) -> Option<u8> {
 /// the stash every frame (prepaint precedes dispatch), so drag math reads
 /// them from the shared cell.
 pub fn slider_track(value: u8, stash: TrackStash) -> Canvas<Bounds<Pixels>> {
+    slider_track_on(crate::theme::current().surface, value, stash)
+}
+
+/// The same slider with its own track color, for a card whose fill
+/// would hide the usual one.
+pub fn slider_track_on(
+    color: u32,
+    value: u8,
+    stash: TrackStash,
+) -> Canvas<Bounds<Pixels>> {
     let stash_painting = stash.clone();
     let value = f32::from(value) / 100.;
     canvas(
@@ -46,7 +56,7 @@ pub fn slider_track(value: u8, stash: TrackStash) -> Canvas<Bounds<Pixels>> {
             window.paint_quad(quad(
                 bounds,
                 px(3.),
-                rgb(crate::theme::current().surface),
+                rgb(color),
                 px(0.),
                 gpui::transparent_black(),
                 gpui::BorderStyle::default(),

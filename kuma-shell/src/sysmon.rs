@@ -1841,7 +1841,7 @@ struct PassGates {
 
 /// The sysmon-relevant panel kinds, the ones a pass's gate reads.
 const GATED_PANELS: [PanelKind; 9] = [
-    PanelKind::Settings,
+    PanelKind::QuickSettings,
     PanelKind::Volume,
     PanelKind::System,
     PanelKind::Cpu,
@@ -1873,9 +1873,10 @@ fn pass_gates(placed: &[WidgetKind], open: &[PanelKind]) -> PassGates {
     PassGates {
         system: system_shown || widget_placed(&[WidgetKind::System]),
         system_shown,
-        battery: widget_placed(&[WidgetKind::Battery]),
+        battery: widget_placed(&[WidgetKind::Battery])
+            || panel_open(PanelKind::QuickSettings),
         network: widget_placed(&[WidgetKind::Internet, WidgetKind::Vpn])
-            || panel_open(PanelKind::Settings)
+            || panel_open(PanelKind::QuickSettings)
             || panel_open(PanelKind::Wifi),
         wifi_scan: panel_open(PanelKind::Wifi),
         streams: panel_open(PanelKind::Volume),
@@ -1887,11 +1888,15 @@ fn pass_gates(placed: &[WidgetKind], open: &[PanelKind]) -> PassGates {
 /// the main-thread hop to fill them.
 fn read_gates(settings: &Entity<Settings>, cx: &mut App) -> PassGates {
     let placed = settings.read(cx).placed_builtin_kinds();
-    let opened: Vec<PanelKind> = GATED_PANELS
+    let mut opened: Vec<PanelKind> = GATED_PANELS
         .iter()
         .copied()
         .filter(|kind| is_open(kind, cx))
         .collect();
+    // the same list, as a page inside quick settings
+    if opened.contains(&PanelKind::QuickSettings) && crate::quick_panel::wifi_list_shown(cx) {
+        opened.push(PanelKind::Wifi);
+    }
     pass_gates(&placed, &opened)
 }
 
@@ -2901,12 +2906,12 @@ mod tests {
         assert_eq!(gates, PassGates::default());
 
         // the dead-widget gate is dead: with no widget placed at all,
-        // the settings applet keeps profile and network state
+        // quick settings keeps the battery and network state
         // fed (the OSD's profile card rides the keybind's own
         // state write, so it needs no gate)
-        let opened = [PanelKind::Settings];
+        let opened = [PanelKind::QuickSettings];
         let gates = pass_gates(&[], &opened);
-        assert!(gates.network);
+        assert!(gates.network && gates.battery);
         assert!(!gates.system && !gates.streams);
         assert!(!gates.wifi_scan);
 

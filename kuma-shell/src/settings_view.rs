@@ -81,19 +81,6 @@ fn decode_lane() -> &'static (
 /// The rotation choices the backgrounds page offers: off, or minutes.
 const ROTATIONS: [u32; 4] = [0, 10, 30, 60];
 
-/// Spawn one power command: the idle.rs pattern, fire and forget.
-fn power_action(
-    command: &'static str,
-    args: &'static [&'static str],
-) -> impl Fn(&mut gpui::App) + 'static {
-    move |cx: &mut gpui::App| {
-        cx.background_spawn(async move {
-            let _ = std::process::Command::new(command).args(args).output();
-        })
-        .detach();
-    }
-}
-
 /// The honest failure line at the top of a page: what broke, in the
 /// alarm color, no pretense that nothing happened.
 fn error_line(text: &str) -> Div {
@@ -126,12 +113,12 @@ fn transform_label(transform: crate::displays::Transform) -> &'static str {
 /// the top, straight sides, convex rounded bottom corners.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Page {
-    Quick,
     Bar,
     Widgets,
     Ordering,
     Dock,
     Displays,
+    Notifications,
     Idle,
     Backgrounds,
     Weather,
@@ -149,12 +136,12 @@ impl gpui::Global for LastPage {}
 impl Page {
     fn label(self) -> &'static str {
         match self {
-            Page::Quick => "Quick Settings",
             Page::Bar => "Bar",
             Page::Widgets => "Widgets",
             Page::Ordering => "Ordering",
             Page::Dock => "Dock",
             Page::Displays => "Displays",
+            Page::Notifications => "Notifications",
             Page::Idle => "Idle",
             Page::Backgrounds => "Backgrounds",
             Page::Weather => "Weather",
@@ -165,12 +152,12 @@ impl Page {
 
     fn icon(self) -> &'static str {
         match self {
-            Page::Quick => "icons/sliders.svg",
             Page::Bar => "icons/bar.svg",
             Page::Widgets => "icons/widgets.svg",
             Page::Ordering => "icons/order.svg",
             Page::Dock => "icons/dock.svg",
             Page::Displays => "icons/monitor.svg",
+            Page::Notifications => "icons/bell.svg",
             Page::Idle => "icons/clock.svg",
             Page::Backgrounds => "icons/image.svg",
             Page::Weather => "icons/cloud.svg",
@@ -180,12 +167,13 @@ impl Page {
     }
 
     const ALL: [Page; 11] = [
-        Page::Quick,
         Page::Bar,
         Page::Widgets,
         Page::Ordering,
         Page::Dock,
         Page::Displays,
+        // scripts/memory-probe.sh clicks Backgrounds, the eighth
+        Page::Notifications,
         Page::Idle,
         Page::Backgrounds,
         Page::Weather,
@@ -259,21 +247,8 @@ impl Render for WidgetDragGhost {
     }
 }
 
-/// Which slider the quick page is dragging, and its track stash.
-struct DragState {
-    which: Drag,
-    track: crate::controls::TrackStash,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Drag {
-    Brightness,
-    Volume,
-    Mic,
-}
-
 /// Which field a numeric edit is driving: the idle page's two clocks
-/// and the quick page's quiet-hours ends.
+/// and the notifications page's quiet-hours ends.
 #[derive(Clone, Copy, PartialEq)]
 enum EditField {
     Lock,
@@ -320,7 +295,6 @@ enum NightPart {
 
 pub struct SettingsView {
     settings: Entity<Settings>,
-    sysmon: Entity<crate::sysmon::SysMon>,
     /// The user-made widgets' runner: the custom section of the widgets
     /// page reads its discovery snapshot, and an install landing on
     /// disk re-renders the page through this entity's notify.
@@ -328,14 +302,9 @@ pub struct SettingsView {
     focus_handle: FocusHandle,
     geometry: PanelGeometry,
     page: Page,
-    dragging: Option<DragState>,
     /// where a widget drag would land right now, for the insertion line
     drop_preview: Option<DropTarget>,
     thumbs: HashMap<PathBuf, Option<Arc<RenderImage>>>,
-    /// the power row, minted once: the armed state lives in the row's
-    /// own view, and a view recreated per render would forget its arm
-    /// between SysMon's polls
-    power_row: Entity<kit::ConfirmActions>,
     /// the idle field being edited, if any
     num_edit: Option<NumEdit>,
     /// the weather location field, if open, and the resolve's state
@@ -370,56 +339,17 @@ pub struct SettingsView {
 impl SettingsView {
     pub fn new(
         settings: Entity<Settings>,
-        sysmon: Entity<crate::sysmon::SysMon>,
         widgets: Entity<crate::widgets::CustomWidgets>,
         window: &mut Window,
         cx: &mut Context<Self>,
         geometry: PanelGeometry,
     ) -> Self {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
-        cx.observe(&sysmon, |_, _, cx| cx.notify()).detach();
         cx.observe(&widgets, |_, _, cx| cx.notify()).detach();
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        let power_row = kit::confirm_actions(
-            vec![
-                // suspend needs no arming question: the verb is
-                // reversible, and logind's PrepareForSleep rides in
-                // front of it (the lock engages first when
-                // lock_before_suspend is on, which is the default)
-                kit::ConfirmAction::immediate(
-                    "power-suspend",
-                    "Suspend",
-                    Some("icons/moon.svg"),
-                    power_action("systemctl", &["suspend"]),
-                ),
-                kit::ConfirmAction::new(
-                    "power-logout",
-                    "Log out",
-                    "Log out, end the session?",
-                    Some("icons/logout.svg"),
-                    power_action("niri", &["msg", "action", "quit"]),
-                ),
-                kit::ConfirmAction::new(
-                    "power-reboot",
-                    "Reboot",
-                    "Reboot, confirm?",
-                    Some("icons/power.svg"),
-                    power_action("systemctl", &["reboot"]),
-                ),
-                kit::ConfirmAction::new(
-                    "power-poweroff",
-                    "Power off",
-                    "Power off, confirm?",
-                    Some("icons/power.svg"),
-                    power_action("systemctl", &["poweroff"]),
-                ),
-            ],
-            cx,
-        );
         let view = Self {
             settings,
-            sysmon,
             widgets,
             focus_handle,
             geometry,
@@ -429,11 +359,9 @@ impl SettingsView {
             page: cx
                 .try_global::<LastPage>()
                 .and_then(|last| last.0)
-                .unwrap_or(Page::Quick),
-            dragging: None,
+                .unwrap_or(Page::Bar),
             drop_preview: None,
             thumbs: HashMap::new(),
-            power_row,
             num_edit: None,
             weather_edit: None,
             weather_resolve: None,
@@ -511,230 +439,6 @@ impl SettingsView {
                     }))
                     .child(label_of(option))
             }))
-    }
-
-    /// The quick page: sliders and toggles that ride the SysMon request
-    /// seams, one click deep from the gear.
-    fn quick_page(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let sysmon = self.sysmon.read(cx);
-        let volume = sysmon.volume;
-        let mic = sysmon.mic;
-        let brightness = sysmon.brightness;
-        let wifi = sysmon.network.as_ref().map(|network| network.wifi_enabled);
-        let bluetooth = sysmon.bluetooth.as_ref().map(|bluetooth| bluetooth.enabled);
-        let profile = sysmon.power_profile;
-        let sysmon_handle = self.sysmon.clone();
-
-        let brightness_row = brightness.map(|brightness| {
-            let track = crate::controls::track_stash();
-            crate::controls::slider_row(
-                "icons/brightness.svg",
-                crate::theme::current().text,
-                brightness.percent,
-                crate::controls::slider_track(brightness.percent, track.clone()),
-            )
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.dragging = Some(DragState {
-                        which: Drag::Brightness,
-                        track: track.clone(),
-                    });
-                    if let Some(percent) = track
-                        .get()
-                        .and_then(|bounds| crate::controls::value_at(event.position.x, bounds))
-                    {
-                        this.sysmon
-                            .update(cx, |sysmon, cx| sysmon.request_set_brightness(percent, cx));
-                    }
-                }),
-            )
-        });
-
-        let volume_row = volume.map(|volume| {
-            let track = crate::controls::track_stash();
-            let muted = volume.muted;
-            crate::controls::slider_row(
-                "icons/volume.svg",
-                if muted { crate::theme::URGENT } else { crate::theme::current().text },
-                volume.percent,
-                crate::controls::slider_track(volume.percent, track.clone()),
-            )
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.dragging = Some(DragState {
-                        which: Drag::Volume,
-                        track: track.clone(),
-                    });
-                    if let Some(percent) = track
-                        .get()
-                        .and_then(|bounds| crate::controls::value_at(event.position.x, bounds))
-                    {
-                        this.sysmon
-                            .update(cx, |sysmon, cx| sysmon.request_set_volume(percent, cx));
-                    }
-                }),
-            )
-            .child(if muted {
-                kit::button(
-                    "mute-toggle",
-                    "Unmute",
-                    Some("icons/volume.svg"),
-                    ButtonVariant::Ghost,
-                    cx.listener(|this, _, _, cx| {
-                        this.sysmon
-                            .update(cx, |sysmon, cx| sysmon.request_mute_toggle(cx));
-                    }),
-                )
-            } else {
-                kit::button(
-                    "mute-toggle",
-                    "Mute",
-                    Some("icons/x.svg"),
-                    ButtonVariant::Ghost,
-                    cx.listener(|this, _, _, cx| {
-                        this.sysmon
-                            .update(cx, |sysmon, cx| sysmon.request_mute_toggle(cx));
-                    }),
-                )
-            })
-        });
-
-        let mic_row = mic.map(|mic| {
-            let track = crate::controls::track_stash();
-            let muted = mic.muted;
-            crate::controls::slider_row(
-                "icons/mic.svg",
-                if muted { crate::theme::URGENT } else { crate::theme::current().text },
-                mic.percent,
-                crate::controls::slider_track(mic.percent, track.clone()),
-            )
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                    this.dragging = Some(DragState {
-                        which: Drag::Mic,
-                        track: track.clone(),
-                    });
-                    if let Some(percent) = track
-                        .get()
-                        .and_then(|bounds| crate::controls::value_at(event.position.x, bounds))
-                    {
-                        this.sysmon
-                            .update(cx, |sysmon, cx| sysmon.request_set_mic_volume(percent, cx));
-                    }
-                }),
-            )
-            .child(if muted {
-                kit::button(
-                    "mic-toggle",
-                    "Unmute",
-                    Some("icons/mic.svg"),
-                    ButtonVariant::Ghost,
-                    cx.listener(|this, _, _, cx| {
-                        this.sysmon
-                            .update(cx, |sysmon, cx| sysmon.request_mic_toggle(cx));
-                    }),
-                )
-            } else {
-                kit::button(
-                    "mic-toggle",
-                    "Mute",
-                    Some("icons/x.svg"),
-                    ButtonVariant::Ghost,
-                    cx.listener(|this, _, _, cx| {
-                        this.sysmon
-                            .update(cx, |sysmon, cx| sysmon.request_mic_toggle(cx));
-                    }),
-                )
-            })
-        });
-
-        let profile_segmented = self.segmented(
-            "power-profile",
-            &crate::sysmon::PROFILES,
-            profile.unwrap_or_default(),
-            |profile| profile.as_str().to_string().replace('-', " "),
-            {
-                move |_, profile: crate::sysmon::PowerProfile, cx| {
-                    sysmon_handle
-                        .update(cx, |sysmon, cx| sysmon.request_power_profile(profile, cx));
-                }
-            },
-            cx,
-        );
-
-        div()
-            .id("quick-page")
-            .flex()
-            .flex_col()
-            .gap_3()
-            .overflow_y_scroll()
-            .on_mouse_move(cx.listener(|this, event: &gpui::MouseMoveEvent, _, cx| {
-                if let Some(drag) = &this.dragging
-                    && let Some(percent) = drag
-                        .track
-                        .get()
-                        .and_then(|bounds| crate::controls::value_at(event.position.x, bounds))
-                {
-                    let which = drag.which;
-                    this.sysmon.update(cx, |sysmon, cx| match which {
-                        Drag::Brightness => sysmon.request_set_brightness(percent, cx),
-                        Drag::Volume => sysmon.request_set_volume(percent, cx),
-                        Drag::Mic => sysmon.request_set_mic_volume(percent, cx),
-                    });
-                }
-            }))
-            .on_mouse_up(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, _, _| {
-                    this.dragging = None;
-                }),
-            )
-            .when(
-                brightness.is_some() || volume.is_some() || mic.is_some(),
-                |el| {
-                    el.child(
-                        // the sliders live in one card so the quick page reads
-                        // as a stack of cards, the toggles are cards of their
-                        // own; skipped outright when there is nothing to slide
-                        kit::card("quick-sliders")
-                            .when_some(brightness_row, |el, row| el.child(row))
-                            .when_some(volume_row, |el, row| el.child(row))
-                            .when_some(mic_row, |el, row| el.child(row)),
-                    )
-                },
-            )
-            .when_some(wifi, |el, enabled| {
-                el.child(crate::controls::toggle_row(
-                    "toggle-wifi",
-                    "icons/wifi.svg",
-                    "Wi-Fi",
-                    enabled,
-                    cx.listener(|this, _, _, cx| {
-                        this.sysmon
-                            .update(cx, |sysmon, cx| sysmon.request_wifi_toggle(cx));
-                    }),
-                ))
-            })
-            .when_some(bluetooth, |el, enabled| {
-                el.child(crate::controls::toggle_row(
-                    "toggle-bluetooth",
-                    "icons/bluetooth.svg",
-                    "Bluetooth",
-                    enabled,
-                    cx.listener(|this, _, _, cx| {
-                        this.sysmon
-                            .update(cx, |sysmon, cx| sysmon.request_bluetooth_toggle(cx));
-                    }),
-                ))
-            })
-            .child(self.dnd_section(cx))
-            .when_some(profile, |el, _| {
-                el.child(kit::setting_row("Power profile", profile_segmented))
-            })
-            .child(self.power_section(cx))
     }
 
     /// The DND section: the manual toggle as its own card like the
@@ -906,22 +610,6 @@ impl SettingsView {
                     ),
             )
     }
-
-    /// The power row: logout, reboot, poweroff, behind the kit's
-    /// arm-then-confirm row (held as a field, minted once in `new`).
-    /// The commands spawn exactly the way idle.rs powers off monitors:
-    /// fire, log nothing, the spawn is the whole conversation. Logind's
-    /// shipped policy permits the active seat user; no polkit rules, no
-    /// helper units.
-    fn power_section(&self, _cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        kit::card("quick-power")
-            .child(kit::card_title("Power"))
-            .child(kit::card_note(
-                "Ends the session. Click an action, click again to confirm.",
-            ))
-            .child(self.power_row.clone())
-    }
-
     fn bar_page(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let bar = self.settings.read(cx).bar.clone();
         div()
@@ -1011,7 +699,7 @@ impl SettingsView {
                 }),
             ))
             .child(div().px_3p5().child(kit::card_note(
-                "Without the button, Settings opens with Mod+S (the kumaOS shortcut) or the command: kuma-shell msg settings",
+                "Without the button, open quick settings with the command: kuma-shell msg quick-settings",
             )))
     }
 
@@ -3335,7 +3023,6 @@ impl Render for SettingsView {
             .overflow_hidden()
             .flex()
             .flex_col()
-            .when(self.page == Page::Quick, |el| el.child(self.quick_page(cx)))
             .when(self.page == Page::Bar, |el| el.child(self.bar_page(cx)))
             .when(self.page == Page::Widgets, |el| {
                 el.child(self.widgets_page(cx))
@@ -3346,6 +3033,9 @@ impl Render for SettingsView {
             .when(self.page == Page::Dock, |el| el.child(self.dock_page(cx)))
             .when(self.page == Page::Displays, |el| {
                 el.child(self.displays_page(cx))
+            })
+            .when(self.page == Page::Notifications, |el| {
+                el.child(self.dnd_section(cx))
             })
             .when(self.page == Page::Idle, |el| el.child(self.idle_page(cx)))
             .when(self.page == Page::Backgrounds, |el| {

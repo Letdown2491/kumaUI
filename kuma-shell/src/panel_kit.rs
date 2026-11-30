@@ -5,12 +5,11 @@
 //! empty state, and the header, so no panel grows its own dialect.
 
 use kuma_platform::design;
-use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyView, App, ClickEvent, Context, Div, Entity, FontWeight, IntoElement,
+    Anchor, AnyView, App, ClickEvent, Context, Div, FontWeight, IntoElement,
     ParentElement, Render, SharedString, Window, anchored, deferred, div, px, rgb, rgba,
 };
 
@@ -230,6 +229,40 @@ pub fn pane_header(title: &str) -> Div {
     )
 }
 
+/// What a page's Back button does.
+pub type OnBack = std::rc::Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
+
+/// The header of a page inside a panel, with the way back.
+pub fn back_header(title: &str, on_back: OnBack) -> Div {
+    let theme = crate::theme::current();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(design::SPACE_MD))
+        .child(
+            div()
+                .id("panel-back")
+                .size(px(44.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(design::RADIUS_INNER))
+                .bg(rgb(theme.surface))
+                .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                .cursor_pointer()
+                .tooltip(text_tooltip("Back".into()))
+                .child(
+                    gpui::svg()
+                        .path("icons/chevron-left.svg")
+                        .size(px(18.))
+                        .text_color(rgb(theme.text)),
+                )
+                .on_click(move |event, window, cx| on_back(event, window, cx)),
+        )
+        .child(div().flex_1().min_w_0().child(pane_header(title)))
+}
+
 /// The pane of a tabbed panel: the header that names the open tab sits
 /// above the body alone, never above the tabs, so switching tabs moves
 /// the title and not the layout. The rail or sidebar holding the tabs
@@ -432,156 +465,6 @@ pub fn icon_button(
         .on_click(on_click)
 }
 
-/// How long an armed confirm row waits before it disarms itself.
+/// How long a button waits for its confirming click (forgetting a
+/// network, removing a device) before it disarms itself.
 pub const CONFIRM_DISARM: Duration = Duration::from_secs(5);
-
-/// One act in a confirm row: what it says at rest, what it says armed,
-/// and what fires on the second click.
-pub struct ConfirmAction {
-    pub id: &'static str,
-    /// The label at rest.
-    pub label: &'static str,
-    /// The label while armed: the question the second click answers.
-    /// None marks an immediate act, which runs on the first click: for
-    /// the reversible verbs, where the question is friction (suspend
-    /// protects nothing; wake is two seconds).
-    pub confirm_label: Option<&'static str>,
-    pub icon: Option<&'static str>,
-    /// Runs with the App, only on the confirm click.
-    pub on_confirm: Arc<dyn Fn(&mut App) + 'static>,
-}
-
-impl ConfirmAction {
-    pub fn new(
-        id: &'static str,
-        label: &'static str,
-        confirm_label: &'static str,
-        icon: Option<&'static str>,
-        on_confirm: impl Fn(&mut App) + 'static,
-    ) -> Self {
-        Self {
-            id,
-            label,
-            confirm_label: Some(confirm_label),
-            icon,
-            on_confirm: Arc::new(on_confirm),
-        }
-    }
-
-    /// An act that runs on the first click, no arming question.
-    pub fn immediate(
-        id: &'static str,
-        label: &'static str,
-        icon: Option<&'static str>,
-        on_confirm: impl Fn(&mut App) + 'static,
-    ) -> Self {
-        Self {
-            id,
-            label,
-            confirm_label: None,
-            icon,
-            on_confirm: Arc::new(on_confirm),
-        }
-    }
-}
-
-/// The arm-then-confirm row: the kit piece for acts that end something.
-/// Swap-and-dim: the clicked button swaps its label for the confirm
-/// phrase and fills the alarm, the row's other buttons dim and ignore
-/// clicks, and the arm expires after 5s. One armed act at a time.
-///
-/// The armed state lives in the row's own view, so it dies with the
-/// panel: closing the panel (or Esc, which closes it) disarms for
-/// free, no listener wiring on the host.
-pub struct ConfirmActions {
-    actions: Vec<ConfirmAction>,
-    armed: Option<usize>,
-    /// Bumped on every arm; a pending timer only disarms the arm it
-    /// was minted for, so re-arming outlives the stale wake.
-    arm: u64,
-}
-
-/// The arm-then-confirm row, minted as its own view. Render the
-/// entity where the buttons belong; it brings its own flex row.
-pub fn confirm_actions(
-    actions: Vec<ConfirmAction>,
-    cx: &mut App,
-) -> Entity<ConfirmActions> {
-    cx.new(|_| ConfirmActions {
-        actions,
-        armed: None,
-        arm: 0,
-    })
-}
-
-impl ConfirmActions {
-    fn arm(&mut self, index: usize, cx: &mut Context<Self>) {
-        self.armed = Some(index);
-        self.arm += 1;
-        let stamp = self.arm;
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(CONFIRM_DISARM).await;
-            let _ = this.update(cx, |this, cx| {
-                if this.arm == stamp {
-                    this.armed = None;
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-        cx.notify();
-    }
-}
-
-impl Render for ConfirmActions {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let armed = self.armed;
-        div().flex().flex_wrap().gap_2().children(
-            self.actions.iter().enumerate().map(|(index, action)| {
-                let id = format!("confirm-{}", action.id);
-                match armed {
-                    // the armed act: fills the alarm, asks its question
-                    Some(a) if a == index => button(
-                        id,
-                        action.confirm_label.unwrap_or(action.label),
-                        action.icon,
-                        ButtonVariant::Destructive,
-                        cx.listener(move |this, _, _, cx| {
-                            if this.armed == Some(index) {
-                                this.armed = None;
-                                (this.actions[index].on_confirm.clone())(cx);
-                                cx.notify();
-                            }
-                        }),
-                    ),
-                    // the row's other acts: dimmed, deaf while one is armed
-                    Some(_) => button(id, action.label, action.icon, ButtonVariant::Ghost, {
-                        let _ = cx;
-                        move |_, _, _| {}
-                    })
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .bg(rgb(crate::theme::current().surface)),
-                    // at rest: quiet words that hover; an immediate act
-                    // answers on the first click instead of arming
-                    None => {
-                        let immediate = action.confirm_label.is_none();
-                        button(
-                            id,
-                            action.label,
-                            action.icon,
-                            ButtonVariant::Ghost,
-                            cx.listener(move |this, _, _, cx| {
-                                if immediate {
-                                    (this.actions[index].on_confirm.clone())(cx);
-                                    cx.notify();
-                                } else {
-                                    this.arm(index, cx);
-                                }
-                            }),
-                        )
-                    }
-                }
-            }),
-        )
-    }
-}

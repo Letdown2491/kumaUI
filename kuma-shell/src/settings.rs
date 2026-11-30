@@ -488,7 +488,7 @@ pub struct BarConfig {
     pub height: f32,
     pub offset_top: f32,
     /// Whether the quick settings button ends the bar. Without it,
-    /// `kuma-shell msg settings` still opens Settings.
+    /// `kuma-shell msg quick-settings` still opens the panel.
     pub quick_settings: bool,
     pub width: BarWidth,
     pub align: BarAlign,

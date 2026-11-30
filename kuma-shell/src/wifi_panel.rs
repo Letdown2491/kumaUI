@@ -12,6 +12,9 @@ use crate::sysmon::{AccessPoint, SysMon};
 /// visible APs. Opens from the Internet widget; the scan rides the
 /// poll's panel-open gate plus a scan-now on open.
 pub struct WifiPanelView {
+    /// Set when this is a page of the quick settings panel, which
+    /// draws the drawer around it.
+    on_back: Option<kit::OnBack>,
     geometry: crate::panel::PanelGeometry,
     sysmon: Entity<SysMon>,
     /// The password prompt's state: which secured unknown network it
@@ -41,12 +44,19 @@ impl WifiPanelView {
         cx.observe(&sysmon, |_, _, cx| cx.notify()).detach();
         sysmon.update(cx, |sysmon, cx| sysmon.scan_wifi_now(cx));
         Self {
+            on_back: None,
             geometry,
             sysmon,
             password: None,
             armed_forget: None,
             forget_arm: 0,
         }
+    }
+
+    /// The same view as a page inside another panel.
+    pub fn embedded(mut self, on_back: kit::OnBack) -> Self {
+        self.on_back = Some(on_back);
+        self
     }
 
     /// Arm (or confirm) the forget for one ssid: the first click arms
@@ -266,7 +276,10 @@ impl WifiPanelView {
         content: gpui::Div,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::AnyElement {
+        if self.on_back.is_some() {
+            return content.p(px(design::SPACE_XL)).into_any_element();
+        }
         let view = cx.weak_entity();
         let measured = crate::panel::MeasureHeight::new(content, move |height, _window, cx| {
             let Some(view) = view.upgrade() else {
@@ -279,7 +292,7 @@ impl WifiPanelView {
                 }
             });
         });
-        crate::panel::chrome(self.geometry, window, cx, measured)
+        crate::panel::chrome(self.geometry, window, cx, measured).into_any_element()
     }
 }
 
@@ -296,7 +309,10 @@ impl Render for WifiPanelView {
             .px(px(16.))
             .pb(px(12.))
             .gap_2()
-            .child(kit::pane_header("Wi-Fi"))
+            .child(match &self.on_back {
+                Some(on_back) => kit::back_header("Wi-Fi", on_back.clone()),
+                None => kit::pane_header("Wi-Fi"),
+            })
             .child(controls::toggle_row(
                 "wifi-radio-toggle",
                 "icons/wifi.svg",

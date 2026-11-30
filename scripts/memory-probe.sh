@@ -135,7 +135,7 @@ done
 sleep 8
 
 set_phase wallpapers
-# Settings opens on Quick Settings and then remembers its page, so one
+# Settings opens on the Bar page and then remembers its page, so one
 # real click on the rail's Backgrounds tab covers every later open. The
 # tab sits at 410,338 on a 1280x720 output; which output the panel took
 # is the Shell's call, so try each. A miss must fail: without the page
