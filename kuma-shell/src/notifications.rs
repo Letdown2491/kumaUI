@@ -609,6 +609,7 @@ impl NotificationState {
                         paused_total: Duration::ZERO,
                         height: crate::notifications_view::TOAST_HEIGHT,
                         resize_tries: 0,
+                        measured: false,
                     };
                     // a prompt has no clock, so nothing to tick for
                     if duration.is_some() {

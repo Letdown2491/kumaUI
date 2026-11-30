@@ -57,6 +57,9 @@ pub struct ToastView {
     pub height: f32,
     /// Resizes asked for at this height (see `RESIZE_TRIES`).
     pub resize_tries: u8,
+    /// Whether the first draw's measurement is in. That draw comes
+    /// before the first configure, too early to resize.
+    pub measured: bool,
 }
 
 impl ToastView {
@@ -299,8 +302,12 @@ impl Render for ToastView {
                     return;
                 };
                 // against the surface's real height, not the last one
-                // asked for: gpui draws once before the first configure,
-                // and that configure then puts the old size back
+                // asked for: a configure can put an older size back.
+                // Nothing is asked on the first draw. It comes before
+                // the first configure, which would undo the resize, and
+                // gpui applies a resize a moment later: a toast closed
+                // by then (replaced, or closed by its client) logged
+                // "window not found". The redraw asks instead.
                 let surface = f32::from(window.viewport_size().height);
                 let wanted = view.update(cx, |this, cx| {
                     let new_height =
@@ -314,7 +321,13 @@ impl Render for ToastView {
                     // so the bottom border is never the part lost
                     let wanted = this.height.ceil();
                     if (surface - wanted).abs() <= 0.5 {
+                        this.measured = true;
                         this.resize_tries = 0;
+                        return None;
+                    }
+                    if !this.measured {
+                        this.measured = true;
+                        cx.notify();
                         return None;
                     }
                     (this.resize_tries < RESIZE_TRIES).then(|| {
