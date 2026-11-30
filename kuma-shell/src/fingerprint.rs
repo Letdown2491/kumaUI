@@ -50,13 +50,15 @@ pub fn current_user() -> String {
         .unwrap_or_default()
 }
 
-/// Whether fingerprint auth can work for the user right now: a reader
-/// exists on the system bus and at least one finger is enrolled for
-/// them. One D-Bus round-trip pair, meant to run off the UI thread at
-/// lock time; a missing daemon, an absent reader, and zero prints all
-/// read as unavailable, which keeps the lock screen's behavior
-/// unchanged for everyone else.
-pub fn available(user: &str) -> bool {
+/// Whether there is a reader, whoever's prints it knows. For the greeter:
+/// fprintd lists another user's prints only for an administrator, so it
+/// can never ask about the user signing in. PAM finds that out.
+pub fn reader_present() -> bool {
+    default_reader().is_some()
+}
+
+/// The system bus, and the reader on it.
+fn default_reader() -> Option<(zbus::blocking::Connection, zbus::zvariant::OwnedObjectPath)> {
     // the name, paths, and interfaces are all spelled with a capital F
     // on this fprintd (1.94.5, Fedora 45): the Manager object sits at
     // /net/reactivated/Fprint/Manager, not the service root. A wrong
@@ -67,7 +69,7 @@ pub fn available(user: &str) -> bool {
         Ok(conn) => conn,
         Err(err) => {
             log::info!("fingerprint: no system bus: {err}");
-            return false;
+            return None;
         }
     };
     let manager = match zbus::blocking::Proxy::new(
@@ -79,19 +81,31 @@ pub fn available(user: &str) -> bool {
         Ok(manager) => manager,
         Err(err) => {
             log::info!("fingerprint: no manager proxy: {err}");
-            return false;
+            return None;
         }
     };
     // no reader: the call errors, and so does the whole feature
-    let device = match manager.call::<_, _, zbus::zvariant::OwnedObjectPath>(
+    match manager.call::<_, _, zbus::zvariant::OwnedObjectPath>(
         "GetDefaultDevice",
         &(),
     ) {
-        Ok(device) => device,
+        Ok(device) => Some((conn.clone(), device)),
         Err(err) => {
             log::info!("fingerprint: no default reader: {err}");
-            return false;
+            None
         }
+    }
+}
+
+/// Whether fingerprint auth can work for the user right now: a reader
+/// exists on the system bus and at least one finger is enrolled for
+/// them. One D-Bus round-trip pair, meant to run off the UI thread at
+/// lock time; a missing daemon, an absent reader, and zero prints all
+/// read as unavailable, which keeps the lock screen's behavior
+/// unchanged for everyone else.
+pub fn available(user: &str) -> bool {
+    let Some((conn, device)) = default_reader() else {
+        return false;
     };
     let device = match zbus::blocking::Proxy::new(
         &conn,

@@ -89,6 +89,8 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- The login screen no longer gives up on a typed password when the system checks for a fingerprint first. It now says that it is waiting for a touch, and how long until it uses the password.
+- On the login screen, Enter with an empty password now tries the fingerprint reader. It used to look for the login screen's own fingerprints instead of yours, so it never could. A fingerprint that fails is no longer called a wrong password.
 - Backspace works in password prompts.
 - With a fingerprint reader, password prompts no longer say "checking…" while they wait for a touch, and changing the account changes whose fingerprint they check.
 - Pressing Enter in an empty password prompt without a fingerprint reader no longer sends an empty password over and over.

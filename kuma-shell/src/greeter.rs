@@ -121,10 +121,18 @@ impl GreetdClient {
 /// `read_response`): real greetd messages are tiny.
 const MAX_RESPONSE: usize = 1024 * 1024;
 
-/// How long one greetd request/response round trip may take. Real
-/// exchanges are milliseconds; the bound exists so a wedged greetd
-/// surfaces as an auth error instead of a forever-busy greeter.
-const GREETD_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+/// How long one greetd request/response round trip may take. Most take
+/// milliseconds, but the answer to a finger prompt takes as long as
+/// pam_fprintd waits for a touch: 30 s by default. At 30 s here too, the
+/// greeter gave up first, and a typed password behind the reader was
+/// never sent. The bound exists so a wedged greetd surfaces as an error
+/// instead of a forever-busy greeter.
+const GREETD_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+
+/// What the card says while a typed password waits for the reader. PAM
+/// asks in its own order, and the greeter cannot skip the reader.
+const READER_FIRST: &str =
+    "touch the fingerprint reader, or wait about 30 seconds to use your password";
 
 /// A real PAM exchange is a handful of messages; more is a broken or
 /// hostile peer, and every secret question would carry the password
@@ -157,6 +165,7 @@ pub fn login(
 ) -> anyhow::Result<LoginOutcome> {
     let mut response = client.request(&Request::CreateSession { username })?;
     let mut messages = 0;
+    let mut password_sent = false;
     loop {
         messages += 1;
         anyhow::ensure!(
@@ -181,10 +190,20 @@ pub fn login(
                 // acknowledgement
                 let finger = crate::fingerprint::finger_prompt(&auth_message);
                 if finger {
-                    let _ = notes.try_send(auth_message.clone());
+                    let behind_reader = !password.is_empty()
+                        && !password_sent
+                        && crate::fingerprint::waiting(&auth_message);
+                    let _ = notes.try_send(if behind_reader {
+                        READER_FIRST.to_string()
+                    } else {
+                        auth_message.clone()
+                    });
                 }
                 let answer = match auth_message_type {
-                    AuthMessageType::Secret if !finger => Some(password),
+                    AuthMessageType::Secret if !finger => {
+                        password_sent = true;
+                        Some(password)
+                    }
                     AuthMessageType::Info | AuthMessageType::Error => None,
                     _ => Some(""),
                 };
@@ -365,8 +384,38 @@ mod tests {
 
         drop(note_tx);
         let note = note_rx.recv_blocking().unwrap();
-        assert!(note.contains("finger"), "{note}");
+        // the typed password is behind the reader, so the note says so
+        assert_eq!(note, READER_FIRST);
         assert!(note_rx.recv_blocking().is_err());
+    }
+
+    #[test]
+    fn the_note_promises_a_password_check_only_when_one_is_coming() {
+        let finger = "Place your finger on the fingerprint reader";
+        let note_for = |script: &[serde_json::Value], password: &str| {
+            let (mut client, _fake) = FakeGreetd::spawn(script);
+            let (note_tx, note_rx) = smol::channel::unbounded::<String>();
+            login(&mut client, "martin", password, &["niri-session"], &note_tx).unwrap();
+            note_rx.try_recv().unwrap()
+        };
+        let success = serde_json::json!({ "type": "success" });
+        // no password typed
+        let script = [auth_message("secret", finger), success.clone(), success.clone()];
+        assert_eq!(note_for(&script, ""), finger);
+        // a stack that asks for the password first has already used it
+        let script = [
+            auth_message("secret", "Password: "),
+            auth_message("secret", finger),
+            success.clone(),
+            success,
+        ];
+        assert_eq!(note_for(&script, "hunter2"), finger);
+    }
+
+    #[test]
+    fn greetd_may_take_longer_than_the_reader() {
+        // pam_fprintd's default wait, with room for the stack's delays
+        assert!(GREETD_EXCHANGE_TIMEOUT.as_secs() >= 60);
     }
 
     #[test]

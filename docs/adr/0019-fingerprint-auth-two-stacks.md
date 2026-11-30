@@ -62,6 +62,22 @@ emergency.
    `/net/reactivated/Fprint/Manager`) and every unavailability reason
    logs at info. A silent false here is a reader that never listens.
 
+## Correction (2026-11-30)
+
+`system-auth` is not always fprintd-free: authselect's `with-fingerprint`
+puts pam_fprintd first in it. greetd has one PAM service for both kinds
+of attempt, so the greeter cannot choose a stack as the other two
+surfaces do. With that feature, a password typed there waits out the
+reader. It was never sent at all: the greeter's own 30 s limit ran out
+first. The limit is now 90 s, and the card says what it is waiting for.
+Only the greetd PAM service can remove the wait.
+
+The greeter also probed its own user's prints, which it never has.
+fprintd lists another user's only for an administrator (the
+`setusername` action), so the greeter asks only whether there is a
+reader, and leaves the prints to PAM. A reader without prints gets the
+hint too.
+
 ## Consequences
 
 - Enrolled machines unlock by touch at all three surfaces; machines
