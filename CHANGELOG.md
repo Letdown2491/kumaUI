@@ -12,6 +12,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- Dim text is easier to read. Its contrast with the panel behind it was about 3.6:1 in the default colors, and now it is at least 4.5:1 on panels, insets, and surfaces, in the default colors and in the ones made from a wallpaper. Apps that follow the shell's colors get the new dim text too.
 - The media widget has a play/pause button, and shows the title first with the artist dimmed after it. The text is at most 240px wide, and scrolls through once, if it is longer, when the track changes or the pointer arrives. A click on the rest of the widget opens the media panel, and a middle click plays or pauses.
 - The media widget and the media keys talk to players over D-Bus instead of running `playerctl`. With the widget on the bar, changes show as players announce them instead of at a check every 2 seconds.
 - With several players open, the media keys and the widget use the one that is playing (the one that started last, if several are), or else the one that last played, paused, or stopped. After kuma-shell starts, it picks a paused player before a stopped one until a player is used. They used to leave the choice to `playerctl`.
