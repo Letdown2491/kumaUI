@@ -279,9 +279,14 @@ impl SessionState {
                 self.focused_window = None;
                 self.focus_moved(focused);
             }
-            SessionEvent::WindowOpenedOrChanged(window) => {
+            SessionEvent::WindowOpenedOrChanged(mut window) => {
                 if window.is_focused {
                     self.focus_moved(Some(window.id));
+                }
+                // sway's window events do not say where the window is
+                if window.workspace_id.is_none() {
+                    window.workspace_id =
+                        self.windows.get(&window.id).and_then(|known| known.workspace_id);
                 }
                 self.windows.insert(window.id, window);
             }

@@ -228,6 +228,11 @@ enum WidgetRow {
 }
 
 /// What follows the cursor during a widget drag: the widget's name.
+struct PinDrag {
+    id: String,
+    label: String,
+}
+
 struct WidgetDragGhost {
     label: String,
 }
@@ -245,6 +250,14 @@ impl Render for WidgetDragGhost {
             .text_color(rgb(crate::theme::current().text))
             .child(self.label.clone())
     }
+}
+
+/// The connected screens, by the compositor's names.
+fn connected_screens(cx: &gpui::App) -> Vec<String> {
+    cx.displays()
+        .iter()
+        .map(|display| crate::surfaces::display_key(display))
+        .collect()
 }
 
 /// Which of the idle page's two clocks a numeric edit is driving.
@@ -337,6 +350,13 @@ pub struct SettingsView {
     displays_menu: Option<String>,
     /// which output's reset is armed
     displays_arm: Option<String>,
+    /// The Dock page's apps and its pins' icons, read when the page is
+    /// first shown. None until they are.
+    dock_apps: Option<Vec<crate::launcher::AppEntry>>,
+    dock_icons: HashMap<String, Option<crate::imaging::IconImage>>,
+    dock_scan: Option<gpui::Task<()>>,
+    /// the gap a dragged pin would land in
+    pin_preview: Option<usize>,
     /// whether a probe has landed once; gates the "no displays" state
     /// so a fresh panel never lies before its first read
     displays_probed: bool,
@@ -380,6 +400,10 @@ impl SettingsView {
             displays_note: None,
             displays_menu: None,
             displays_arm: None,
+            dock_apps: None,
+            dock_icons: HashMap::new(),
+            dock_scan: None,
+            pin_preview: None,
             displays_probed: false,
         };
         // the displays probe: a 2s tick for the panel's lifetime that
@@ -742,9 +766,223 @@ impl SettingsView {
             }))
     }
 
-    /// The dock page: enable/disable and the screen edge it hangs from.
-    fn dock_page(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    /// Read the installed apps, for the Dock page's pins.
+    fn scan_dock_apps(&mut self, cx: &mut Context<Self>) {
+        let dock = self.settings.read(cx).dock.clone();
+        // a newer scan drops this one
+        self.dock_scan = Some(cx.spawn(async move |this, cx| {
+            let (apps, icons) = cx
+                .background_spawn(async move {
+                    let apps = crate::launcher::load_apps_by_id();
+                    let pins = dock.shown_pins(&apps);
+                    let wanted = apps
+                        .iter()
+                        .filter(|app| crate::settings::pin_index(&pins, &app.id).is_some())
+                        .map(|app| (app.id.to_lowercase(), app.icon.clone()))
+                        .collect();
+                    let pixels = crate::dock::icon_pixels(crate::settings::DockSize::Medium);
+                    (apps, crate::dock::decode_icons(wanted, pixels))
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.dock_apps = Some(apps);
+                this.dock_icons = icons.into_iter().collect();
+                cx.notify();
+            });
+        }));
+    }
+
+    /// The pins in order: drag one to move it, or remove it.
+    fn pinned_apps(&mut self, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
+        if self.dock_scan.is_none() {
+            let changes = crate::app_watch::changes(cx);
+            cx.observe(&changes, |this, _, cx| this.scan_dock_apps(cx)).detach();
+            self.scan_dock_apps(cx);
+        }
+        // before the scan, every app would look missing
+        let apps = self.dock_apps.as_ref()?;
+        let shown = self.settings.read(cx).dock.shown_pins(apps);
+        let theme = crate::theme::current();
+        let preview = self.pin_preview.filter(|_| cx.has_active_drag());
+        let count = shown.len();
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        for (index, id) in shown.iter().enumerate() {
+            let app = apps.iter().find(|app| app.id.eq_ignore_ascii_case(id));
+            let label = app.map_or(id, |app| &app.name).clone();
+            let icon = self.dock_icons.get(&id.to_lowercase()).cloned().flatten();
+            if preview == Some(index) {
+                rows.push(self.drop_line().into_any_element());
+            }
+            let icon = match icon {
+                Some(crate::imaging::IconImage::Raster(raster)) => {
+                    img(gpui::ImageSource::Render(raster)).size(px(24.)).into_any_element()
+                }
+                Some(crate::imaging::IconImage::Svg(bytes)) => {
+                    gpui::svg().data(&bytes).size(px(24.)).into_any_element()
+                }
+                None => gpui::svg()
+                    .path("icons/dock.svg")
+                    .size(px(24.))
+                    .text_color(rgb(theme.text_dim))
+                    .into_any_element(),
+            };
+            let remove = {
+                let (id, shown) = (id.clone(), shown.clone());
+                cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.settings.update(cx, |settings, cx| settings.dock_unpin(&id, &shown, cx));
+                })
+            };
+            rows.push(
+                div()
+                    .id(SharedString::from(format!("pin-{id}")))
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .h(px(44.))
+                    .pl_3()
+                    .pr_2()
+                    .rounded(px(design::RADIUS_CONTROL))
+                    .bg(rgb(theme.inset))
+                    .cursor_grab()
+                    .child(
+                        gpui::svg()
+                            .path("icons/grip.svg")
+                            .flex_none()
+                            .size(px(16.))
+                            .text_color(rgb(theme.text_dim)),
+                    )
+                    .child(
+                        div().flex_none().when(app.is_none(), |el| el.opacity(0.35)).child(icon),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(design::TEXT_BODY))
+                            .text_color(rgb(theme.text))
+                            .child(label.clone()),
+                    )
+                    .when(app.is_none(), |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_size(px(design::TEXT_SMALL))
+                                .text_color(rgb(theme.text_dim))
+                                .child("Not installed"),
+                        )
+                    })
+                    .child(
+                        kit::icon_button(
+                            format!("unpin-{id}"),
+                            "icons/x.svg",
+                            kit::ButtonVariant::Ghost,
+                            remove,
+                        )
+                        .flex_none()
+                        .tooltip(kit::text_tooltip("Remove from dock".into())),
+                    )
+                    .on_drag(PinDrag { id: id.clone(), label }, |drag, _, _, cx| {
+                        cx.new(|_| WidgetDragGhost { label: drag.label.clone() })
+                    })
+                    .on_drag_move(cx.listener(
+                        move |this, event: &DragMoveEvent<PinDrag>, _, cx| {
+                            let at = event.event.position;
+                            if event.bounds.contains(&at) {
+                                let after = at.y > event.bounds.center().y;
+                                this.pin_preview = Some(index + usize::from(after));
+                                cx.notify();
+                            }
+                        },
+                    ))
+                    .into_any_element(),
+            );
+        }
+        if preview == Some(count) {
+            rows.push(self.drop_line().into_any_element());
+        }
+        let note = if count == 0 {
+            "No pinned apps. Right-click an app in the dock or launcher to pin it."
+        } else {
+            "Drag to reorder. Right-click an app in the dock or launcher to pin it."
+        };
+        Some(
+            kit::card("pinned-apps")
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(kit::card_title("Pinned apps"))
+                .children(rows)
+                .child(kit::card_note(note))
+                // between rows, the last gap stands. Off the list, none does
+                .on_drag_move(cx.listener(|this, event: &DragMoveEvent<PinDrag>, _, cx| {
+                    if !event.bounds.contains(&event.event.position) {
+                        this.pin_preview = None;
+                        cx.notify();
+                    }
+                }))
+                .on_drop(cx.listener(move |this, drag: &PinDrag, _, cx| {
+                    if let Some(place) = this.pin_preview.take() {
+                        this.settings.update(cx, |settings, cx| {
+                            settings.dock_place(&drag.id, place, &shown, cx);
+                        });
+                    }
+                })),
+        )
+    }
+
+    /// The chosen screens, and any others that are connected.
+    fn dock_screens(&self, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+        let Some(chosen) = self.settings.read(cx).dock.screens.clone() else {
+            return Vec::new();
+        };
+        let connected = connected_screens(cx);
+        let mut names = connected.clone();
+        names.extend(chosen.iter().filter(|name| !connected.contains(name)).cloned());
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        for name in names {
+            let label = if connected.contains(&name) {
+                name.clone()
+            } else {
+                format!("{name} (not connected)")
+            };
+            let (settings, connected) = (self.settings.clone(), connected.clone());
+            let on = chosen.contains(&name);
+            rows.push(
+                crate::controls::toggle_row(
+                    &format!("dock-screen-{name}"),
+                    "icons/monitor.svg",
+                    &label,
+                    on,
+                    move |_, _, cx| {
+                        settings.update(cx, |settings, cx| {
+                            settings.toggle_dock_screen(&name, &connected, cx);
+                        });
+                    },
+                )
+                .into_any_element(),
+            );
+        }
+        let note = if chosen.iter().any(|name| connected.contains(name)) {
+            "The dock stays on at least one connected screen."
+        } else {
+            "None of the chosen screens is connected, so the dock is on all of them."
+        };
+        rows.push(kit::card_note(note).into_any_element());
+        rows
+    }
+
+    /// The dock page: whether, where and when it shows, what is on it,
+    /// and its pins.
+    fn dock_page(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+        let pinned_apps = self.pinned_apps(cx);
+        let screens = self.dock_screens(cx);
         let settings = self.settings.read(cx);
+        let auto_hide = settings.dock.auto_hide;
+        let this_workspace = settings.dock.this_workspace;
+        let launcher = settings.dock.launcher;
+        let choose = settings.dock.screens.is_some();
         let enabled = settings.dock.enabled;
         let position = settings.dock.position;
         let size = settings.dock.size;
@@ -779,6 +1017,35 @@ impl SettingsView {
             |settings, size: crate::settings::DockSize, cx| settings.set_dock_size(size, cx),
             cx,
         );
+        let show_segmented = self.segmented(
+            "dock-show",
+            &[false, true],
+            auto_hide,
+            |hide| if hide { "auto-hide" } else { "always" }.to_string(),
+            |settings, hide, cx| settings.set_dock_auto_hide(hide, cx),
+            cx,
+        );
+        let windows_segmented = self.segmented(
+            "dock-windows",
+            &[false, true],
+            this_workspace,
+            |this| if this { "this workspace" } else { "every workspace" }.to_string(),
+            |settings, this, cx| settings.set_dock_this_workspace(this, cx),
+            cx,
+        );
+        let screens_segmented = self.segmented(
+            "dock-screens",
+            &[false, true],
+            choose,
+            |choose| if choose { "choose" } else { "all" }.to_string(),
+            |settings, choose, cx| {
+                if choose != settings.dock.screens.is_some() {
+                    settings.set_dock_screens(choose.then(|| connected_screens(cx)), cx);
+                }
+            },
+            cx,
+        );
+        let launcher_handle = self.settings.clone();
 
         let settings_handle = self.settings.clone();
         div()
@@ -808,12 +1075,26 @@ impl SettingsView {
                     .child(format!("The {} edge is used by the bar.", bar.label())),
             )
             .child(kit::setting_row("Size", size_segmented))
-            .child(
-                div()
-                    .text_size(px(design::TEXT_SMALL))
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .child("Right-click an app in the dock to pin or unpin it."),
-            )
+            .child(kit::setting_row("When to show it", show_segmented))
+            .when(auto_hide, |el| {
+                el.child(kit::card_note("Move the pointer to the dock's edge to show it."))
+            })
+            .child(kit::setting_row("Windows from", windows_segmented))
+            .child(kit::setting_row("Screens", screens_segmented))
+            .children(screens)
+            .child(crate::controls::toggle_row(
+                "dock-launcher",
+                "icons/apps.svg",
+                "Launcher button",
+                launcher,
+                move |_, _, cx| {
+                    launcher_handle.update(cx, |settings, cx| {
+                        let launcher = !settings.dock.launcher;
+                        settings.set_dock_launcher(launcher, cx);
+                    });
+                },
+            ))
+            .children(pinned_apps)
     }
 
     /// The idle page: the three clauses of the idle contract, in

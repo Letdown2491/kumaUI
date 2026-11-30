@@ -10,6 +10,9 @@ Entries land with the change they describe; the next tag takes this section as i
 - Right-click an app in the launcher to open it, or to pin it to the dock or unpin it.
 - Drag an app into a gap between the dock's pins to pin or move it there, with a line showing where it will land. Drag a pinned app off the dock to unpin it.
 - Dock size, on the Dock page in Settings: small, medium (the default, today's size), or large.
+- Auto-hide for the dock, on the Dock page in Settings. Windows use its space, and it shows when the pointer reaches its screen edge. It stays while its menu is open or you drag an app.
+- The Dock page also sets which screens the dock is on, whether it shows windows from every workspace or only the current one, and whether it has the launcher button. If none of the chosen screens is connected, the dock is on all of them.
+- Pinned apps, on the Dock page: drag to reorder them, or remove them, including ones that are not installed.
 - In the dock, middle-click opens a new window, scrolling switches between an app's windows, and a red dot marks an app that wants attention.
 - A System widget that combines CPU, memory, temperature, and disk. It is one icon until something needs attention, then says what, such as "Memory 93%". CPU, memory, and disk warn after 10 seconds at 90% or more, and clear at 85% or less. The CPU temperature warns a little below the limit its sensor names, or at 90°C when it names none, and clears 5°C lower. Choose icon+text on the Widgets page to always show the CPU and memory numbers. A click opens one panel for all four, with any problem at the top and a button for the system monitor when it is installed. Add it on the Widgets page: existing bars do not change, and the separate widgets stay.
 - The quick settings button at the end of the bar can be turned off, on the Bar page in Settings. It stays on until you turn it off. Without it, `kuma-shell msg quick-settings` opens the panel.
@@ -58,6 +61,7 @@ Entries land with the change they describe; the next tag takes this section as i
 - The shell notices right away when a window or workspace wants attention, or no longer does, on niri. It used to wait until something else about it changed.
 - Dock pins stay when an app moves to another folder, its file changes between upper and lower case, or another copy of it is used more. Pins are saved by app ID instead of by path, and existing ones are converted. An app that is not installed stays pinned, dimmed, with Remove from dock in its menu. It used to disappear.
 - A dock on the side no longer runs past the space under the bar.
+- The dock's highlight and tooltip go away when the pointer leaves it.
 - Moving a dock pin one place to the right, or to the end, works. Dropping an app on one that is not pinned no longer pins it.
 - The dock matches windows to apps that name their window class (`StartupWMClass`).
 - Tray apps that send their icon as an image, rather than by name, show it instead of a dot. One that sends no image, or only a block of color, shows its app's icon when there is one. Tooltips that tray apps send show too.

@@ -25,6 +25,8 @@ const SLACK: f32 = 16.;
 pub struct Shape {
     pub position: DockPosition,
     pub size: DockSize,
+    /// Over the windows, rather than taking space from them.
+    pub auto_hide: bool,
     /// Against the screen edge, rather than floating off it.
     pub attached: bool,
 }
@@ -175,7 +177,7 @@ mod tests {
     const EDGE: f32 = 1280.;
 
     fn shape(attached: bool) -> Shape {
-        Shape { position: DockPosition::Bottom, size: DockSize::Medium, attached }
+        Shape { position: DockPosition::Bottom, size: DockSize::Medium, auto_hide: false, attached }
     }
 
     #[test]

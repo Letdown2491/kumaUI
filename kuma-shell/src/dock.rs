@@ -28,7 +28,7 @@ use crate::session::{SessionState, SessionWindow};
 use crate::settings::{DockPosition, DockSize, Settings, pin_index};
 
 /// Dock icons decode at twice the painted size for hidpi screens.
-fn icon_pixels(size: DockSize) -> u32 {
+pub fn icon_pixels(size: DockSize) -> u32 {
     // the sizes up to medium share one copy
     2 * size.icon().max(DockSize::Medium.icon()) as u32
 }
@@ -43,6 +43,14 @@ const MAX_MARKS: usize = 3;
 
 /// How much of a missing app's icon shows.
 const MISSING_OPACITY: f32 = 0.35;
+
+/// How long the pointer is at the edge before a hidden dock shows, so
+/// one passing by does not call it.
+const SHOW_AFTER: Duration = Duration::from_millis(150);
+/// How long it stays once the pointer has left.
+const HIDE_AFTER: Duration = Duration::from_millis(400);
+/// How close to the screen edge calls a hidden dock.
+const EDGE: f32 = 2.;
 
 /// The always-first fixture: opens the launcher panel. Not a pin, not
 /// draggable: the dock's launch path.
@@ -236,6 +244,21 @@ pub fn dock_entries(
     entries
 }
 
+/// The windows on one workspace, or all of them. One whose workspace
+/// is not known is never hidden.
+fn on_workspace<'a>(
+    windows: &[&'a SessionWindow],
+    workspace: Option<u64>,
+) -> Vec<&'a SessionWindow> {
+    windows
+        .iter()
+        .copied()
+        .filter(|window| {
+            workspace.is_none() || window.workspace_id.is_none() || window.workspace_id == workspace
+        })
+        .collect()
+}
+
 /// An app by its desktop ID: the exact one first, then in any case.
 fn find_by_id<'a>(apps: &'a [AppEntry], id: &str) -> Option<&'a AppEntry> {
     apps.iter()
@@ -286,7 +309,11 @@ fn dock_window_options(shape: Shape, display_id: DisplayId) -> WindowOptions {
         namespace: "kuma-shell-dock".into(),
         app_id: "kuma-shell-dock".into(),
         layer: Layer::Top,
-        exclusive_zone: Some(px(strip(shape.size) + shape.float())),
+        exclusive_zone: Some(px(if shape.auto_hide {
+            0.
+        } else {
+            strip(shape.size) + shape.float()
+        })),
         anchor,
         size: size(px(width), px(height)),
         display_id: Some(display_id),
@@ -330,20 +357,26 @@ impl DockHost {
             .iter()
             .map(|display| (display_key(display), display.id()))
             .collect();
+        let connected: Vec<String> = displays.iter().map(|(name, _)| name.clone()).collect();
+        let dock = &settings.read(cx).dock;
+        let displays: Vec<(String, DisplayId)> = displays
+            .into_iter()
+            .filter(|(name, _)| dock.shows_on(name, &connected))
+            .collect();
         // a new shape invalidates every surface: close them all and
         // reopen them
         if self.shape != Some(shape) {
             self.close(cx);
         }
         // prune: dead handles (the output went away and the compositor
-        // closed the surface) and outputs no longer in the truth
+        // closed the surface) and outputs it no longer shows on
         let mut live = HashMap::new();
         for (name, window) in std::mem::take(&mut self.windows) {
             let alive = window.update(cx, |_, _, _| {}).is_ok();
             let gone = !displays.iter().any(|(key, _)| *key == name);
             if alive && gone {
                 if let Err(err) = window.update(cx, |_, window, _| window.remove_window()) {
-                    log::error!("closing dock window on the lost output {name} failed: {err:#}");
+                    log::error!("closing the dock window on {name} failed: {err:#}");
                 }
             }
             if alive && !gone {
@@ -469,9 +502,16 @@ pub struct DockView {
     last_unmatched: Vec<String>,
     /// The shape this surface was opened for.
     shape: Shape,
-    /// The last layout given to the compositor: gates the input region
-    /// and the space kept clear of windows.
-    applied: Option<Layout>,
+    /// The last layout given to the compositor, and whether the dock
+    /// was showing: gates the input region and the space kept clear of
+    /// windows.
+    applied: Option<(Layout, bool)>,
+    /// Whether the pointer is on the dock or its screen edge.
+    over: bool,
+    /// Whether the dock shows. Always, unless it hides by itself.
+    showing: bool,
+    /// The wait to show or hide it. Dropping it ends the wait.
+    wait: Option<gpui::Task<()>>,
     /// How far a crowded dock is scrolled.
     scrolled: f32,
     drag: Option<DragState>,
@@ -485,7 +525,7 @@ pub struct DockView {
 /// Resolve a batch of (desktop ID, icon-name) pairs through the image
 /// registry: stable Arcs, one atlas tile per icon, shared with every other
 /// resolver of the same name (ADR-0016).
-fn decode_icons(keys: Vec<(String, String)>, pixels: u32) -> Vec<(String, Option<IconImage>)> {
+pub fn decode_icons(keys: Vec<(String, String)>, pixels: u32) -> Vec<(String, Option<IconImage>)> {
     keys.into_iter()
         .map(|(id, icon)| {
             let icon = crate::imaging::resolve(&icon, pixels)
@@ -554,6 +594,9 @@ impl DockView {
             last_unmatched: Vec::new(),
             shape,
             applied: None,
+            over: false,
+            showing: !shape.auto_hide,
+            wait: None,
             scrolled: 0.,
             drag: None,
             menu_open: false,
@@ -631,9 +674,15 @@ impl Render for DockView {
         let niri = self.niri.read(cx);
         let windows = niri.windows();
         let focused = niri.focused_window().map(|window| window.id);
+        let workspace = niri
+            .workspaces_on(&self.output)
+            .into_iter()
+            .find(|workspace| settings.dock.this_workspace && workspace.is_active)
+            .map(|workspace| workspace.id);
+        let launcher = settings.dock.launcher;
 
         let mut entries = if self.scanned {
-            dock_entries(&self.apps, &windows, focused, &pinned)
+            dock_entries(&self.apps, &on_workspace(&windows, workspace), focused, &pinned)
         } else {
             Vec::new()
         };
@@ -647,7 +696,10 @@ impl Render for DockView {
         }
         let pins = entries.iter().filter(|entry| entry.pinned).count();
         let running = entries.len() - pins;
-        let mut all_entries = vec![launcher_entry()];
+        let mut all_entries = Vec::new();
+        if launcher {
+            all_entries.push(launcher_entry());
+        }
         all_entries.extend(entries);
 
         // a window matching no entry means an app may have installed after
@@ -667,36 +719,59 @@ impl Render for DockView {
             self.rescan_apps(cx);
         }
 
+        // an element's own hover goes by the last position the window
+        // saw, which stays after the pointer leaves. The compositor says
+        // when it enters and leaves, and each one draws the window again
+        let over = window.is_window_hovered();
+        if over != self.over {
+            self.over = over;
+            self.pointer_moved(over, cx);
+        }
+
         let shape = self.shape;
         let horizontal = shape.position.is_horizontal();
         let viewport = window.viewport_size();
         let edge = f32::from(if horizontal { viewport.width } else { viewport.height });
-        let layout = Layout::new(shape.size, true, pins, running, edge);
+        let layout = Layout::new(shape.size, launcher, pins, running, edge);
         self.scrolled = self.scrolled.clamp(0., layout.overflow());
         // the card, and the space between it and the screen edge
         let depth = strip(layout.size) + shape.float();
-        if self.applied != Some(layout) && edge > 0. {
+        let showing = self.showing;
+        if self.applied != Some((layout, showing)) && edge > 0. {
             // the rest of the surface is clear, and passes clicks through
             let across = f32::from(if horizontal { viewport.height } else { viewport.width });
-            let near = match shape.position {
-                DockPosition::Top | DockPosition::Left => 0.,
-                DockPosition::Bottom | DockPosition::Right => across - depth,
+            let region = |start: f32, length: f32, depth: f32| {
+                let near = match shape.position {
+                    DockPosition::Top | DockPosition::Left => 0.,
+                    DockPosition::Bottom | DockPosition::Right => across - depth,
+                };
+                if horizontal {
+                    Bounds {
+                        origin: point(px(start), px(near)),
+                        size: size(px(length), px(depth)),
+                    }
+                } else {
+                    Bounds {
+                        origin: point(px(near), px(start)),
+                        size: size(px(depth), px(length)),
+                    }
+                }
             };
-            window.set_input_region(Some(&[if horizontal {
-                Bounds {
-                    origin: point(px(layout.offset), px(near)),
-                    size: size(px(layout.length), px(depth)),
-                }
-            } else {
-                Bounds {
-                    origin: point(px(near), px(layout.offset)),
-                    size: size(px(depth), px(layout.length)),
-                }
-            }]));
-            if self.applied.is_none_or(|applied| applied.size != layout.size) {
+            let mut regions = Vec::new();
+            if showing {
+                regions.push(region(layout.offset, layout.length, depth));
+            }
+            // the edge stays while the dock shows: without it, a pointer
+            // resting beside the dock would call and lose it in turn
+            if shape.auto_hide {
+                regions.push(region(0., edge, EDGE));
+            }
+            window.set_input_region(Some(&regions));
+            let resized = self.applied.is_none_or(|(applied, _)| applied.size != layout.size);
+            if resized && !shape.auto_hide {
                 window.set_exclusive_zone(px(depth));
             }
-            self.applied = Some(layout);
+            self.applied = Some((layout, showing));
         }
         // a drag can end without a release here
         if !cx.has_active_drag() {
@@ -717,7 +792,7 @@ impl Render for DockView {
 
         let mut items: Vec<gpui::AnyElement> = Vec::new();
         for (index, entry) in all_entries.into_iter().enumerate() {
-            let icon = dock_icon(entry, &self.icons, shape, layout, !self.menu_open, cx);
+            let icon = dock_icon(entry, &self.icons, shape, layout, over, over && !self.menu_open, cx);
             items.push(
                 along(icon.absolute(), horizontal, layout.start(index) - scrolled)
                     .into_any_element(),
@@ -865,8 +940,8 @@ impl Render for DockView {
                 gpui::MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.drag_ended(cx)),
             )
-            .child(round(card).bg(rgba(theme.panel_bg)))
-            .child(
+            .when(showing, |el| {
+                el.child(round(card).bg(rgba(theme.panel_bg))).child(
                 reach
                     .when(layout.overflow() > 0., |el| {
                         el.on_scroll_wheel(cx.listener(
@@ -886,7 +961,8 @@ impl Render for DockView {
                         ))
                     })
                     .children(items),
-            )
+                )
+            })
             .children(label)
     }
 }
@@ -910,6 +986,34 @@ fn from_edge<E: Styled>(el: E, position: DockPosition, at: f32) -> E {
 }
 
 impl DockView {
+    /// The pointer came onto the dock or its screen edge, or left.
+    fn pointer_moved(&mut self, over: bool, cx: &mut Context<Self>) {
+        self.wait = None;
+        if !self.shape.auto_hide || over == self.showing {
+            return;
+        }
+        self.wait = Some(cx.spawn(async move |this, cx| {
+            loop {
+                let wait = if over { SHOW_AFTER } else { HIDE_AFTER };
+                cx.background_executor().timer(wait).await;
+                let done = this.update(cx, |this, cx| {
+                    // a drag and the dock's own menu take the pointer
+                    let menu = this.menu_open
+                        && crate::panel::is_open(&crate::panel::PanelKind::DockMenu, cx);
+                    if !over && (menu || cx.has_active_drag()) {
+                        return false;
+                    }
+                    this.showing = over;
+                    cx.notify();
+                    true
+                });
+                if done.unwrap_or(true) {
+                    break;
+                }
+            }
+        }));
+    }
+
     fn drag_moved(
         &mut self,
         drag: &DockDrag,
@@ -917,7 +1021,7 @@ impl DockView {
         window: &Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(layout) = self.applied else {
+        let Some((layout, _)) = self.applied else {
             return;
         };
         let viewport = window.viewport_size();
@@ -1280,6 +1384,7 @@ fn dock_icon(
     icons: &HashMap<String, Option<IconImage>>,
     shape: Shape,
     layout: Layout,
+    over: bool,
     tooltips: bool,
     cx: &mut Context<DockView>,
 ) -> gpui::Stateful<Div> {
@@ -1428,7 +1533,9 @@ fn dock_icon(
         .size(px(cell_size))
         .rounded(px(design::RADIUS_INNER))
         .when(focused, |el| el.bg(rgb(crate::theme::current().surface)))
-        .group_hover(group, |el| el.bg(rgb(crate::theme::current().surface_hover)))
+        .when(over, |el| {
+            el.group_hover(group, |el| el.bg(rgb(crate::theme::current().surface_hover)))
+        })
         .child(div().when(missing, |el| el.opacity(MISSING_OPACITY)).child(match icon {
             _ if is_fixture => svg()
                 .path("icons/apps.svg")
@@ -1640,6 +1747,19 @@ mod tests {
         let kitty = entries.iter().find(|e| e.label == "kitty").unwrap();
         assert_eq!(kitty.windows, vec![2]);
         assert_eq!(kitty.focused_window, Some(2));
+    }
+
+    #[test]
+    fn one_workspace_keeps_its_own_windows() {
+        let on = |id, workspace_id| SessionWindow { workspace_id, ..window(id, None, false) };
+        let windows = [on(1, Some(10)), on(2, Some(20)), on(3, None)];
+        let windows: Vec<&SessionWindow> = windows.iter().collect();
+        let ids = |workspace| -> Vec<u64> {
+            on_workspace(&windows, workspace).iter().map(|window| window.id).collect()
+        };
+        assert_eq!(ids(None), [1, 2, 3]);
+        // one nobody can place is never hidden
+        assert_eq!(ids(Some(10)), [1, 3]);
     }
 
     #[test]

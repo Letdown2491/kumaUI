@@ -1067,6 +1067,16 @@ pub struct DockSettings {
     pub enabled: bool,
     pub position: DockPosition,
     pub size: DockSize,
+    /// Out of the way until the pointer reaches its edge.
+    pub auto_hide: bool,
+    /// Only the windows on its screen's current workspace.
+    pub this_workspace: bool,
+    /// The screens it shows on, by the compositor's names, or None for
+    /// all of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screens: Option<Vec<String>>,
+    /// Whether it starts with the launcher button.
+    pub launcher: bool,
     /// Desktop IDs in order, or None until the first edit: until then
     /// the dock shows the default pins, whatever of them is installed.
     /// A missing app keeps its place until it is removed: it may come
@@ -1102,6 +1112,33 @@ impl DockSettings {
             self.pins = Some(pins);
         }
         changed
+    }
+
+    /// Whether it shows on a screen. With none of the chosen ones
+    /// connected, it shows on them all: unplugging a screen should
+    /// never take the dock with it.
+    pub fn shows_on(&self, screen: &str, connected: &[String]) -> bool {
+        self.screens.as_ref().is_none_or(|chosen| {
+            chosen.iter().any(|name| name == screen)
+                || !chosen.iter().any(|name| connected.contains(name))
+        })
+    }
+
+    /// Choose a screen, or stop choosing it. The last connected one
+    /// stays. False when nothing changed.
+    fn toggle_screen(&mut self, screen: &str, connected: &[String]) -> bool {
+        let mut chosen = self.screens.clone().unwrap_or_else(|| connected.to_vec());
+        if chosen.iter().any(|name| name == screen) {
+            chosen.retain(|name| name != screen);
+            let is_connected = connected.iter().any(|name| name == screen);
+            if is_connected && !chosen.iter().any(|name| connected.contains(name)) {
+                return false;
+            }
+        } else {
+            chosen.push(screen.to_string());
+        }
+        self.screens = (!chosen.is_empty()).then_some(chosen);
+        true
     }
 
     /// Carry the old list over. An empty one with the dock off is taken
@@ -1143,6 +1180,10 @@ impl Default for DockSettings {
             enabled: false,
             position: DockPosition::default(),
             size: DockSize::default(),
+            auto_hide: false,
+            this_workspace: false,
+            screens: None,
+            launcher: true,
             pins: None,
             old_pins: None,
         }
@@ -1342,6 +1383,7 @@ impl Settings {
         crate::dock_layout::Shape {
             position: self.dock.position,
             size: self.dock.size,
+            auto_hide: self.dock.auto_hide,
             attached: self.bar.attach_panels,
         }
     }
@@ -1782,6 +1824,38 @@ impl Settings {
         self.commit(cx);
     }
 
+    pub fn set_dock_auto_hide(&mut self, auto_hide: bool, cx: &mut Context<Self>) {
+        self.dock.auto_hide = auto_hide;
+        self.commit(cx);
+    }
+
+    pub fn set_dock_this_workspace(&mut self, this_workspace: bool, cx: &mut Context<Self>) {
+        self.dock.this_workspace = this_workspace;
+        self.commit(cx);
+    }
+
+    /// None is every screen.
+    pub fn set_dock_screens(&mut self, screens: Option<Vec<String>>, cx: &mut Context<Self>) {
+        self.dock.screens = screens;
+        self.commit(cx);
+    }
+
+    pub fn toggle_dock_screen(
+        &mut self,
+        screen: &str,
+        connected: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        if self.dock.toggle_screen(screen, connected) {
+            self.commit(cx);
+        }
+    }
+
+    pub fn set_dock_launcher(&mut self, launcher: bool, cx: &mut Context<Self>) {
+        self.dock.launcher = launcher;
+        self.commit(cx);
+    }
+
     /// The bar's edge is taken: choosing it does nothing.
     pub fn set_dock_position(&mut self, position: DockPosition, cx: &mut Context<Self>) {
         if position.is_bars(self.bar.position) {
@@ -1825,8 +1899,6 @@ impl Settings {
         self.commit(cx);
     }
 
-    /// Pin by desktop-file path (the usage-counts key); already-pinned is a
-    /// no-op, order preserved.
     /// Pin an app at the end. `shown` is the pins on show (see
     /// [`DockSettings::shown_pins`]), here and below.
     pub fn dock_pin(&mut self, id: &str, shown: &[String], cx: &mut Context<Self>) {
@@ -1863,6 +1935,29 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dock_is_never_left_without_a_screen() {
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let both = names(&["eDP-1", "DP-1"]);
+        let mut dock = DockSettings::default();
+        assert!(dock.shows_on("eDP-1", &both));
+
+        assert!(dock.toggle_screen("eDP-1", &both));
+        assert_eq!(dock.screens, Some(names(&["DP-1"])));
+        assert!(!dock.shows_on("eDP-1", &both) && dock.shows_on("DP-1", &both));
+        // the last one stays
+        assert!(!dock.toggle_screen("DP-1", &both));
+        assert_eq!(dock.screens, Some(names(&["DP-1"])));
+
+        // unplugged, the dock moves to what is left, and comes back
+        let laptop = names(&["eDP-1"]);
+        assert!(dock.shows_on("eDP-1", &laptop));
+        assert!(!dock.shows_on("eDP-1", &both));
+        // one that is gone can always be dropped
+        assert!(dock.toggle_screen("DP-1", &laptop));
+        assert_eq!(dock.screens, None);
+    }
 
     #[test]
     fn placed_builtin_kinds_dedupe_across_sections() {
