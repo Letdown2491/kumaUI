@@ -131,9 +131,6 @@ pub struct NostrState {
     /// handed in: the panel's offer card fills from it. None is also
     /// the dismissed state; Ignore clears it.
     pub offered_uri: Option<String>,
-    /// The last tab a person chose, by key: the Luau's module globals
-    /// were the memory across panel opens; here the entity is.
-    pub panel_tab: Option<&'static str>,
     notifications: Entity<crate::notifications::NotificationState>,
     /// The pending count the last successful prompts poll reported: a
     /// rise over it is a toast.
@@ -148,7 +145,6 @@ impl NostrState {
             vault: None,
             log: Vec::new(),
             offered_uri: None,
-            panel_tab: None,
             notifications,
             last_pending: 0,
         }

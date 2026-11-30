@@ -32,6 +32,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- The Nostr panel opens on Requests when any are waiting, and on Pair when none are. Opening a pairing link still goes to Pair.
 - The lock screen has a new look: a bigger clock, your name, an unlock button, and a lighter wallpaper that darkens only as much as its text needs. Messages no longer move anything.
 - Password prompts have a clear title, Cancel and Continue buttons, and a list to choose an account from. They also say when Caps Lock is on.
 - Settings is wider, with each page's name beside its icon, and short pages fit their contents. There are 7 pages instead of 11.

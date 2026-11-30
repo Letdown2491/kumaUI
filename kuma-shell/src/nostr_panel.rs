@@ -51,15 +51,10 @@ impl Tab {
         }
     }
 
-    fn from_key(key: &str) -> Option<Tab> {
-        match key {
-            "asks" => Some(Tab::Asks),
-            "apps" => Some(Tab::Apps),
-            "log" => Some(Tab::Log),
-            "pair" => Some(Tab::Pair),
-            "vault" => Some(Tab::Vault),
-            _ => None,
-        }
+    /// The tab the panel opens on. A pairing link was just followed, so
+    /// it comes first. Then requests, which wait for an answer.
+    fn opening(offered: bool, requests: bool) -> Tab {
+        if requests && !offered { Tab::Asks } else { Tab::Pair }
     }
 
     fn title(self) -> &'static str {
@@ -140,8 +135,8 @@ impl Drop for VaultForm {
 }
 
 /// The signer's panel. Ephemeral by design: every open builds a fresh
-/// view; the state that outlives it (the snapshot, the offer, the last
-/// tab a person chose) lives on the entity.
+/// view; the state that outlives it (the snapshot, the offer) lives on
+/// the entity.
 /// How tall a tab's body grows before it scrolls.
 const BODY_MAX: f32 = 440.;
 
@@ -185,28 +180,9 @@ impl NostrSignerView {
 
         // Open or act, the panel says a person is here.
         nostr.update(cx, |state, _| state.touch());
-        // Onboarding, and the last tab the person chose on a previous
-        // open: the state remembers, the fresh view obeys. A chosen
-        // tab (the person's click wins) also retires onboarding;
-        // once a key is on the entity, an empty app list no longer
-        // lands the open on Pair. Pending asks outrank the memory:
-        // an open with things waiting on a decision belongs to the
-        // asks, and the remembered tab returns once they are cleared
-        // (the memory is only written by a person's click, so the
-        // detour does not erase it).
         let tab = {
             let state = nostr.read(cx);
-            if state.offered_uri.is_some() {
-                Tab::Pair
-            } else if state.apps.is_empty() {
-                Tab::Pair
-            } else if !state.prompts.is_empty() {
-                Tab::Asks
-            } else if let Some(key) = state.panel_tab {
-                Tab::from_key(key).unwrap_or(Tab::Asks)
-            } else {
-                Tab::Asks
-            }
+            Tab::opening(state.offered_uri.is_some(), !state.prompts.is_empty())
         };
 
         // While the panel is open it polls; the loop dies with the view.
@@ -241,18 +217,6 @@ impl NostrSignerView {
         }
     }
 
-    /// The state remembers the tab for the next open; the Luau's
-    /// module globals were the memory; here the entity is.
-    fn remember_tab(&mut self, cx: &mut Context<Self>) {
-        let key = self.tab.key();
-        self.nostr.update(cx, |state, cx| {
-            if state.panel_tab != Some(key) {
-                state.panel_tab = Some(key);
-                cx.notify();
-            }
-        });
-    }
-
     /// The person tapped Pair: the clipboard is read once per open,
     /// most web apps ship a copy button, not a clickable link, so the
     /// copied URI is the common case and the paste step is a toll.
@@ -284,7 +248,7 @@ impl NostrSignerView {
         self.seen_offer = offered.clone();
         if offered.is_some() {
             self.tab = Tab::Pair;
-            self.remember_tab(cx);
+            cx.notify();
         }
     }
 
@@ -488,7 +452,7 @@ impl Render for NostrSignerView {
                         if tab == Tab::Pair {
                             this.check_clipboard(cx);
                         }
-                        this.remember_tab(cx);
+                        cx.notify();
                     }),
                 )
             }));
@@ -2017,6 +1981,15 @@ fn vault_field(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_panel_opens_on_waiting_requests_or_else_on_pair() {
+        assert_eq!(Tab::opening(false, true), Tab::Asks);
+        assert_eq!(Tab::opening(false, false), Tab::Pair);
+        // a pairing link that was just opened
+        assert_eq!(Tab::opening(true, false), Tab::Pair);
+        assert_eq!(Tab::opening(true, true), Tab::Pair);
+    }
 
     #[test]
     fn an_import_pipes_one_line_per_answer_the_cli_reads() {
