@@ -8,6 +8,11 @@ Entries land with the change they describe; the next tag takes this section as i
 
 - The tray speaks DBusMenu (#136): an item's real menu opens as a panel now instead of every click firing Activate. Separators, checkmark and radio toggles, submenus (entered in place, a Back row returns), entry icons, and disabled entries render; ItemIsMenu applets open the menu on left click, any menu on right click, and menuless items keep the classic Activate/SecondaryActivate pair. The tree refetches on the item's AboutToShow and LayoutUpdated, so toggles repaint and silent menu changes land. Menu tooltips still show on hover.
 
+### Changed
+
+- kuma-shell stops polling audio twice a second: it subscribes to the PulseAudio socket (pipewire-pulse) and reads the volume and microphone around each change, with a check every 30 seconds for anything missed (every 5 while there is no sink or no source to read). Two wpctl processes every half second are gone from an idle desktop. Without the socket it polls as before and keeps trying to subscribe. Brightness keeps its half-second read (no process involved) and confirms its changes apart from audio's.
+- The recording indicator looks for a recorder every 2 seconds instead of every half second, so the dot can appear up to 2 seconds after a recording starts; while one runs, its timer still counts seconds.
+
 ### Fixed
 
 - The battery notifier no longer piles up `udevadm monitor` processes: every power event started another one while the older ones lived out their five minutes, and each of those could start more (ten were running on one laptop). The shell listens to the kernel's power events itself now, on one socket, with no subprocess; the five-minute safety read stays, and where the socket cannot open the check runs every minute.

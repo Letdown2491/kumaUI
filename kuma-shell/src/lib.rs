@@ -1,3 +1,4 @@
+pub mod audio_events;
 pub mod bar;
 pub mod battery;
 pub mod bluetooth_panel;

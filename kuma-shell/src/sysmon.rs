@@ -204,10 +204,10 @@ pub struct RecordingState {
 /// seconds, not that subsystem's updates for the rest of the session.
 
 fn read_recording() -> Option<RecordingState> {
-    // walk /proc directly: no pgrep subprocess. This read rides the
-    // 500ms AV pass (the recording indicator renders whenever a
-    // recorder runs, widget or not), and fork/exec per tick is
-    // exactly the churn the poller exists to avoid.
+    // walk /proc directly: no pgrep subprocess. This read never stops
+    // (the recording indicator renders whenever a recorder runs,
+    // widget or not), and a fork/exec per tick is exactly the churn
+    // the poller exists to avoid.
     let entries = std::fs::read_dir("/proc").ok()?;
     let pid = entries
         .filter_map(|entry| entry.ok())
@@ -296,9 +296,16 @@ pub struct SysMon {
     /// When the mic mute last toggled: same bounce guard, own clock so
     /// a sink press never eats a deliberate mic press.
     mic_mute_at: Option<Instant>,
-    /// A poll read of the trio that differed from the state and waits
-    /// for the next read to confirm it (see `absorb_av`).
-    av_confirming: Option<AvRead>,
+    /// An audio read that differed from the state and waits for the
+    /// next read to confirm it (see `absorb_audio`).
+    audio_confirming: Option<AudioRead>,
+    /// The same gate for brightness (see `absorb_brightness`). The
+    /// outer Option is "a read is waiting", the inner one is that
+    /// read: no backlight is an answer too.
+    brightness_confirming: Option<Option<Brightness>>,
+    /// Wakes the audio pass: the event subscription holds the other
+    /// end, and the av worker uses this one as its requests land.
+    audio_hints: Option<smol::channel::Sender<()>>,
     /// The serialized av worker's queue, started by the first request.
     av_sender: Option<AvQueue>,
     /// The Wi-Fi panel's last connect/forget failure: the panel shows
@@ -325,12 +332,11 @@ pub struct SysMon {
     ddc_sender: Option<DdcQueue>,
 }
 
-/// One poll read of the audio and brightness trio: the candidate state.
+/// One read of the default sink and source: the candidate state.
 #[derive(Clone, Copy, Default, PartialEq)]
-struct AvRead {
+struct AudioRead {
     volume: Option<Volume>,
     mic: Option<Mic>,
-    brightness: Option<Brightness>,
 }
 
 /// A volume change request: `Set` carries an already-clamped target (the GUI's
@@ -398,6 +404,10 @@ impl AvQueue {
                 let requests = std::mem::take(&mut *drain.lock().expect("av queue poisoned"));
                 for request in requests {
                     request.execute(&this, cx).await;
+                    // a write that changed nothing emits no event, and
+                    // one that did may have had its read skipped while
+                    // it landed
+                    let _ = this.update(cx, |sysmon, _| sysmon.hint_audio());
                 }
             }
         })
@@ -726,7 +736,7 @@ impl SysMon {
     /// meant rather than re-asking wpctl what toggle lands on),
     /// rollback on error; the standalone CLI keeps using cx-free
     /// `toggle_mic`. No mic snapshot to flip means nothing to preview:
-    /// the fast poll brings the change within the half second.
+    /// the worker's hint has the audio pass read it once it lands.
     /// Bounce-guarded like the sink mute.
     pub fn request_mic_toggle(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
@@ -1275,10 +1285,24 @@ impl SysMon {
     }
 }
 
-/// The poll's base cadence: fast enough that a change made outside the
-/// shell (a keybind running wpctl, a hardware key) reads as real time,
-/// cheap enough to keep forever: two wpctl calls and two sysfs reads.
+/// The fast cadence: quick enough that a change made outside the shell
+/// reads as real time. Brightness keeps it always (its read is two
+/// sysfs files, no process). Audio, at two wpctl spawns a read, runs at
+/// it only around a change, or while there are no audio events.
 const FAST_INTERVAL: Duration = Duration::from_millis(500);
+/// How long audio stays on the fast cadence after a hint. WirePlumber
+/// re-resolves its defaults for about a second around a routing
+/// change, and the settled answer need not announce itself.
+const AUDIO_SETTLE: Duration = Duration::from_secs(2);
+/// The audio check under healthy events, for the one they missed.
+const AUDIO_HEARTBEAT: Duration = Duration::from_secs(30);
+/// The audio check while the sink or the source has no reading: that
+/// can be a machine without one, or a wpctl that failed.
+const AUDIO_MISSING: Duration = Duration::from_secs(5);
+/// The recorder check's pace: the dot may appear this late, and once
+/// it shows, its timer counts seconds.
+const RECORDING_IDLE: Duration = Duration::from_secs(2);
+const RECORDING_ACTIVE: Duration = Duration::from_secs(1);
 
 /// The sysinfo widgets' sparkline depth: one sample per system pass,
 /// so this is the recent window the little graphs show.
@@ -1289,7 +1313,7 @@ const HISTORY_LEN: usize = 60;
 /// wait half a second twice. One-tick garbage reads still fail it:
 /// they last well under the gap.
 const CONFIRM_RECHECK: Duration = Duration::from_millis(120);
-/// How long after a request the fast poll leaves the audio and
+/// How long after a request the passes leave the audio and
 /// brightness fields alone: a request's own optimistic write is the
 /// truth until its wpctl/brightnessctl call has landed.
 const REQUEST_LANDING: Duration = Duration::from_millis(250);
@@ -1376,10 +1400,17 @@ pub fn run(state: &Entity<SysMon>, settings: &Entity<Settings>, cx: &mut App) {
     // cadence, and its own turn on the background executor. The old
     // single loop ran every read back to back on one clock: a
     // panel-open scan (the stream dump, the Bluetooth device list)
-    // queued behind the full pass, and the fast AV pass — the OSD's
-    // and the keybinds' feedback path — waited behind all of it.
+    // queued behind the full pass, and the audio reads (the OSD's
+    // and the keybinds' feedback path) waited behind all of it.
     // See `pass_gates` for the consumer map.
-    spawn_av_pass(state.downgrade(), cx);
+    let (hints_tx, hints_rx) = smol::channel::bounded(1);
+    state.update(cx, |sysmon, _| {
+        sysmon.audio_hints = Some(hints_tx.clone());
+    });
+    crate::audio_events::spawn(hints_tx, cx);
+    spawn_audio_pass(state.downgrade(), hints_rx, cx);
+    spawn_brightness_pass(state.downgrade(), cx);
+    spawn_recording_pass(state.downgrade(), cx);
     spawn_system_pass(state.downgrade(), settings.clone(), cx);
     spawn_media_pass(state.downgrade(), settings.clone(), cx);
     spawn_profile_pass(state.downgrade(), settings.clone(), cx);
@@ -1435,41 +1466,128 @@ where
     Tick::Read(cadence)
 }
 
-/// The AV pass: only what a keybind or a hardware key changes out
-/// from under the shell, plus the recording indicator (an
-/// unconditional consumer: the dot renders whenever a recorder runs,
-/// widget or not, so its /proc read never gates). The confirm gate
-/// lives here: a read that differs from the state repeats before it
-/// applies, and while one is pending the pass re-checks on the
-/// short timer.
-fn spawn_av_pass(state: gpui::WeakEntity<SysMon>, cx: &mut App) {
+/// The audio pass's next wait. Pure so the order has a test: a pending
+/// confirm outranks everything, and only a settled, readable state
+/// under live events earns the slow check.
+fn audio_wait(confirming: bool, since_hint: Duration, live: bool, readable: bool) -> Duration {
+    if confirming {
+        CONFIRM_RECHECK
+    } else if !live || since_hint < AUDIO_SETTLE {
+        FAST_INTERVAL
+    } else if !readable {
+        AUDIO_MISSING
+    } else {
+        AUDIO_HEARTBEAT
+    }
+}
+
+/// The audio pass: the default sink and source, read around each hint
+/// and on a slow check between them. The confirm gate lives here: a
+/// read that differs from the state repeats before it applies, and
+/// while one is pending the pass re-checks on the short timer. The
+/// reads run on the background executor, so a wedged PipeWire (they
+/// are bounded at 2s each) costs a tick and not the paint.
+fn spawn_audio_pass(
+    state: gpui::WeakEntity<SysMon>,
+    hints: smol::channel::Receiver<()>,
+    cx: &mut App,
+) {
     cx.spawn(async move |cx| {
+        let mut hinted_at = Instant::now();
         loop {
-            // the read is two wpctl spawns plus a /proc walk over
-            // every pid; it belongs on the background executor like
-            // every other pass's read, so a wedged PipeWire (the
-            // reads are bounded at 2s each) costs a poll tick and
-            // not the paint
-            let snapshot = cx.background_spawn(async move { refresh_av() }).await;
-            let Ok(sleep) = state.update(cx, |sysmon, cx| {
-                // recording has no confirm gate to race: a /proc
-                // read cannot fight user intent the way a wpctl
-                // write can
-                let recording_changed = sysmon.recording != snapshot.recording;
-                sysmon.recording = snapshot.recording.clone();
-                let moved = sysmon.absorb_av(&snapshot) || recording_changed;
-                if moved {
+            let read = cx
+                .background_spawn(async {
+                    AudioRead {
+                        volume: read_volume(),
+                        mic: read_mic(),
+                    }
+                })
+                .await;
+            let Ok(confirming) = state.update(cx, |sysmon, cx| {
+                if sysmon.absorb_audio(read) {
                     cx.notify();
                 }
-                if sysmon.av_confirming.is_some() {
-                    CONFIRM_RECHECK
-                } else {
-                    FAST_INTERVAL
+                sysmon.audio_confirming.is_some()
+            }) else {
+                break;
+            };
+            // one that arrived during the read, or the wait before it
+            if hints.try_recv().is_ok() {
+                hinted_at = Instant::now();
+            }
+            let wait = audio_wait(
+                confirming,
+                hinted_at.elapsed(),
+                crate::audio_events::live(),
+                read.volume.is_some() && read.mic.is_some(),
+            );
+            let timer = cx.background_executor().timer(wait);
+            if wait <= FAST_INTERVAL {
+                // already reading fast: hints extend the window but
+                // never shorten the wait, so a storm of them reads no
+                // faster than the poll does
+                timer.await;
+            } else {
+                let hinted = smol::future::or(async { hints.recv().await.is_ok() }, async {
+                    timer.await;
+                    false
+                })
+                .await;
+                if hinted {
+                    hinted_at = Instant::now();
+                }
+            }
+        }
+    })
+    .detach();
+}
+
+/// The brightness pass: a hardware key can change it from under the
+/// shell. Same confirm gate as audio, with its own pending read.
+fn spawn_brightness_pass(state: gpui::WeakEntity<SysMon>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            let read = cx.background_spawn(async { read_brightness() }).await;
+            let Ok(confirming) = state.update(cx, |sysmon, cx| {
+                if sysmon.absorb_brightness(read) {
+                    cx.notify();
+                }
+                sysmon.brightness_confirming.is_some()
+            }) else {
+                break;
+            };
+            let wait = if confirming {
+                CONFIRM_RECHECK
+            } else {
+                FAST_INTERVAL
+            };
+            cx.background_executor().timer(wait).await;
+        }
+    })
+    .detach();
+}
+
+/// The recording pass: never gated (the dot renders whenever a
+/// recorder runs, widget or not), and no confirm gate, since nothing
+/// the shell writes can race a /proc read.
+fn spawn_recording_pass(state: gpui::WeakEntity<SysMon>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            let recording = cx.background_spawn(async { read_recording() }).await;
+            let wait = if recording.is_some() {
+                RECORDING_ACTIVE
+            } else {
+                RECORDING_IDLE
+            };
+            let Ok(()) = state.update(cx, |sysmon, cx| {
+                if sysmon.recording != recording {
+                    sysmon.recording = recording;
+                    cx.notify();
                 }
             }) else {
                 break;
             };
-            cx.background_executor().timer(sleep).await;
+            cx.background_executor().timer(wait).await;
         }
     })
     .detach();
@@ -1826,16 +1944,6 @@ fn read_gates(settings: &Entity<Settings>, cx: &mut App) -> PassGates {
     pass_gates(&placed, &opened)
 }
 
-/// One poll read of the audio and brightness trio plus the recording
-/// dot: the fast pass's bundle.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Snapshot {
-    volume: Option<Volume>,
-    mic: Option<Mic>,
-    brightness: Option<Brightness>,
-    recording: Option<RecordingState>,
-}
-
 /// One poll read of the system stats: the sysinfo widgets' inputs,
 /// gathered in one background pass and landed in one apply.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1867,60 +1975,68 @@ fn refresh_system(disk_mount: std::path::PathBuf, usage: Option<CpuUsage>) -> Sy
     }
 }
 
-/// The fast pass: only what a keybind or a hardware key changes out
-/// from under the shell, plus the recording indicator (an
-/// unconditional consumer: the dot renders whenever a recorder runs,
-/// widget or not, so its /proc read never gates).
-fn refresh_av() -> Snapshot {
-    Snapshot {
-        volume: read_volume(),
-        mic: read_mic(),
-        brightness: read_brightness(),
-        recording: read_recording(),
-        ..Default::default()
+impl SysMon {
+    /// Ask the audio pass to look again. A full channel already says
+    /// so.
+    fn hint_audio(&self) {
+        if let Some(hints) = &self.audio_hints {
+            let _ = hints.try_send(());
+        }
+    }
+
+    /// Whether one of our own requests is still landing: its
+    /// optimistic write is the truth until then, so reads wait.
+    fn request_landing(&self) -> bool {
+        self.av_request_at
+            .is_some_and(|at| at.elapsed() < REQUEST_LANDING)
+    }
+
+    /// Apply an audio read. One that differs from the state must be
+    /// confirmed by the next read before it counts: around a routing
+    /// change WirePlumber's defaults flap, and one transient read
+    /// showed the sink muted when only the mic had moved, toasting the
+    /// wrong card twice. Reports whether the state moved.
+    fn absorb_audio(&mut self, read: AudioRead) -> bool {
+        if self.request_landing() {
+            return false;
+        }
+        let state = AudioRead {
+            volume: self.volume,
+            mic: self.mic,
+        };
+        if !confirmed(&mut self.audio_confirming, state, read) {
+            return false;
+        }
+        self.volume = read.volume;
+        self.mic = read.mic;
+        true
+    }
+
+    /// Apply a brightness read, under the same two rules.
+    fn absorb_brightness(&mut self, read: Option<Brightness>) -> bool {
+        if self.request_landing() {
+            return false;
+        }
+        if !confirmed(&mut self.brightness_confirming, self.brightness, read) {
+            return false;
+        }
+        self.brightness = read;
+        true
     }
 }
 
-impl SysMon {
-    /// The poll's apply for the audio and brightness trio. A read that
-    /// differs from the state must be confirmed by the next read before
-    /// it counts: around a routing change WirePlumber's defaults flap,
-    /// and one transient read showed the sink muted when only the mic
-    /// had moved, toasting the wrong card twice. Our own requests are
-    /// above this: while one is landing the trio is left alone.
-    /// Reports whether the state moved.
-    fn absorb_av(&mut self, snapshot: &Snapshot) -> bool {
-        let busy = self
-            .av_request_at
-            .map(|at| at.elapsed() < REQUEST_LANDING)
-            .unwrap_or(false);
-        if busy {
-            return false;
-        }
-        let read = AvRead {
-            volume: snapshot.volume,
-            mic: snapshot.mic,
-            brightness: snapshot.brightness,
-        };
-        let state = AvRead {
-            volume: self.volume,
-            mic: self.mic,
-            brightness: self.brightness,
-        };
-        if read == state {
-            self.av_confirming = None;
-            return false;
-        }
-        // a differing read must repeat before it applies
-        if self.av_confirming.replace(read) == Some(read) {
-            self.av_confirming = None;
-            self.volume = read.volume;
-            self.mic = read.mic;
-            self.brightness = read.brightness;
-            return true;
-        }
-        false
+/// The confirm gate (ADR-0009): true when `read` differs from `state`
+/// and repeats the read before it.
+fn confirmed<T: Copy + PartialEq>(pending: &mut Option<T>, state: T, read: T) -> bool {
+    if read == state {
+        *pending = None;
+        return false;
     }
+    if pending.replace(read) == Some(read) {
+        *pending = None;
+        return true;
+    }
+    false
 }
 
 pub fn set_volume(percent: u8) -> anyhow::Result<()> {
@@ -2610,8 +2726,7 @@ fn read_streams() -> Vec<Stream> {
 }
 
 fn read_volume() -> Option<Volume> {
-    // the fast pass reads this every 500 ms: the bound is what keeps a
-    // wedged PipeWire from freezing the single serial poll task
+    // the bound keeps a wedged PipeWire from holding the audio pass
     let output = timed_output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"], 2).ok()?;
     if !output.status.success() {
         return None;
@@ -3387,53 +3502,97 @@ mod tests {
 
     #[test]
     fn the_poll_confirms_a_change_before_it_counts() {
-        let mut sysmon = SysMon::default();
-        sysmon.volume = Some(Volume {
-            percent: 50,
-            muted: false,
-        });
-        sysmon.mic = Some(Mic { muted: true, percent: 42 });
-        // a garbage read (the sink shows the mic's mute during a
-        // routing flap): stored, not applied
-        let garbage = Snapshot {
-            volume: Some(Volume {
-                percent: 71,
-                muted: true,
-            }),
-            mic: Some(Mic { muted: true, percent: 42 }),
-            ..Default::default()
-        };
-        assert!(!sysmon.absorb_av(&garbage));
-        assert_eq!(
-            sysmon.volume,
-            Some(Volume {
-                percent: 50,
-                muted: false
-            })
-        );
-        // the garbage is gone on the next read: discarded quietly
-        let calm = Snapshot {
+        let calm = AudioRead {
             volume: Some(Volume {
                 percent: 50,
                 muted: false,
             }),
             mic: Some(Mic { muted: true, percent: 42 }),
-            ..Default::default()
         };
-        assert!(!sysmon.absorb_av(&calm));
-        assert_eq!(
-            sysmon.volume,
-            Some(Volume {
-                percent: 50,
-                muted: false
-            })
-        );
+        let mut sysmon = SysMon::default();
+        sysmon.volume = calm.volume;
+        sysmon.mic = calm.mic;
+        // a garbage read (the sink shows the mic's mute during a
+        // routing flap): stored, not applied
+        let garbage = AudioRead {
+            volume: Some(Volume {
+                percent: 71,
+                muted: true,
+            }),
+            ..calm
+        };
+        assert!(!sysmon.absorb_audio(garbage));
+        assert_eq!(sysmon.volume, calm.volume);
+        // the garbage is gone on the next read: discarded quietly
+        assert!(!sysmon.absorb_audio(calm));
+        assert_eq!(sysmon.volume, calm.volume);
+        assert!(sysmon.audio_confirming.is_none());
         // a real change repeats and then applies
-        let mut real = calm;
-        real.mic = Some(Mic { muted: false, percent: 42 });
-        assert!(!sysmon.absorb_av(&real));
-        assert_eq!(sysmon.mic, Some(Mic { muted: true, percent: 42 }));
-        assert!(sysmon.absorb_av(&real));
-        assert_eq!(sysmon.mic, Some(Mic { muted: false, percent: 42 }));
+        let real = AudioRead {
+            mic: Some(Mic { muted: false, percent: 42 }),
+            ..calm
+        };
+        assert!(!sysmon.absorb_audio(real));
+        assert_eq!(sysmon.mic, calm.mic);
+        assert!(sysmon.absorb_audio(real));
+        assert_eq!(sysmon.mic, real.mic);
+    }
+
+    #[test]
+    fn audio_and_brightness_confirm_apart() {
+        let mut sysmon = SysMon::default();
+        let audio = AudioRead {
+            volume: Some(Volume {
+                percent: 30,
+                muted: false,
+            }),
+            mic: None,
+        };
+        let brightness = Some(Brightness { percent: 80 });
+        // each is the other's neighbor, never its second vote or its
+        // reset
+        assert!(!sysmon.absorb_audio(audio));
+        assert!(!sysmon.absorb_brightness(brightness));
+        assert!(sysmon.absorb_audio(audio));
+        assert!(sysmon.absorb_brightness(brightness));
+        assert_eq!(sysmon.brightness, brightness);
+        // a backlight going away is a change that confirms like any
+        assert!(!sysmon.absorb_brightness(None));
+        assert!(sysmon.absorb_brightness(None));
+        assert_eq!(sysmon.brightness, None);
+    }
+
+    #[test]
+    fn reads_wait_while_a_request_lands() {
+        let mut sysmon = SysMon::default();
+        sysmon.av_request_at = Some(Instant::now());
+        let read = AudioRead {
+            volume: Some(Volume {
+                percent: 30,
+                muted: false,
+            }),
+            mic: None,
+        };
+        assert!(!sysmon.absorb_audio(read));
+        assert!(sysmon.audio_confirming.is_none());
+        assert!(!sysmon.absorb_brightness(Some(Brightness { percent: 80 })));
+        assert!(sysmon.brightness_confirming.is_none());
+    }
+
+    #[test]
+    fn only_a_settled_audio_state_earns_the_slow_check() {
+        let settled = AUDIO_SETTLE;
+        let fresh = AUDIO_SETTLE - Duration::from_millis(1);
+        assert_eq!(audio_wait(false, settled, true, true), AUDIO_HEARTBEAT);
+        assert_eq!(audio_wait(false, settled, true, false), AUDIO_MISSING);
+        // a hint keeps it fast through the routing flap, readable or
+        // not
+        assert_eq!(audio_wait(false, fresh, true, true), FAST_INTERVAL);
+        assert_eq!(audio_wait(false, fresh, true, false), FAST_INTERVAL);
+        // no events: the poll, always
+        assert_eq!(audio_wait(false, settled, false, true), FAST_INTERVAL);
+        // a pending confirm wins over all of it
+        assert_eq!(audio_wait(true, settled, true, true), CONFIRM_RECHECK);
+        assert_eq!(audio_wait(true, fresh, false, false), CONFIRM_RECHECK);
     }
 }

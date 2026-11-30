@@ -37,6 +37,13 @@ functions (unit-tested) separate from the process spawns.
   the Wi-Fi panel's scan seam. The Bluetooth slice still polls
   (`bluetoothctl` per device); its per-device `info` spawns stay a known
   cost, skipped-for-unpaired risks panel correctness.
+- Update 2026-11-29, the audio slice: it no longer polls while events
+  arrive. `audio_events.rs` subscribes to the PulseAudio socket
+  (pipewire-pulse) and passes on hints; `wpctl` still does the reads, for
+  2 seconds after each hint and on a 30s check (5s while the sink or the
+  source has no reading). Without the socket the 500ms poll takes over.
+  Brightness (sysfs, no process) keeps 500ms in a pass of its own, and the
+  recorder scan runs every 2s, or every 1s while one is recording.
 - Update 2026-11-29, the battery notifier: its `udevadm monitor` is gone.
   `uevent.rs` listens to the kernel's uevents on a netlink socket.
 - When the notification daemon and system tray arrive (they need zbus
