@@ -11,6 +11,7 @@ Entries land with the change they describe; the next tag takes this section as i
 ### Changed
 
 - kuma-shell stops polling audio twice a second: it subscribes to the PulseAudio socket (pipewire-pulse) and reads the volume and microphone around each change, with a check every 30 seconds for anything missed (every 5 while there is no sink or no source to read). Two wpctl processes every half second are gone from an idle desktop. Without the socket it polls as before and keeps trying to subscribe. Brightness keeps its half-second read (no process involved) and confirms its changes apart from audio's.
+- Bluetooth status in the bar, the panel, and the settings arrives on BlueZ's own D-Bus signals instead of a `bluetoothctl` poll (every 5 seconds, or every 2 plus one call per device with the panel open): connections, batteries, and the radio's state show as they change, and the watch reconnects when the Bluetooth service restarts. Connecting, pairing, removing, scanning, and the radio switch still go through `bluetoothctl`.
 - The recording indicator looks for a recorder every 2 seconds instead of every half second, so the dot can appear up to 2 seconds after a recording starts; while one runs, its timer still counts seconds.
 
 ### Fixed

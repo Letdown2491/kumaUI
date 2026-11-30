@@ -80,7 +80,7 @@ pub struct BluetoothState {
     pub devices: Vec<BluetoothDevice>,
 }
 
-/// One device from `bluetoothctl info`.
+/// One device BlueZ knows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BluetoothDevice {
     pub mac: String,
@@ -306,6 +306,8 @@ pub struct SysMon {
     /// Wakes the audio pass: the event subscription holds the other
     /// end, and the av worker uses this one as its requests land.
     audio_hints: Option<smol::channel::Sender<()>>,
+    /// Asks the BlueZ watcher for a read now.
+    bluetooth_refresh: Option<smol::channel::Sender<()>>,
     /// The serialized av worker's queue, started by the first request.
     av_sender: Option<AvQueue>,
     /// The Wi-Fi panel's last connect/forget failure: the panel shows
@@ -982,25 +984,13 @@ impl SysMon {
         .detach();
     }
 
-    /// A fresh bluetooth device scan right now: the panel calls this
-    /// when it opens, same as the Wi-Fi panel's.
-    pub fn scan_bluetooth_now(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let devices = cx
-                .background_spawn(async move {
-                    read_bluetooth(true)
-                        .map(|state| state.devices)
-                        .unwrap_or_default()
-                })
-                .await;
-            let _ = this.update(cx, |sysmon, cx| {
-                if let Some(state) = &mut sysmon.bluetooth {
-                    state.devices = devices;
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+    /// A fresh Bluetooth read right now: the panel asks as it opens,
+    /// and each act as it finishes (one that changed nothing sends no
+    /// signal). A full channel already says so.
+    pub fn refresh_bluetooth(&self) {
+        if let Some(refresh) = &self.bluetooth_refresh {
+            let _ = refresh.try_send(());
+        }
     }
 
     /// Run discovery for a bounded window, then refresh: the panel's
@@ -1018,17 +1008,8 @@ impl SysMon {
                         .output()
                 })
                 .await;
-            let devices = cx
-                .background_spawn(async move {
-                    read_bluetooth(true)
-                        .map(|state| state.devices)
-                        .unwrap_or_default()
-                })
-                .await;
             let _ = this.update(cx, |sysmon, cx| {
-                if let Some(state) = &mut sysmon.bluetooth {
-                    state.devices = devices;
-                }
+                sysmon.refresh_bluetooth();
                 sysmon.bt_busy = None;
                 sysmon.bt_error = None;
                 cx.notify();
@@ -1057,19 +1038,7 @@ impl SysMon {
             let _ = this.update(cx, |sysmon, cx| {
                 sysmon.bt_busy = None;
                 sysmon.bt_error = result.err().map(|err| format!("{err:#}"));
-                cx.notify();
-            });
-            let devices = cx
-                .background_spawn(async move {
-                    read_bluetooth(true)
-                        .map(|state| state.devices)
-                        .unwrap_or_default()
-                })
-                .await;
-            let _ = this.update(cx, |sysmon, cx| {
-                if let Some(state) = &mut sysmon.bluetooth {
-                    state.devices = devices;
-                }
+                sysmon.refresh_bluetooth();
                 cx.notify();
             });
         })
@@ -1232,32 +1201,28 @@ impl SysMon {
     }
 
     /// Toggle Bluetooth power. Optimistic flip with rollback; with no
-    /// snapshot, reads live first.
+    /// state there is no adapter to toggle.
     pub fn request_bluetooth_toggle(&mut self, cx: &mut Context<Self>) {
         let previous = self.bluetooth.clone();
-        if let Some(bluetooth) = &mut self.bluetooth {
-            bluetooth.enabled = !bluetooth.enabled;
-            cx.notify();
-        }
-        let target = previous.as_ref().map(|bluetooth| !bluetooth.enabled);
+        let Some(bluetooth) = &mut self.bluetooth else {
+            log::error!("bluetooth toggle failed: no adapter");
+            return;
+        };
+        bluetooth.enabled = !bluetooth.enabled;
+        let target = bluetooth.enabled;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    let enabled = target.map(Ok).unwrap_or_else(|| {
-                        read_bluetooth(false)
-                            .map(|bluetooth| !bluetooth.enabled)
-                            .context("no bluetooth state to toggle")
-                    })?;
-                    set_bluetooth_power(enabled)
-                })
+                .background_spawn(async move { set_bluetooth_power(target) })
                 .await;
-            if let Err(err) = result {
-                log::error!("bluetooth toggle failed: {err:#}");
-                let _ = this.update(cx, |sysmon, cx| {
-                    sysmon.bluetooth = previous; // rollback; the next poll reconciles
+            let _ = this.update(cx, |sysmon, cx| {
+                if let Err(err) = result {
+                    log::error!("bluetooth toggle failed: {err:#}");
+                    sysmon.bluetooth = previous; // rollback; the refresh reconciles
                     cx.notify();
-                });
-            }
+                }
+                sysmon.refresh_bluetooth();
+            });
         })
         .detach();
     }
@@ -1329,8 +1294,6 @@ const PANEL_INTERVAL: Duration = Duration::from_secs(2);
 /// times a day, and the three nmcli spawns should act like they
 /// know.
 const NETWORK_IDLE: Duration = Duration::from_secs(10);
-/// The idle Bluetooth adapter state's pace.
-const BLUETOOTH_IDLE: Duration = Duration::from_secs(5);
 /// The power profile's pace: a keybind or a panel writes the state
 /// directly, so the poll only reconciles outside changes.
 const PROFILE_INTERVAL: Duration = Duration::from_secs(5);
@@ -1415,11 +1378,16 @@ pub fn run(state: &Entity<SysMon>, settings: &Entity<Settings>, cx: &mut App) {
     spawn_media_pass(state.downgrade(), settings.clone(), cx);
     spawn_profile_pass(state.downgrade(), settings.clone(), cx);
     spawn_network_pass(state.downgrade(), settings.clone(), cx);
-    spawn_bluetooth_pass(state.downgrade(), settings.clone(), cx);
     spawn_streams_pass(state.downgrade(), settings.clone(), cx);
     // the network state rides NM's own signals: the pass above keeps
     // the panel's AP scan and stands by as the fallback
     crate::nm::spawn(state.downgrade(), cx);
+    // Bluetooth has no pass: the watcher owns its state
+    let (refresh_tx, refresh_rx) = smol::channel::bounded(1);
+    state.update(cx, |sysmon, _| {
+        sysmon.bluetooth_refresh = Some(refresh_tx);
+    });
+    crate::bluez::spawn(state.downgrade(), refresh_rx, cx);
 }
 
 /// One subsystem tick's outcome.
@@ -1783,50 +1751,6 @@ fn spawn_network_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings
     .detach();
 }
 
-/// The Bluetooth pass, the same two cadences as the network's: the
-/// paired-device scan every tick while the panel is open, the
-/// adapter state on the slow clock for the widget and the settings
-/// applet.
-fn spawn_bluetooth_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        let mut last_read: Option<Instant> = None;
-        loop {
-            let idle_due = last_read.is_none_or(|at| at.elapsed() >= BLUETOOTH_IDLE);
-            let tick = pass_tick(
-                &state,
-                cx,
-                |app| {
-                    let gates = read_gates(&settings, app);
-                    if gates.bt_scan {
-                        Some((PANEL_INTERVAL, true))
-                    } else if gates.bluetooth && idle_due {
-                        Some((BLUETOOTH_IDLE, false))
-                    } else {
-                        None
-                    }
-                },
-                |scan_devices| read_bluetooth(scan_devices),
-                |sysmon, bluetooth, cx| {
-                    if sysmon.bluetooth != bluetooth {
-                        sysmon.bluetooth = bluetooth;
-                        cx.notify();
-                    }
-                },
-            )
-            .await;
-            match tick {
-                Tick::Gone => break,
-                Tick::Idle => cx.background_executor().timer(GATE_TICK).await,
-                Tick::Read(cadence) => {
-                    last_read = Some(Instant::now());
-                    cx.background_executor().timer(cadence).await;
-                }
-            }
-        }
-    })
-    .detach();
-}
-
 /// The stream list's pass: only while the volume panel is open (the
 /// status dump is the heaviest call in the house).
 fn spawn_streams_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>, cx: &mut App) {
@@ -1874,16 +1798,12 @@ struct PassGates {
     network: bool,
     /// the Wi-Fi AP-and-saved scan: the panel's list
     wifi_scan: bool,
-    /// the Bluetooth adapter state
-    bluetooth: bool,
-    /// the paired-device scan
-    bt_scan: bool,
     /// the playback stream list
     streams: bool,
 }
 
 /// The sysmon-relevant panel kinds, the ones a pass's gate reads.
-const GATED_PANELS: [PanelKind; 10] = [
+const GATED_PANELS: [PanelKind; 9] = [
     PanelKind::Settings,
     PanelKind::Volume,
     PanelKind::PowerProfile,
@@ -1893,7 +1813,6 @@ const GATED_PANELS: [PanelKind; 10] = [
     PanelKind::Disk,
     PanelKind::Battery,
     PanelKind::Wifi,
-    PanelKind::Bluetooth,
 ];
 
 fn pass_gates(placed: &[WidgetKind], open: &[PanelKind]) -> PassGates {
@@ -1923,10 +1842,6 @@ fn pass_gates(placed: &[WidgetKind], open: &[PanelKind]) -> PassGates {
             || panel_open(PanelKind::Settings)
             || panel_open(PanelKind::Wifi),
         wifi_scan: panel_open(PanelKind::Wifi),
-        bluetooth: widget_placed(&[WidgetKind::Bluetooth])
-            || panel_open(PanelKind::Bluetooth)
-            || panel_open(PanelKind::Settings),
-        bt_scan: panel_open(PanelKind::Bluetooth),
         streams: panel_open(PanelKind::Volume),
     }
 }
@@ -2184,114 +2099,6 @@ pub fn set_bluetooth_power(enabled: bool) -> anyhow::Result<()> {
     let output = timed_output("bluetoothctl", &["power", if enabled { "on" } else { "off" }], 10)?;
     anyhow::ensure!(output.status.success(), "bluetoothctl power failed");
     Ok(())
-}
-
-fn read_bluetooth(scan_devices: bool) -> Option<BluetoothState> {
-    let show = timed_output("bluetoothctl", &["show"], 10).ok()?;
-    if !show.status.success() {
-        return None;
-    }
-    let enabled = String::from_utf8_lossy(&show.stdout)
-        .lines()
-        .any(|line| line.trim().starts_with("Powered:") && line.contains("yes"));
-
-    let mut devices = Vec::new();
-    if enabled {
-        // panel open: the full picture, every known device with its
-        // info block. Panel closed: the bar widget needs only who is
-        // connected, and that is one cheap call instead of N+1.
-        if scan_devices {
-            if let Ok(list) = timed_output("bluetoothctl", &["devices"], 10)
-                && list.status.success()
-            {
-                // "Device XX:XX:XX:XX:XX:XX Alias" for every known device,
-                // paired and (after a discovery scan) nearby-unpaired
-                for line in String::from_utf8_lossy(&list.stdout).lines() {
-                    let Some((_, rest)) = line.trim().split_once("Device ") else {
-                        continue;
-                    };
-                    let Some((mac, alias)) = rest.split_once(' ') else {
-                        continue;
-                    };
-                    if let Some(device) = read_device_info(mac.trim(), alias.trim()) {
-                        devices.push(device);
-                    }
-                }
-            }
-            devices.sort_by(|a, b| {
-                b.connected
-                    .cmp(&a.connected)
-                    .then(b.paired.cmp(&a.paired))
-                    .then(a.alias.to_lowercase().cmp(&b.alias.to_lowercase()))
-            });
-        } else if let Ok(connected) = timed_output("bluetoothctl", &["devices", "Connected"], 10)
-            && connected.status.success()
-        {
-            for line in String::from_utf8_lossy(&connected.stdout).lines() {
-                let Some((_, rest)) = line.trim().split_once("Device ") else {
-                    continue;
-                };
-                let Some((mac, alias)) = rest.split_once(' ') else {
-                    continue;
-                };
-                devices.push(BluetoothDevice {
-                    mac: mac.trim().to_string(),
-                    alias: alias.trim().to_string(),
-                    connected: true,
-                    paired: true,
-                    trusted: true,
-                    battery: None,
-                });
-            }
-        }
-    }
-    Some(BluetoothState { enabled, devices })
-}
-
-/// One device's `bluetoothctl info` block: the connected/paired/
-/// trusted trio and the battery line when the device reports one.
-/// Bounded by `timeout` like the acts, and short: this runs once per
-/// known device, sequentially, inside the poll the panel awaits, so a
-/// five-second ceiling keeps ten paired devices from holding the poll
-/// for a minute.
-fn read_device_info(mac: &str, alias: &str) -> Option<BluetoothDevice> {
-    let output = timed_output("bluetoothctl", &["info", mac], 5).ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(parse_device_info(
-        mac.to_string(),
-        alias.to_string(),
-        &String::from_utf8_lossy(&output.stdout),
-    ))
-}
-
-fn parse_device_info(mac: String, alias: String, text: &str) -> BluetoothDevice {
-    let mut device = BluetoothDevice {
-        mac,
-        alias,
-        connected: false,
-        paired: false,
-        trusted: false,
-        battery: None,
-    };
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(value) = line.strip_prefix("Connected:") {
-            device.connected = value.trim() == "yes";
-        } else if let Some(value) = line.strip_prefix("Paired:") {
-            device.paired = value.trim() == "yes";
-        } else if let Some(value) = line.strip_prefix("Trusted:") {
-            device.trusted = value.trim() == "yes";
-        } else if line.starts_with("Battery Percentage:") {
-            // "Battery Percentage: 0x50 (80)"
-            device.battery = line
-                .rsplit('(')
-                .next()
-                .and_then(|inner| inner.trim_end_matches(')').trim().parse().ok());
-        }
-    }
-    device
 }
 
 /// The acts the Bluetooth panel's rows ask for, each one
@@ -3037,35 +2844,31 @@ mod tests {
         assert!(!gates.profile);
         assert!(!gates.network);
         assert!(!gates.wifi_scan);
-        assert!(!gates.bluetooth);
-        assert!(!gates.bt_scan);
         assert!(!gates.streams);
 
         // each subsystem's own widget wakes it and nothing else
         let gates = pass_gates(&[WidgetKind::Media], &[]);
         assert!(gates.media);
-        assert!(!gates.system && !gates.profile && !gates.network && !gates.bluetooth);
+        assert!(!gates.system && !gates.profile && !gates.network);
 
         // the dead-widget gate is dead: with no widget placed at all,
-        // the settings applet keeps profile, network, and bluetooth
-        // state fed (the OSD's profile card rides the keybind's own
+        // the settings applet keeps profile and network state
+        // fed (the OSD's profile card rides the keybind's own
         // state write, so it needs no gate)
         let opened = [PanelKind::Settings];
         let gates = pass_gates(&[], &opened);
-        assert!(gates.profile && gates.network && gates.bluetooth);
+        assert!(gates.profile && gates.network);
         assert!(!gates.system && !gates.media && !gates.streams);
-        assert!(!gates.wifi_scan && !gates.bt_scan);
+        assert!(!gates.wifi_scan);
 
-        // the wifi panel gets the AP scan; the bluetooth panel gets
-        // the device scan, and neither borrows the other's
+        // the wifi panel gets the AP scan
         let opened = [PanelKind::Wifi];
         let gates = pass_gates(&[], &opened);
         assert!(gates.network && gates.wifi_scan);
-        assert!(!gates.bt_scan && !gates.bluetooth);
-        let opened = [PanelKind::Bluetooth];
-        let gates = pass_gates(&[], &opened);
-        assert!(gates.bluetooth && gates.bt_scan);
-        assert!(!gates.wifi_scan && !gates.network);
+
+        // bluetooth has no pass: its widget and panel wake none
+        let gates = pass_gates(&[WidgetKind::Bluetooth], &[PanelKind::Bluetooth]);
+        assert_eq!(gates, PassGates::default());
 
         // the volume panel drives the streams scan alone
         let opened = [PanelKind::Volume];
@@ -3111,34 +2914,6 @@ mod tests {
             .map(|(name, _)| name.to_string())
             .collect();
         assert_eq!(saved, vec!["HomeNet", "SSID with spaces"]);
-    }
-
-    #[test]
-    fn bluetoothctl_info_block_parses() {
-        let text = "Device 1A:2B:3C:4D:5E:6E Headphones\n\
-                    \tName: Headphones\n\
-                    \tPaired: yes\n\
-                    \tTrusted: yes\n\
-                    \tConnected: yes\n\
-                    \tBattery Percentage: 0x50 (80)\n";
-        let device = parse_device_info(
-            "1A:2B:3C:4D:5E:6E".to_string(),
-            "Headphones".to_string(),
-            text,
-        );
-        assert!(device.connected && device.paired && device.trusted);
-        assert_eq!(device.battery, Some(80));
-    }
-
-    #[test]
-    fn bluetoothctl_info_without_battery_parses() {
-        let text = "Device 1A:2B:3C:4D:5E:6E Mouse\n\
-                    \tPaired: no\n\
-                    \tTrusted: no\n\
-                    \tConnected: no\n";
-        let device = parse_device_info("mac".to_string(), "Mouse".to_string(), text);
-        assert!(!device.connected && !device.paired && !device.trusted);
-        assert_eq!(device.battery, None);
     }
 
     #[test]

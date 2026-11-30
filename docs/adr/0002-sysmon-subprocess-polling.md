@@ -46,6 +46,15 @@ functions (unit-tested) separate from the process spawns.
   recorder scan runs every 2s, or every 1s while one is recording.
 - Update 2026-11-29, the battery notifier: its `udevadm monitor` is gone.
   `uevent.rs` listens to the kernel's uevents on a netlink socket.
+- Update 2026-11-29, the Bluetooth slice: it no longer polls, and the
+  earlier note about its per-device `info` spawns no longer holds.
+  `bluez.rs` takes any BlueZ signal as a reason to look, settles for
+  250ms, and reads the whole state in one GetManagedObjects call. There is
+  no poll to fall back on: when the watch fails, the state is unknown until
+  it reconnects. Signals and calls use separate connections, because zbus
+  stops reading a connection while one of its signal queues is full, and a
+  discovery burst could then block the reply a read is waiting for. The
+  acts stay on `bluetoothctl` and ask for a read as they finish.
 - When the notification daemon and system tray arrive (they need zbus
   anyway), revisit this ADR: the poll readers sit behind an adapter seam
   (`sysmon.rs` readers), so a D-Bus adapter replaces the subprocess adapter

@@ -27,7 +27,7 @@ impl BluetoothPanelView {
         geometry: crate::panel::PanelGeometry,
     ) -> Self {
         cx.observe(&sysmon, |_, _, cx| cx.notify()).detach();
-        sysmon.update(cx, |sysmon, cx| sysmon.scan_bluetooth_now(cx));
+        sysmon.update(cx, |sysmon, _| sysmon.refresh_bluetooth());
         Self {
             geometry,
             sysmon,
@@ -230,7 +230,7 @@ impl Render for BluetoothPanelView {
             content = content.child(kit::empty_state(
                 "icons/bluetooth.svg",
                 "Bluetooth unknown",
-                "bluetoothctl did not answer",
+                "No Bluetooth adapter or service found",
             ));
             return self.measured(content, window, cx);
         };

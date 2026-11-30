@@ -2,6 +2,7 @@ pub mod audio_events;
 pub mod bar;
 pub mod battery;
 pub mod bluetooth_panel;
+pub mod bluez;
 pub mod calendar;
 pub mod controls;
 pub mod ddc;
