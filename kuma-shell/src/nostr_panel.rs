@@ -392,8 +392,12 @@ impl NostrSignerView {
                             "10",
                             "--max-filesize",
                             "5000000",
+                            // "=": a bare name adds to curl's defaults
+                            // instead of replacing them
                             "--proto",
-                            "https",
+                            "=https",
+                            "--proto-redir",
+                            "=https",
                             "-o",
                         ])
                         .arg(&dest)
