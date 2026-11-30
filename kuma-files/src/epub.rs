@@ -574,6 +574,23 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn reads_an_epub_another_tool_streamed() {
+        // the other tests read what this zip crate wrote. Python's
+        // zipfile made this one without seeking, so each entry's sizes
+        // come after its data
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("testdata/streamed.epub");
+        let meta = read_epub_meta(&path).unwrap();
+        assert_eq!(meta.title.as_deref(), Some("Streamed"));
+        assert_eq!(meta.author.as_deref(), Some("Sam Doe"));
+        assert_eq!(read_spine(&path).unwrap(), ["OEBPS/text/one.xhtml"]);
+        let blocks = read_chapter(&path, 1).unwrap();
+        assert!(matches!(
+            &blocks[..],
+            [ChapterBlock::Para { text, .. }] if text.starts_with("A streamed chapter.")
+        ));
+    }
+
+    #[test]
     fn reads_cover_and_metadata_from_a_real_epub() {
         let mut png = Vec::new();
         image::DynamicImage::new_rgb8(1, 1)

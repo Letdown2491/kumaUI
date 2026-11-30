@@ -89,6 +89,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Updated three libraries with known security problems: two that Koguma uses to preview EPUB and Markdown files, and one that every app uses for web addresses. Koguma did not use the parts of its two with the problems.
 - The login screen no longer gives up on a typed password when the system checks for a fingerprint first. It now says that it is waiting for a touch, and how long until it uses the password.
 - On the login screen, Enter with an empty password now tries the fingerprint reader. It used to look for the login screen's own fingerprints instead of yours, so it never could. A fingerprint that fails is no longer called a wrong password.
 - Backspace works in password prompts.
