@@ -32,6 +32,7 @@ pub mod niri;
 pub mod nm;
 pub mod nostr;
 pub mod nostr_panel;
+pub mod notification_art;
 pub mod notifications;
 pub mod notifications_view;
 pub mod osd;

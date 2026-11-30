@@ -102,7 +102,10 @@ fn notice_notification(notice: Notice) -> Notification {
     Notification {
         id: 0,
         app_name: "kuma-shell".into(),
-        icon: None,
+        icon: Some(crate::imaging::IconImage::Svg(std::sync::Arc::from(
+            include_bytes!("../icons/battery.svg").as_ref(),
+        ))),
+        picture: None,
         summary,
         body,
         actions: Vec::new(),

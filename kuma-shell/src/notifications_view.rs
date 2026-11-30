@@ -5,7 +5,7 @@ use kuma_platform::design;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, Div, Entity, ImageSource, Render, SharedString, Window,
+    Context, Div, Entity, ImageSource, ObjectFit, Render, SharedString, Window,
     WindowOptions, div, img,
     layer_shell::Anchor,
     prelude::*,
@@ -14,7 +14,8 @@ use gpui::{
 
 use crate::dnd_options::{DndOptions, hours_label, quiet_hours};
 use crate::imaging::IconImage;
-use crate::notifications::{Notification, NotificationState, time_ago};
+use crate::notification_art::{ICON_SIZE, PICTURE_SIZE};
+use crate::notifications::{Notification, NotificationState, Urgency, time_ago};
 use crate::panel::PanelGeometry;
 use crate::panel_kit as kit;
 use crate::settings::Settings;
@@ -31,13 +32,16 @@ const BODY_LINE: f32 = 18.;
 /// How tall the wrapped body may grow (two lines) before it clips;
 /// toasts are taps on the shoulder, not reading panes.
 const BODY_MAX_HEIGHT: f32 = 2. * BODY_LINE;
-/// A prompt's body shows more (five lines): what is being approved is
+/// A prompt's body shows more (six lines): what is being approved is
 /// the part that must be read.
-const PROMPT_BODY_MAX_HEIGHT: f32 = 5. * BODY_LINE;
+const PROMPT_BODY_MAX_HEIGHT: f32 = 6. * BODY_LINE;
 /// The toast's height bounds. The top one fits a prompt's full body
 /// and two rows of buttons.
 const TOAST_HEIGHT_MIN: f32 = 64.;
-const TOAST_HEIGHT_MAX: f32 = 248.;
+const TOAST_HEIGHT_MAX: f32 = 272.;
+
+/// The space beside a button's label (`kit::button`).
+const BUTTON_PADDING: f32 = design::SPACE_SM;
 /// How tall the panel's list may grow before it scrolls.
 const LIST_MAX_HEIGHT: f32 = 392.;
 /// How often a toast asks for one height before settling for what the
@@ -134,16 +138,51 @@ fn expire_toast(view: &mut ToastView, cx: &mut Context<ToastView>) {
     state.update(cx, |state, cx| state.expire_toast(id, cx));
 }
 
-/// An icon at a given size: the shared rendering of decoded icons.
-fn icon_element(icon: IconImage, size: f32) -> Div {
-    match icon {
-        IconImage::Raster(raster) => div().child(
-            img(ImageSource::Render(raster))
-                .size(px(size))
-                .into_any_element(),
+/// The app's icon, or a tile with a bell. The shell's own icons are
+/// glyphs, and get the tile too.
+fn app_icon(icon: Option<IconImage>) -> Div {
+    let theme = crate::theme::current();
+    let glyph = match icon {
+        Some(IconImage::Raster(image)) => {
+            return div()
+                .flex_none()
+                .child(img(ImageSource::Render(image)).size(px(ICON_SIZE)));
+        }
+        Some(IconImage::Svg(bytes)) => svg().data(&bytes),
+        None => svg().path("icons/bell.svg"),
+    };
+    div()
+        .flex_none()
+        .size(px(ICON_SIZE))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(design::RADIUS_CONTROL))
+        .bg(rgb(theme.surface))
+        .child(glyph.size(px(18.)).text_color(rgb(theme.text)))
+}
+
+/// The picture it came with, cropped to a square.
+fn picture(picture: &Option<IconImage>) -> Option<Div> {
+    let Some(IconImage::Raster(image)) = picture else {
+        return None;
+    };
+    Some(
+        div().flex_none().child(
+            img(ImageSource::Render(image.clone()))
+                .size(px(PICTURE_SIZE))
+                .rounded(px(design::RADIUS_CONTROL))
+                .object_fit(ObjectFit::Cover),
         ),
-        IconImage::Svg(bytes) => div().child(svg().data(&bytes).size(px(size)).into_any_element()),
-    }
+    )
+}
+
+fn urgent_label() -> Div {
+    div()
+        .flex_none()
+        .font_weight(gpui::FontWeight::SEMIBOLD)
+        .text_color(rgb(crate::theme::URGENT))
+        .child("Urgent")
 }
 
 impl Render for ToastView {
@@ -207,11 +246,11 @@ impl Render for ToastView {
                 div()
                     .id("toast-body")
                     .flex()
-                    .flex_col()
-                    .gap_0p5()
+                    .items_start()
+                    .gap(px(design::SPACE_MD))
                     .px(px(14.))
-                    .pt(px(10.))
-                    .pb(px(8.))
+                    .pt(px(design::SPACE_MD))
+                    .pb(px(design::SPACE_SM))
                     .min_h_0()
                     .flex_1()
                     .cursor_pointer()
@@ -221,40 +260,51 @@ impl Render for ToastView {
                             None => state.put_away(id, cx),
                         });
                     })
+                    .child(app_icon(notification.icon.clone()))
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
-                            .items_center()
-                            .gap_1()
-                            .when_some(notification.icon.clone(), |el, icon| {
-                                el.child(icon_element(icon, 14.))
-                            })
+                            .flex_col()
+                            .gap_0p5()
                             .child(
                                 div()
-                                    .text_size(px(design::TEXT_LABEL))
+                                    .flex()
+                                    .gap(px(design::SPACE_SM))
+                                    .text_size(px(design::TEXT_SMALL))
                                     .text_color(rgb(crate::theme::current().text_dim))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .child(notification.app_name.clone()),
+                                    )
+                                    .when(notification.urgency == Urgency::Critical, |el| {
+                                        el.child(urgent_label())
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(design::TEXT_BODY))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(crate::theme::current().text))
                                     .truncate()
-                                    .child(notification.app_name.clone()),
-                            ),
+                                    .child(notification.summary.clone()),
+                            )
+                            .when(!notification.body.is_empty(), |el| {
+                                el.child(
+                                    div()
+                                        .text_size(px(design::TEXT_SMALL))
+                                        .text_color(rgb(crate::theme::current().text))
+                                        .line_height(px(BODY_LINE))
+                                        .max_h(px(body_max))
+                                        .overflow_hidden()
+                                        .child(notification.body.clone()),
+                                )
+                            }),
                     )
-                    .child(
-                        div()
-                            .text_size(px(design::TEXT_BODY))
-                            .text_color(rgb(crate::theme::current().text))
-                            .truncate()
-                            .child(notification.summary.clone()),
-                    )
-                    .when(!notification.body.is_empty(), |el| {
-                        el.child(
-                            div()
-                                .text_size(px(design::TEXT_SMALL))
-                                .text_color(rgb(crate::theme::current().text_dim))
-                                .line_height(px(BODY_LINE))
-                                .max_h(px(body_max))
-                                .overflow_hidden()
-                                .child(notification.body.clone()),
-                        )
-                    }),
+                    .children(picture(&notification.picture)),
             )
             .when(!toast_actions.is_empty(), |el| {
                 el.child(
@@ -262,7 +312,9 @@ impl Render for ToastView {
                         .flex()
                         .flex_wrap()
                         .gap_1()
-                        .px(px(14.))
+                        // the labels line up with the text
+                        .pl(px(14. + ICON_SIZE + design::SPACE_MD - BUTTON_PADDING))
+                        .pr(px(14.))
                         .pb(px(8.))
                         .children(toast_actions.into_iter().map(|(key, label)| {
                             let action_state = state.clone();
@@ -578,7 +630,7 @@ impl NotificationsView {
 /// them so a morning of pings reads as one row plus a count.
 struct AppGroup {
     app_name: String,
-    /// The newest notification's icon (the header shows it).
+    /// The newest icon in the group.
     icon: Option<IconImage>,
     /// Newest first, as the history list runs.
     notifications: Vec<Notification>,
@@ -587,6 +639,15 @@ struct AppGroup {
 impl AppGroup {
     fn len(&self) -> usize {
         self.notifications.len()
+    }
+
+    /// Whether the header says urgent: for the newest one, whose header
+    /// it is, and for any that are hidden.
+    fn urgent(&self, expanded: bool) -> bool {
+        let covers = if expanded { 1 } else { self.len() };
+        self.notifications[..covers]
+            .iter()
+            .any(|notification| notification.urgency == Urgency::Critical)
     }
 }
 
@@ -598,6 +659,9 @@ fn group_by_app(list: &[Notification]) -> Vec<AppGroup> {
     for notification in list {
         match groups.last_mut() {
             Some(group) if group.app_name == notification.app_name => {
+                if group.icon.is_none() {
+                    group.icon = notification.icon.clone();
+                }
                 group.notifications.push(notification.clone());
             }
             _ => groups.push(AppGroup {
@@ -609,6 +673,10 @@ fn group_by_app(list: &[Notification]) -> Vec<AppGroup> {
     }
     groups
 }
+
+/// How strongly a card tints the panel, out of 255. Softer than the
+/// controls above it, as a full list would be a wall of gray.
+const CARD_TINT: u32 = 0x73;
 
 /// One app's card: its icon and name once, then the newest
 /// notification, and the rest when expanded.
@@ -637,7 +705,7 @@ fn app_group(
             .py_1()
             .rounded(px(design::RADIUS_CONTROL))
             .cursor_pointer()
-            .hover(|el| el.bg(rgb(theme.surface_hover)))
+            .hover(|el| el.bg(rgb(theme.surface)))
             .text_color(rgb(theme.accent))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if !this.expanded.remove(&app_name) {
@@ -663,43 +731,67 @@ fn app_group(
             )
     });
 
-    kit::card(SharedString::from(format!("group-{key}")))
+    let urgent = group.urgent(is_expanded);
+    div()
+        .id(SharedString::from(format!("group-{key}")))
+        .flex()
         .flex_none()
-        .gap(px(design::SPACE_SM))
+        .items_start()
+        .gap(px(design::SPACE_MD))
         .p(px(design::SPACE_MD))
+        .rounded(px(design::RADIUS_INNER))
+        .bg(rgba((theme.surface << 8) | CARD_TINT))
+        .child(app_icon(group.icon.clone()))
         .child(
             div()
+                .flex_1()
+                .min_w_0()
                 .flex()
-                .items_center()
-                .gap(px(design::SPACE_SM))
-                // as tall with a toggle as without one
-                .min_h(px(24.))
-                .text_size(px(design::TEXT_SMALL))
-                .when_some(group.icon.clone(), |el, icon| {
-                    el.child(icon_element(icon, 14.))
-                })
+                .flex_col()
                 .child(
                     div()
-                        .flex_1()
-                        .min_w_0()
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(theme.text))
-                        .truncate()
-                        .child(app_name),
+                        .flex()
+                        .items_center()
+                        .gap(px(design::SPACE_SM))
+                        // as tall with a toggle as without one
+                        .min_h(px(24.))
+                        .text_size(px(design::TEXT_SMALL))
+                        .text_color(rgb(theme.text_dim))
+                        .child(div().min_w_0().truncate().child(app_name))
+                        .when(urgent, |el| el.child(urgent_label()))
+                        .child(div().flex_1())
+                        .child(
+                            div()
+                                .flex_none()
+                                .child(time_ago(group.notifications[0].received_at)),
+                        )
+                        .children(toggle),
                 )
-                .children(toggle),
-        )
-        .children(
-            group.notifications[..shown]
-                .iter()
-                .map(|notification| notification_row(notification, cx)),
+                .children(
+                    group.notifications[..shown]
+                        .iter()
+                        .enumerate()
+                        .map(|(at, notification)| {
+                            div()
+                                // the header has the first one's time
+                                .when(at > 0, |el| {
+                                    el.mt(px(design::SPACE_XS))
+                                        .pt(px(design::SPACE_XS))
+                                        .border_t_1()
+                                        .border_color(rgba(theme.divider_soft))
+                                })
+                                .child(notification_row(notification, at == 0, cx))
+                        }),
+                ),
         )
 }
 
-/// One notification in its app's card: summary and time, body,
-/// actions. A click dismisses it.
+/// One notification in its app's card: summary, body, picture and
+/// actions, and what the card's header says for the first one. A click
+/// dismisses it.
 fn notification_row(
     notification: &Notification,
+    first: bool,
     cx: &mut Context<NotificationsView>,
 ) -> gpui::Stateful<Div> {
     let theme = crate::theme::current();
@@ -712,50 +804,70 @@ fn notification_row(
         .flex()
         .flex_col()
         .gap_1()
-        .px(px(design::SPACE_MD))
-        .py(px(10.))
+        // the highlight reaches past the text, which lines up with the
+        // header's
+        .mx(px(-design::SPACE_SM))
+        .px(px(design::SPACE_SM))
+        .py(px(design::SPACE_XS))
         .rounded(px(design::RADIUS_CONTROL))
-        .bg(rgb(theme.inset))
         .cursor_pointer()
-        .hover(|el| el.bg(rgb(theme.surface_hover)))
+        // short of `surface`, which its buttons highlight with
+        .hover(|el| el.bg(rgba((theme.surface << 8) | CARD_TINT)))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.state.update(cx, |state, cx| state.dismiss(id, 2, cx));
         }))
         .child(
             div()
                 .flex()
+                .items_start()
                 .gap(px(design::SPACE_MD))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap_0p5()
                         .text_size(px(design::TEXT_BODY))
-                        .font_weight(gpui::FontWeight::SEMIBOLD)
                         .text_color(rgb(theme.text))
-                        .child(notification.summary.clone()),
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap(px(design::SPACE_SM))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .child(notification.summary.clone()),
+                                )
+                                .when(!first, |el| {
+                                    let urgent = notification.urgency == Urgency::Critical;
+                                    el.child(
+                                        div()
+                                            .flex()
+                                            .flex_none()
+                                            .gap(px(design::SPACE_SM))
+                                            .text_size(px(design::TEXT_SMALL))
+                                            .text_color(rgb(theme.text_dim))
+                                            .when(urgent, |el| el.child(urgent_label()))
+                                            .child(time_ago(notification.received_at)),
+                                    )
+                                }),
+                        )
+                        .when(!body.is_empty(), |el| el.child(div().child(body))),
                 )
-                .child(
-                    div()
-                        .flex_none()
-                        .text_size(px(design::TEXT_SMALL))
-                        .text_color(rgb(theme.text_dim))
-                        .child(time_ago(notification.received_at)),
-                ),
+                .children(picture(&notification.picture)),
         )
-        .when(!body.is_empty(), |el| {
-            el.child(
-                div()
-                    .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(theme.text))
-                    .child(body),
-            )
-        })
         .when(!actions.is_empty(), |el| {
             el.child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap_1()
+                    // the labels line up with the text
+                    .ml(px(-BUTTON_PADDING))
                     .children(actions.into_iter().map(|(key, label)| {
                         kit::button(
                             SharedString::from(format!("action-{id}-{key}")),
@@ -783,6 +895,7 @@ mod tests {
             id,
             app_name: app.into(),
             icon: None,
+            picture: None,
             summary: format!("summary {id}"),
             body: String::new(),
             actions: Vec::new(),
@@ -813,6 +926,60 @@ mod tests {
         assert_eq!(groups[0].notifications[0].id, 4);
         assert_eq!(groups[0].notifications[1].id, 3);
         assert_eq!(groups[2].notifications[0].id, 1);
+    }
+
+    #[test]
+    fn text_is_readable_on_a_card_and_its_highlight() {
+        use kuma_platform::color::contrast;
+        use kuma_platform::design::MIN_CONTRAST;
+        // the card's tint over a color
+        let tint = |surface: u32, under: u32| {
+            [16, 8, 0].into_iter().fold(0, |color, shift| {
+                let (top, bottom) = ((surface >> shift) & 0xFF, (under >> shift) & 0xFF);
+                color | ((top * CARD_TINT + bottom * (255 - CARD_TINT)) / 255) << shift
+            })
+        };
+        let check = |theme: &crate::theme::Theme, name: &str| {
+            let card = tint(theme.surface, theme.panel_bg >> 8);
+            for (on, bg) in [("card", card), ("highlight", tint(theme.surface, card))] {
+                for (what, color) in [
+                    ("text", theme.text),
+                    ("dim text", theme.text_dim),
+                    ("a button", theme.accent),
+                    ("urgent", crate::theme::URGENT),
+                ] {
+                    let ratio = contrast(color, bg);
+                    assert!(ratio >= MIN_CONTRAST, "{name}: {what} is {ratio:.2}:1 on a {on}");
+                }
+            }
+        };
+        check(&crate::theme::Theme::default(), "default");
+        for hue in (0..360).step_by(10) {
+            for s in [0.15, 0.4, 0.7, 1.0] {
+                let seed = crate::palette::Seed { h: hue as f32, s, l: 0.5 };
+                check(&crate::palette::generate(seed), &format!("hue {hue}, saturation {s}"));
+            }
+        }
+    }
+
+    #[test]
+    fn a_hidden_urgent_one_marks_its_group() {
+        let mut list = vec![notification(2, "GitLab"), notification(1, "GitLab")];
+        assert!(!group_by_app(&list)[0].urgent(false));
+        list[1].urgency = Urgency::Critical;
+        let group = &group_by_app(&list)[0];
+        assert!(group.urgent(false));
+        // open, it has its own label
+        assert!(!group.urgent(true));
+        list[0].urgency = Urgency::Critical;
+        assert!(group_by_app(&list)[0].urgent(true));
+    }
+
+    #[test]
+    fn a_group_has_an_icon_if_any_of_it_does() {
+        let mut list = vec![notification(2, "GitLab"), notification(1, "GitLab")];
+        list[1].icon = Some(IconImage::Svg(Vec::new().into()));
+        assert!(group_by_app(&list)[0].icon.is_some());
     }
 
     #[test]

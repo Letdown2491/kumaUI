@@ -237,24 +237,36 @@ fn main() {
                             // where a dbus client's does: same push,
                             // same queue, same DND gate. Normal urgency:
                             // neither OSC spelling carries one.
-                            msg_notifications.update(cx, |state, cx| {
-                                state.push(
-                                    kuma_shell::notifications::Notification {
-                                        id: 0,
-                                        app_name: "kuma-term".into(),
-                                        icon: None,
-                                        summary: title.unwrap_or_else(|| {
-                                            "Terminal".into()
-                                        }),
-                                        body,
-                                        actions: Vec::new(),
-                                        urgency: kuma_shell::notifications::Urgency::Normal,
-                                        received_at: chrono::Local::now(),
-                                        expire_timeout: -1,
-                                        closed: false,
-                                    },
-                                    cx,
-                                );
+                            let received_at = chrono::Local::now();
+                            msg_notifications.update(cx, |_, cx| {
+                                cx.spawn(async move |this, cx| {
+                                    let icon = cx
+                                        .background_spawn(async {
+                                            kuma_shell::notification_art::app_icon("kuma-term")
+                                        })
+                                        .await;
+                                    let _ = this.update(cx, |state, cx| {
+                                        state.push(
+                                            kuma_shell::notifications::Notification {
+                                                id: 0,
+                                                app_name: "kuma-term".into(),
+                                                icon,
+                                                picture: None,
+                                                summary: title
+                                                    .unwrap_or_else(|| "Terminal".into()),
+                                                body,
+                                                actions: Vec::new(),
+                                                urgency:
+                                                    kuma_shell::notifications::Urgency::Normal,
+                                                received_at,
+                                                expire_timeout: -1,
+                                                closed: false,
+                                            },
+                                            cx,
+                                        );
+                                    });
+                                })
+                                .detach();
                             });
                         }
                         kuma_shell::msg::Request::Nostr(uri) => {

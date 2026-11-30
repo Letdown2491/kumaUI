@@ -65,7 +65,7 @@ fn svg_renderer() -> &'static gpui::SvgRenderer {
 /// Themed icon name or absolute path → decoded icon, downscaled to a
 /// paint size. SVGs rasterize in full color at the same size rasters
 /// decode at, so callers paint one shape of icon either way.
-fn decode_icon_sized(path: &Path, size: u32) -> Option<IconImage> {
+pub(crate) fn decode_icon_sized(path: &Path, size: u32) -> Option<IconImage> {
     if path.extension().and_then(|ext| ext.to_str()) == Some("svg") {
         let bytes = std::fs::read(path).ok()?;
         let parsed = svg_renderer().parse_svg(&bytes).ok()?;

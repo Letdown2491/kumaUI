@@ -48,6 +48,7 @@ Entries land with the change they describe; the next tag takes this section as i
 - Urgent notifications stay until you dismiss them. They step aside for a few seconds when others arrive, then come back. Do Not Disturb still decides whether they show.
 - Nothing pops up while the notifications panel is open, since new ones show in its list. Urgent notifications and ones that wait for an answer pop up when it closes.
 - The notifications panel shows an app's name once for its group, and fits its contents.
+- Notifications have a new look: one soft card for each app with its icon, and a red Urgent label on urgent ones. A picture sent as a file, such as a contact's photo, shows on the right instead of replacing the app's icon. Pop-ups match. Apps that send no icon get the one from their menu entry, or a bell if there is none. Pictures sent as raw image data still do not show.
 - The launcher always shows its search box. It used to appear only after you typed.
 - A message says when an app can't open from the launcher, the dock, or the System panel, even during Do Not Disturb. It used to be only in the log.
 - The Widgets page says when a widget shows, for those that can be on the bar but hidden: Keyboard layout, Kuma Updates, Media, System tray, VPN, and Window title.

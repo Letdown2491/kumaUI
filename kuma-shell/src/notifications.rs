@@ -14,13 +14,12 @@ use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Str};
 
 use crate::imaging::IconImage;
+use crate::notification_art::{self, Sent};
 use crate::settings::Settings;
 
 const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
 /// The history cap: the list keeps the newest N.
 const MAX_HISTORY: usize = 50;
-/// Icons decode at twice the painted 14px for hidpi screens.
-const ICON_RESOLVE_SIZE: u32 = 32;
 /// Toast duration when the client leaves it to us (-1).
 const DEFAULT_EXPIRE: Duration = Duration::from_secs(5);
 /// The cap: clients may ask for anything (0 = never, 600000 = ten minutes),
@@ -44,8 +43,10 @@ pub enum Urgency {
 pub struct Notification {
     pub id: u32,
     pub app_name: String,
-    /// The resolved icon (app_icon or the image-path hint): raster or svg.
+    /// Its app's icon. None shows a bell (see `notification_art`).
     pub icon: Option<crate::imaging::IconImage>,
+    /// A picture it came with, such as a contact's photo.
+    pub picture: Option<crate::imaging::IconImage>,
     pub summary: String,
     pub body: String,
     /// (key, label) pairs, straight from the client.
@@ -119,21 +120,15 @@ impl KumaDaemon {
         } else {
             self.next_id.fetch_add(1, Ordering::Relaxed) + 1
         };
-        // the icon: the app_icon argument, else the image-path hint; paths
-        // decode directly, themed names resolve through the cache (off the
-        // dispatch thread; the first call walks the whole theme)
-        let icon_spec = icon_spec_from(&app_icon, &hints);
-        let icon = if icon_spec.is_empty() {
-            None
-        } else {
-            smol::unblock(move || crate::imaging::resolve(&icon_spec, ICON_RESOLVE_SIZE))
-                .await
-                .map(|shared| shared.clone_shared())
-        };
+        // off the dispatch thread: the first call reads every installed
+        // app and walks the whole icon theme
+        let sent = Sent::new(&app_name, &app_icon, &hints);
+        let (icon, picture) = smol::unblock(move || notification_art::load(&sent)).await;
         let notification = Notification {
             id,
             app_name,
             icon,
+            picture,
             summary,
             body,
             actions: parse_actions(&actions),
@@ -176,20 +171,6 @@ impl KumaDaemon {
         id: u32,
         action_key: String,
     ) -> zbus::Result<()>;
-}
-
-/// The icon spec for a notification: the app_icon argument wins, else the
-/// image-path hint (both spellings clients use). Empty means no icon.
-fn icon_spec_from(app_icon: &str, hints: &HashMap<String, OwnedValue>) -> String {
-    if !app_icon.is_empty() {
-        return app_icon.to_string();
-    }
-    ["image-path", "image_path"]
-        .iter()
-        .find_map(|key| hints.get(*key))
-        .and_then(|value| <&Str>::try_from(value).ok())
-        .map(|spec| spec.as_str().to_string())
-        .unwrap_or_default()
 }
 
 /// The client's flat (key, label, key, label…) list → pairs.
@@ -438,7 +419,7 @@ impl NotificationState {
                     .notifications
                     .iter()
                     .find(|existing| existing.id == notification.id)
-                    .map(|existing| existing.icon.clone());
+                    .cloned();
                 self.notifications
                     .retain(|existing| existing.id != notification.id);
                 for evicted in
@@ -446,13 +427,8 @@ impl NotificationState {
                 {
                     self.retire_evicted(evicted, cx);
                 }
-                // a replaced entry's icon must not pin its atlas slot
-                // unless the replacement carries the same image
                 if let Some(previous) = previous {
-                    let replacement = self.notifications.first().and_then(|n| n.icon.clone());
-                    if !same_raster(&previous, &replacement) {
-                        Self::drop_icon(&previous, cx);
-                    }
+                    self.drop_images(&previous, cx);
                 }
                 self.arrived(cx);
                 let id = self.notifications[0].id;
@@ -482,7 +458,7 @@ impl NotificationState {
         }
         // the entry is gone from everywhere that matters (the toast for
         // it closes just below), so its atlas tiles can go too
-        Self::drop_icon(&removed.icon, cx);
+        self.drop_images(&removed, cx);
         self.close_toast_if(id, cx);
     }
 
@@ -576,11 +552,11 @@ impl NotificationState {
     /// dismissal, instead of hanging on a signal that never comes.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         if !self.notifications.is_empty() {
-            for notification in self.notifications.drain(..) {
+            for notification in std::mem::take(&mut self.notifications) {
                 if !notification.closed {
                     let _ = self.signals.try_send(SignalOut::Closed(notification.id, 2));
                 }
-                Self::drop_icon(&notification.icon, cx);
+                self.drop_images(&notification, cx);
             }
             self.toast_queue.clear();
             self.held.clear();
@@ -780,7 +756,7 @@ impl NotificationState {
     fn retire_evicted(&mut self, evicted: Notification, cx: &mut Context<Self>) {
         self.toast_queue.retain(|&queued| queued != evicted.id);
         self.held.retain(|&held| held != evicted.id);
-        Self::drop_icon(&evicted.icon, cx);
+        self.drop_images(&evicted, cx);
         if !evicted.closed {
             let _ = self.signals.try_send(SignalOut::Closed(evicted.id, 1));
         }
@@ -802,14 +778,14 @@ impl NotificationState {
         }
     }
 
-    /// Free an icon's atlas tiles. The `img` element never drops the
-    /// tile it paints, so a notification's icon would otherwise pin its
-    /// slot in the polychrome atlas forever: the atlas grows a new page
-    /// once full, and on a real session those pages are what the
-    /// suspend cycle swaps out.
-    fn drop_icon(icon: &Option<IconImage>, cx: &mut Context<Self>) {
-        if let Some(IconImage::Raster(image)) = icon {
-            cx.drop_image(image.clone(), None);
+    /// Free the atlas tiles of an entry that left the history. The `img`
+    /// element never drops the tile it paints, so its images would
+    /// otherwise pin their slots in the polychrome atlas forever: the
+    /// atlas grows a new page once full, and on a real session those
+    /// pages are what the suspend cycle swaps out.
+    fn drop_images(&self, gone: &Notification, cx: &mut Context<Self>) {
+        for image in unused_images(gone, &self.notifications) {
+            cx.drop_image(image, None);
         }
     }
 
@@ -870,12 +846,22 @@ fn hold(line: &mut VecDeque<u32>, id: u32, first: bool) {
     }
 }
 
-/// Whether two icon slots hold the same decoded image.
-fn same_raster(a: &Option<IconImage>, b: &Option<IconImage>) -> bool {
-    match (a, b) {
-        (Some(IconImage::Raster(a)), Some(IconImage::Raster(b))) => Arc::ptr_eq(a, b),
-        _ => false,
+/// The images of an entry that left the list which nothing in it still
+/// shows: an app's notifications share its icon, and a toast that is not
+/// redrawing would keep painting the freed tile.
+fn unused_images(gone: &Notification, list: &[Notification]) -> Vec<Arc<gpui::RenderImage>> {
+    fn rasters(notification: &Notification) -> impl Iterator<Item = &Arc<gpui::RenderImage>> {
+        [&notification.icon, &notification.picture]
+            .into_iter()
+            .filter_map(|image| match image {
+                Some(IconImage::Raster(image)) => Some(image),
+                _ => None,
+            })
     }
+    rasters(gone)
+        .filter(|image| !list.iter().flat_map(rasters).any(|shown| Arc::ptr_eq(shown, image)))
+        .cloned()
+        .collect()
 }
 
 /// "now", "3m", "2h", "1d" (the list's timestamps).
@@ -991,6 +977,7 @@ mod tests {
             id,
             app_name: "test".into(),
             icon: None,
+            picture: None,
             summary: "summary".into(),
             body: String::new(),
             actions: Vec::new(),
@@ -1123,6 +1110,7 @@ mod tests {
             id: 1,
             app_name: "blueman".into(),
             icon: None,
+            picture: None,
             summary: "Bluetooth Authentication".into(),
             body: String::new(),
             actions: keys.iter().map(|key| (key.to_string(), key.to_string())).collect(),
@@ -1161,21 +1149,30 @@ mod tests {
     }
 
     #[test]
-    fn same_raster_compares_by_pointer() {
-        fn render_image() -> std::sync::Arc<gpui::RenderImage> {
-            std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(
+    fn an_image_is_freed_when_nothing_else_shows_it() {
+        fn raster() -> Arc<gpui::RenderImage> {
+            Arc::new(gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(
                 image::RgbaImage::new(1, 1)
             )]))
         }
-        let image = render_image();
-        let raster = Some(IconImage::Raster(image.clone()));
-        // the same Arc is the same image, clones included
-        assert!(same_raster(&raster, &Some(IconImage::Raster(image.clone()))));
-        // a distinct image is not
-        let other = Some(IconImage::Raster(render_image()));
-        assert!(!same_raster(&raster, &other));
-        // nothing matches nothing
-        assert!(!same_raster(&None, &None));
+        let (icon, photo) = (raster(), raster());
+        let mut gone = notification(1);
+        assert!(unused_images(&gone, &[]).is_empty());
+        gone.icon = Some(IconImage::Raster(icon.clone()));
+        gone.picture = Some(IconImage::Raster(photo.clone()));
+        let freed = |list: &[Notification]| {
+            unused_images(&gone, list).iter().map(|image| image.id).collect::<Vec<_>>()
+        };
+        assert_eq!(freed(&[]), [icon.id, photo.id]);
+        assert_eq!(freed(&[notification(2)]), [icon.id, photo.id]);
+        // another one from the app, or the replacement: the icon stays
+        let mut other = notification(2);
+        other.icon = Some(IconImage::Raster(icon.clone()));
+        other.picture = Some(IconImage::Raster(raster()));
+        assert_eq!(freed(&[notification(3), other.clone()]), [photo.id]);
+        // shown as either one
+        other.picture = Some(IconImage::Raster(photo.clone()));
+        assert!(freed(&[other]).is_empty());
     }
 
     #[test]
@@ -1185,21 +1182,5 @@ mod tests {
         assert_eq!(time_ago(now - chrono::Duration::minutes(3)), "3m");
         assert_eq!(time_ago(now - chrono::Duration::hours(2)), "2h");
         assert_eq!(time_ago(now - chrono::Duration::days(1)), "1d");
-    }
-
-    #[test]
-    fn icon_spec_prefers_app_icon_then_hint() {
-        let mut hints = HashMap::new();
-        assert_eq!(icon_spec_from("", &hints), "");
-
-        // the image-path hint, either spelling
-        hints.insert(
-            "image-path".to_string(),
-            OwnedValue::from(Str::from("/usr/share/icons/x.png")),
-        );
-        assert_eq!(icon_spec_from("", &hints), "/usr/share/icons/x.png");
-
-        // app_icon wins over the hint
-        assert_eq!(icon_spec_from("firefox", &hints), "firefox");
     }
 }

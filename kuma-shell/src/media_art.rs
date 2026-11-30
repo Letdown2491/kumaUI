@@ -1,5 +1,5 @@
-//! Album art. A player's art URL is untrusted: a web page can choose
-//! it. Files must be regular ones, web images come over https alone
+//! Album art, and the file loading notification pictures share. A
+//! player's art URL is untrusted: a web page can choose it. Files must be regular ones, web images come over https alone
 //! with time and size limits, and every decode is bounded and shrunk
 //! before it is kept.
 //!
@@ -9,7 +9,7 @@
 
 use std::collections::VecDeque;
 use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 
@@ -38,14 +38,7 @@ pub fn load(url: &str) -> Option<Arc<RenderImage>> {
         }
     }
     let image = Arc::new(match source(url)? {
-        Source::File(path) => {
-            // a fifo or a device would block the read, or never end it
-            let meta = std::fs::metadata(&path).ok()?;
-            if !meta.is_file() || meta.len() > MAX_BYTES as u64 {
-                return None;
-            }
-            kuma_platform::imaging::decode_bytes_fit(&std::fs::read(path).ok()?, SIZE, SIZE)?
-        }
+        Source::File(path) => load_file(&path, SIZE)?,
         Source::Web => kuma_platform::imaging::decode_bytes_fit(&fetch(url)?, SIZE, SIZE)?,
     });
     let mut recent = recent();
@@ -54,6 +47,28 @@ pub fn load(url: &str) -> Option<Arc<RenderImage>> {
         recent.pop_front();
     }
     Some(image)
+}
+
+/// Whether a file is safe to read: a fifo or a device would block the
+/// read, or never end it.
+pub fn is_readable(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file() && meta.len() <= MAX_BYTES as u64)
+}
+
+/// The image in a file, shrunk to fit `size`. Blocking, and not kept.
+pub fn load_file(path: &Path, size: u32) -> Option<RenderImage> {
+    if !is_readable(path) {
+        return None;
+    }
+    kuma_platform::imaging::decode_bytes_fit(&std::fs::read(path).ok()?, size, size)
+}
+
+/// The path in a `file://` URL.
+pub fn file_path(url: &str) -> Option<PathBuf> {
+    match source(url)? {
+        Source::File(path) => Some(path),
+        Source::Web => None,
+    }
 }
 
 #[derive(Debug, PartialEq)]

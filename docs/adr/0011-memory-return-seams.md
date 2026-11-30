@@ -27,7 +27,7 @@ Memory is returned at two seams, both inside kuma-shell, no vendor patch:
 - **Icon death drops atlas tiles.** Wherever a notification leaves the
   history (dismiss, clear, cap eviction, id replacement with a different
   image), its raster icon's tiles are dropped via `App::drop_image`
-  (`notifications.rs::drop_icon`). The atlas page then empties and the
+  (`notifications.rs::drop_images`). The atlas page then empties and the
   next image reuses it instead of pushing a new one. `insert_notification`
   returns the entries the cap pushed out so the callers own the drop.
 - **A 30 s background trim.** A detached task calls `malloc_trim(0)`,

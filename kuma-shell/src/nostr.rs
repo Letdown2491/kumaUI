@@ -425,6 +425,7 @@ fn named_notification(body: &str) -> Notification {
         icon: Some(IconImage::Svg(Arc::from(
             include_bytes!("../icons/shield-lock.svg").as_ref(),
         ))),
+        picture: None,
         summary: WIDGET_LABEL.into(),
         body: body.into(),
         actions: Vec::new(),

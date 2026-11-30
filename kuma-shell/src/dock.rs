@@ -268,7 +268,7 @@ fn find_by_id<'a>(apps: &'a [AppEntry], id: &str) -> Option<&'a AppEntry> {
 
 /// app_id → desktop entry: the desktop ID first, then the class the
 /// entry says its windows use, and the name as the last resort.
-fn match_app<'a>(apps: &'a [AppEntry], app_id: &str) -> Option<&'a AppEntry> {
+pub(crate) fn match_app<'a>(apps: &'a [AppEntry], app_id: &str) -> Option<&'a AppEntry> {
     find_by_id(apps, app_id)
         .or_else(|| apps.iter().find(|app| app.wm_class.eq_ignore_ascii_case(app_id)))
         .or_else(|| apps.iter().find(|app| app.name.eq_ignore_ascii_case(app_id)))
