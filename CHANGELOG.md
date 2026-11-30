@@ -11,6 +11,8 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- The media widget and the media keys talk to players over D-Bus instead of running `playerctl`. With the widget on the bar, changes show as players announce them instead of at a check every 2 seconds.
+- With several players open, the media keys and the widget use the one that is playing (the one that started last, if several are), or else the one that last played, paused, or stopped. After kuma-shell starts, it picks a paused player before a stopped one until a player is used. They used to leave the choice to `playerctl`.
 - With the battery as the only system widget on the bar, kuma-shell reads just the battery every 2 seconds, and repaints for it only when it changes. It used to read the CPU, memory, temperature, and disk too, and the changing uptime and load repainted the bar nearly every time.
 - The recording indicator looks only at your own processes, which costs less than half as much per check (0.13% to 0.06% of a core on one laptop). A recorder another user runs no longer shows the dot.
 - The power profile is read and set over power-profiles-daemon's own D-Bus interface, so kuma-shell no longer runs `powerprofilesctl` (a check every 5 seconds while the widget, its panel, or the settings needed it). A change made outside the shell shows right away, and its on-screen card now appears even without the widget on the bar. The shell may start the daemon for its first read, but never starts it again just to read the profile if it is stopped later.

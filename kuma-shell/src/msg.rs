@@ -11,6 +11,8 @@
 
 use anyhow::Context;
 
+use crate::media::MediaAct;
+
 /// What the MSG socket can ask the running shell to do.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
@@ -47,6 +49,9 @@ pub enum Request {
     Volume(VolumeCmd),
     Brightness(BrightnessCmd),
     MicMute,
+    /// The media keys' road: only the running shell knows which player
+    /// was used last.
+    Media(MediaAct),
 }
 
 /// The volume keybind's direction.
@@ -78,6 +83,7 @@ impl Request {
             Request::Volume(_) => "Volume",
             Request::Brightness(_) => "Brightness",
             Request::MicMute => "Mic",
+            Request::Media(_) => "Media",
         }
     }
 
@@ -103,6 +109,7 @@ impl Request {
                 BrightnessCmd::Down => "Down".into(),
             },
             Request::MicMute => "Mute".into(),
+            Request::Media(act) => act.method().into(),
         }
     }
 }
@@ -189,6 +196,10 @@ pub fn parse(line: &str) -> Option<Request> {
                     "mute" => Some(Request::MicMute),
                     _ => None,
                 },
+                "media" => MediaAct::ALL
+                    .into_iter()
+                    .find(|act| act.method().eq_ignore_ascii_case(value))
+                    .map(Request::Media),
                 _ => None,
             }
         }
@@ -221,10 +232,19 @@ pub fn send(request: &Request) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Send one request without printing the reply: the audio and
-/// brightness verbs have no terminal to show JSON on.
+/// Send one request without printing the reply: the audio,
+/// brightness, and media verbs have no terminal to show JSON on. A
+/// refusal is an error, so the caller's fallback runs: after an update
+/// the CLI can be newer than the shell that is still running, and know
+/// a verb the shell does not.
 pub fn send_quiet(request: &Request) -> anyhow::Result<()> {
-    transmit(request).map(|_| ())
+    let line = transmit(request)?;
+    anyhow::ensure!(!refused(&line), "the running shell does not know this request");
+    Ok(())
+}
+
+fn refused(line: &str) -> bool {
+    line.trim() == reply(false).trim()
 }
 
 /// How long the listener waits for one peer's request line. The accept
@@ -425,5 +445,26 @@ mod tests {
         assert_eq!(to_line(&Request::MicMute), "{\"Mic\":\"Mute\"}");
         // a verb with a bogus direction is not a request
         assert_eq!(parse("{\"Volume\":\"Sideways\"}"), None);
+    }
+
+    #[test]
+    fn the_media_verbs_round_trip() {
+        for act in MediaAct::ALL {
+            let request = Request::Media(act);
+            assert_eq!(parse(&to_line(&request)), Some(request));
+        }
+        assert_eq!(
+            to_line(&Request::Media(MediaAct::PlayPause)),
+            "{\"Media\":\"PlayPause\"}"
+        );
+        assert_eq!(parse("{\"Media\":\"Rewind\"}"), None);
+    }
+
+    #[test]
+    fn only_a_refusal_reads_as_one() {
+        assert!(refused(reply(false)));
+        assert!(!refused(reply(true)));
+        // a reply that never came is not a refusal
+        assert!(!refused(""));
     }
 }

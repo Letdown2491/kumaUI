@@ -1,3 +1,4 @@
+use kuma_shell::media::MediaAct;
 use kuma_shell::{icons::KumaAssets, session::SessionState, sysmon::SysMon};
 
 use gpui::{App, AppContext, QuitMode};
@@ -214,6 +215,9 @@ fn main() {
                                 }
                             });
                         }
+                        kuma_shell::msg::Request::Media(act) => {
+                            msg_sysmon.update(cx, |sysmon, cx| sysmon.request_media(act, cx));
+                        }
                         kuma_shell::msg::Request::MicMute => {
                             msg_sysmon.update(cx, |sysmon, cx| sysmon.request_mic_toggle(cx));
                         }
@@ -343,11 +347,13 @@ fn run_cli(args: &[String]) -> i32 {
                 kuma_shell::msg::send(&kuma_shell::msg::Request::Nostr(uri))
             }
         }
+        // the running shell knows which player was used last; with no
+        // shell to ask, the CLI picks one itself
         "media" => match iter.next() {
-            Some("play-pause" | "toggle") => kuma_shell::sysmon::play_pause(),
-            Some("stop") => kuma_shell::sysmon::stop_track(),
-            Some("next") => kuma_shell::sysmon::next_track(),
-            Some("previous" | "prev") => kuma_shell::sysmon::previous_track(),
+            Some("play-pause" | "toggle") => cli_media(MediaAct::PlayPause),
+            Some("stop") => cli_media(MediaAct::Stop),
+            Some("next") => cli_media(MediaAct::Next),
+            Some("previous" | "prev") => cli_media(MediaAct::Previous),
             other => {
                 eprintln!("kuma-shell: unknown media command {other:?}");
                 eprintln!("usage: kuma-shell msg media <play-pause|stop|next|previous>");
@@ -432,6 +438,12 @@ fn cli_av(
         return Ok(());
     }
     standalone()
+}
+
+fn cli_media(act: MediaAct) -> anyhow::Result<()> {
+    cli_av(&kuma_shell::msg::Request::Media(act), || {
+        kuma_shell::media::send_standalone(act)
+    })
 }
 
 #[cfg(test)]

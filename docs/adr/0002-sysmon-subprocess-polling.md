@@ -62,6 +62,13 @@ functions (unit-tested) separate from the process spawns.
   on: when the watch fails, the state is unknown until it reconnects. Only
   the shell's first read may start the daemon, so reads never restart one
   that was stopped. A switch still can, as the command did.
+- Update 2026-11-29, the media slice: the shell no longer runs `playerctl`.
+  `media.rs` reads every player over MPRIS when one changes status or
+  track, opens, or closes. A player that changes without signalling is
+  only seen at the next read. It has no gate: the media keys need to
+  know which player was used last, widget or not. The CLI hands its
+  media verbs to the shell for the same reason, and calls a player
+  itself only when no shell takes them.
 - When the notification daemon and system tray arrive (they need zbus
   anyway), revisit this ADR: the poll readers sit behind an adapter seam
   (`sysmon.rs` readers), so a D-Bus adapter replaces the subprocess adapter

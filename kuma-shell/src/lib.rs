@@ -14,6 +14,7 @@ pub mod fingerprint;
 pub mod imaging;
 pub mod launcher;
 pub mod lock;
+pub mod media;
 pub mod msg;
 pub mod niri;
 pub mod nm;

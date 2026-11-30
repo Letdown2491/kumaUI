@@ -915,7 +915,9 @@ impl ShellBar {
                 .cursor_pointer()
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.sysmon
-                        .update(cx, |sysmon, cx| sysmon.request_play_pause(cx));
+                        .update(cx, |sysmon, cx| {
+                            sysmon.request_media(crate::media::MediaAct::PlayPause, cx)
+                        });
                 }))
                 .on_scroll_wheel(
                     cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
@@ -923,9 +925,13 @@ impl ShellBar {
                             gpui::ScrollDelta::Pixels(delta) => f32::from(delta.y),
                             gpui::ScrollDelta::Lines(delta) => delta.y,
                         };
-                        this.sysmon.update(cx, |sysmon, cx| {
-                            sysmon.request_skip(if scroll_y > 0. { 1 } else { -1 }, cx)
-                        });
+                        let act = if scroll_y > 0. {
+                            crate::media::MediaAct::Next
+                        } else {
+                            crate::media::MediaAct::Previous
+                        };
+                        this.sysmon
+                            .update(cx, |sysmon, cx| sysmon.request_media(act, cx));
                     }),
                 )
                 .into_any_element()

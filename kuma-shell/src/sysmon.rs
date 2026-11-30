@@ -9,6 +9,7 @@ use anyhow::Context as _;
 use gpui::{App, AppContext, Context, Entity};
 use kuma_platform::process::timed_output;
 
+use crate::media::MediaAct;
 use crate::panel::{is_open, PanelKind};
 use crate::settings::{Settings, WidgetKind};
 
@@ -286,6 +287,10 @@ pub struct SysMon {
     pub network: Option<NetworkState>,
     pub power_profile: Option<PowerProfile>,
     pub media: Option<MediaState>,
+    /// The player the widget and the media keys act on, by its unique
+    /// bus name (see `media.rs`). It can be set while `media` is None:
+    /// a player with nothing to show still takes the keys.
+    pub(crate) media_target: Option<String>,
     pub recording: Option<RecordingState>,
     /// The last system pass that reached the state: the pass applies
     /// and repaints only when a reading differs from this, so an
@@ -317,6 +322,8 @@ pub struct SysMon {
     bluetooth_refresh: Option<smol::channel::Sender<()>>,
     /// Asks the power profile watcher for a read.
     profile_refresh: Option<smol::channel::Sender<()>>,
+    /// Asks the media watcher for a read.
+    media_refresh: Option<smol::channel::Sender<()>>,
     /// The serialized av worker's queue, started by the first request.
     av_sender: Option<AvQueue>,
     /// The Wi-Fi panel's last connect/forget failure: the panel shows
@@ -783,45 +790,42 @@ impl SysMon {
         self.queue(AvRequest::MicVolume(percent, previous), cx);
     }
 
-    /// One request seam for play/pause (ADR-0006): optimistic status flip,
-    /// spawn, rollback on error. The MSG CLI uses the cx-free `play_pause`.
-    pub fn request_play_pause(&mut self, cx: &mut Context<Self>) {
+    /// One request seam for the media acts, the widget's and the
+    /// keys' (ADR-0006). Play/pause flips the status optimistically
+    /// and rolls back on error; for the others the player's own
+    /// signal brings the change. Either way the watcher looks again
+    /// after, so a player that ignored the act corrects the flip.
+    pub fn request_media(&mut self, act: MediaAct, cx: &mut Context<Self>) {
         let previous = self.media.clone();
-        if let Some(current) = &mut self.media {
+        let flips = act == MediaAct::PlayPause && previous.is_some();
+        if flips && let Some(current) = &mut self.media {
             current.status = match current.status {
                 Playback::Playing => Playback::Paused,
                 Playback::Paused | Playback::Stopped => Playback::Playing,
             };
             cx.notify();
         }
+        let target = self.media_target.clone();
         cx.spawn(async move |this, cx| {
-            if let Err(err) = cx.background_spawn(async move { play_pause() }).await {
-                log::error!("play-pause failed: {err:#}");
+            let result = crate::media::send(target, act).await;
+            let failed = result.is_err();
+            if let Err(err) = result {
+                log::error!("media {} failed: {err:#}", act.method());
+            }
+            if failed && flips {
                 let _ = this.update(cx, |sysmon, cx| {
-                    sysmon.media = previous; // rollback; the next poll reconciles
+                    sysmon.media = previous;
                     cx.notify();
                 });
             }
-        })
-        .detach();
-    }
-
-    /// One request seam for skipping tracks (+1 next, -1 previous). No
-    /// optimistic write: the title arrives with the next poll.
-    pub fn request_skip(&mut self, delta: i32, cx: &mut Context<Self>) {
-        cx.spawn(async move |_, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    if delta >= 0 {
-                        next_track()
-                    } else {
-                        previous_track()
-                    }
-                })
-                .await;
-            if let Err(err) = result {
-                log::error!("track skip failed: {err:#}");
+            if !failed {
+                cx.background_executor().timer(MEDIA_LANDING).await;
             }
+            let _ = this.update(cx, |sysmon, _| {
+                if let Some(refresh) = &sysmon.media_refresh {
+                    let _ = refresh.try_send(());
+                }
+            });
         })
         .detach();
     }
@@ -1317,6 +1321,10 @@ const GATE_TICK: Duration = Duration::from_secs(1);
 /// the last one is the bounce, not a second press.
 const MUTE_BOUNCE: Duration = Duration::from_millis(150);
 
+/// How long a player gets to act on a request before the watcher looks
+/// again: one that took the call and ignored it signals nothing.
+const MEDIA_LANDING: Duration = Duration::from_secs(1);
+
 fn bounced(last: Option<Instant>, now: Instant) -> bool {
     last.is_some_and(|at| now.duration_since(at) < MUTE_BOUNCE)
 }
@@ -1385,7 +1393,6 @@ pub fn run(state: &Entity<SysMon>, settings: &Entity<Settings>, cx: &mut App) {
     spawn_brightness_pass(state.downgrade(), cx);
     spawn_recording_pass(state.downgrade(), cx);
     spawn_system_pass(state.downgrade(), settings.clone(), cx);
-    spawn_media_pass(state.downgrade(), settings.clone(), cx);
     spawn_network_pass(state.downgrade(), settings.clone(), cx);
     spawn_streams_pass(state.downgrade(), settings.clone(), cx);
     // the network state rides NM's own signals: the pass above keeps
@@ -1403,6 +1410,12 @@ pub fn run(state: &Entity<SysMon>, settings: &Entity<Settings>, cx: &mut App) {
         sysmon.profile_refresh = Some(profile_tx);
     });
     crate::power_profiles::spawn(state.downgrade(), profile_rx, cx);
+    // nor do the media players
+    let (media_tx, media_rx) = smol::channel::bounded(1);
+    state.update(cx, |sysmon, _| {
+        sysmon.media_refresh = Some(media_tx);
+    });
+    crate::media::spawn(state.downgrade(), media_rx, cx);
 }
 
 /// One subsystem tick's outcome.
@@ -1667,38 +1680,6 @@ fn spawn_system_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>
     .detach();
 }
 
-/// The media pass: playerctl's metadata, only while the bar's media
-/// widget is there to show it.
-fn spawn_media_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        loop {
-            let tick = pass_tick(
-                &state,
-                cx,
-                |app| {
-                    read_gates(&settings, app)
-                        .media
-                        .then(|| (PANEL_INTERVAL, ()))
-                },
-                |()| read_media(),
-                |sysmon, media, cx| {
-                    if sysmon.media != media {
-                        sysmon.media = media;
-                        cx.notify();
-                    }
-                },
-            )
-            .await;
-            match tick {
-                Tick::Gone => break,
-                Tick::Idle => cx.background_executor().timer(GATE_TICK).await,
-                Tick::Read(cadence) => cx.background_executor().timer(cadence).await,
-            }
-        }
-    })
-    .detach();
-}
-
 /// The network pass. Two cadences: the Wi-Fi panel's list wants the
 /// AP-and-saved scan every tick while it is open, and everyone else
 /// (the bar's internet widget, the settings applet) wants the
@@ -1790,7 +1771,6 @@ struct PassGates {
     /// the battery widget: the battery alone, unless `system` is on
     /// and already reads it
     battery: bool,
-    media: bool,
     /// the network state, AP scan off
     network: bool,
     /// the Wi-Fi AP-and-saved scan: the panel's list
@@ -1830,7 +1810,6 @@ fn pass_gates(placed: &[WidgetKind], open: &[PanelKind]) -> PassGates {
         .iter()
         .any(|kind| panel_open(*kind)),
         battery: widget_placed(&[WidgetKind::Battery]),
-        media: widget_placed(&[WidgetKind::Media]),
         network: widget_placed(&[WidgetKind::Internet, WidgetKind::Vpn])
             || panel_open(PanelKind::Settings)
             || panel_open(PanelKind::Wifi),
@@ -2030,63 +2009,8 @@ pub fn change_brightness(percent_delta: i32) -> anyhow::Result<()> {
     set_brightness(new)
 }
 
-pub fn play_pause() -> anyhow::Result<()> {
-    playerctl(["play-pause"])
-}
-
-pub fn next_track() -> anyhow::Result<()> {
-    playerctl(["next"])
-}
-
-pub fn previous_track() -> anyhow::Result<()> {
-    playerctl(["previous"])
-}
-
-pub fn stop_track() -> anyhow::Result<()> {
-    playerctl(["stop"])
-}
-
-fn playerctl<const N: usize>(args: [&str; N]) -> anyhow::Result<()> {
-    let output = timed_output("playerctl", &args, 5)?;
-    anyhow::ensure!(output.status.success(), "playerctl {args:?} failed");
-    Ok(())
-}
-
-fn read_media() -> Option<MediaState> {
-    let output = timed_output(
-        "playerctl",
-        &[
-            "metadata",
-            "--format",
-            "{{status}}\t{{player}}\t{{artist}}\t{{title}}",
-        ],
-        5,
-    )
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_playerctl_metadata(&String::from_utf8_lossy(&output.stdout))
-}
-
-// `playerctl metadata --format` with the four template fields separated by
-// tabs; the active player is whatever playerctl targets by default
-fn parse_playerctl_metadata(text: &str) -> Option<MediaState> {
-    let line = text.lines().next()?;
-    let mut fields = line.splitn(4, '\t');
-    let status = parse_playback(fields.next()?)?;
-    let player = fields.next()?.to_string();
-    let artist = fields.next()?.to_string();
-    let title = fields.next()?.to_string();
-    Some(MediaState {
-        player,
-        status,
-        artist,
-        title,
-    })
-}
-
-fn parse_playback(status: &str) -> Option<Playback> {
+/// MPRIS's PlaybackStatus words.
+pub(crate) fn parse_playback(status: &str) -> Option<Playback> {
     match status.trim() {
         "Playing" => Some(Playback::Playing),
         "Paused" => Some(Playback::Paused),
@@ -2856,15 +2780,18 @@ mod tests {
         // no widgets placed, no panels open: nothing scans
         let gates = pass_gates(&[], &[]);
         assert!(!gates.system);
-        assert!(!gates.media);
         assert!(!gates.network);
         assert!(!gates.wifi_scan);
         assert!(!gates.streams);
 
         // each subsystem's own widget wakes it and nothing else
+        let gates = pass_gates(&[WidgetKind::Internet], &[]);
+        assert!(gates.network);
+        assert!(!gates.system && !gates.battery && !gates.streams);
+
+        // media has no pass: its widget wakes none
         let gates = pass_gates(&[WidgetKind::Media], &[]);
-        assert!(gates.media);
-        assert!(!gates.system && !gates.network);
+        assert_eq!(gates, PassGates::default());
 
         // the dead-widget gate is dead: with no widget placed at all,
         // the settings applet keeps profile and network state
@@ -2873,7 +2800,7 @@ mod tests {
         let opened = [PanelKind::Settings];
         let gates = pass_gates(&[], &opened);
         assert!(gates.network);
-        assert!(!gates.system && !gates.media && !gates.streams);
+        assert!(!gates.system && !gates.streams);
         assert!(!gates.wifi_scan);
 
         // the wifi panel gets the AP scan
@@ -2889,13 +2816,13 @@ mod tests {
         let opened = [PanelKind::Volume];
         let gates = pass_gates(&[], &opened);
         assert!(gates.streams);
-        assert!(!gates.system && !gates.media && !gates.network);
+        assert!(!gates.system && !gates.network);
 
         // a sysinfo panel stands in for its widget
         let opened = [PanelKind::Cpu];
         let gates = pass_gates(&[], &opened);
         assert!(gates.system);
-        assert!(!gates.media && !gates.streams);
+        assert!(!gates.streams);
 
         // the battery widget alone wants the battery alone; its panel,
         // or any other sysinfo widget, wants the full reading
@@ -3238,36 +3165,7 @@ mod tests {
     }
 
     #[test]
-    fn playerctl_metadata_parses_tab_separated_fields() {
-        assert_eq!(
-            parse_playerctl_metadata("Playing\tfirefox\tNirvana\tCome As You Are\n"),
-            Some(MediaState {
-                player: "firefox".into(),
-                status: Playback::Playing,
-                artist: "Nirvana".into(),
-                title: "Come As You Are".into(),
-            })
-        );
-        // empty artist leaves adjacent tabs; title may itself contain tabs
-        assert_eq!(
-            parse_playerctl_metadata("Paused\tmpv\t\tBlues \t Brothers\n"),
-            Some(MediaState {
-                player: "mpv".into(),
-                status: Playback::Paused,
-                artist: String::new(),
-                title: "Blues \t Brothers".into(),
-            })
-        );
-        // unknown status or a missing field is no player at all
-        assert_eq!(parse_playerctl_metadata("Bogus\tfirefox\t\ttitle"), None);
-        assert_eq!(parse_playerctl_metadata("Playing\tfirefox\tartist"), None);
-        // no players found prints to stderr and exits nonzero, so empty
-        // stdout never reaches here, but garbage must not panic either way
-        assert_eq!(parse_playerctl_metadata(""), None);
-    }
-
-    #[test]
-    fn playback_status_maps_playerctl_strings() {
+    fn playback_status_maps_mpris_words() {
         assert_eq!(parse_playback("Playing"), Some(Playback::Playing));
         assert_eq!(parse_playback("Paused\n"), Some(Playback::Paused));
         assert_eq!(parse_playback("Stopped"), Some(Playback::Stopped));
