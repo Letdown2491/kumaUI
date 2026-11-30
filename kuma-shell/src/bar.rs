@@ -775,13 +775,9 @@ impl ShellBar {
                         .when(empty, |el| {
                             el.child(glyph(svg().path("icons/sliders.svg"), theme.text))
                         })
-                        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                            let anchor = f32::from(event.position().x);
-                            this.toggle_panel_anchored(
-                                crate::panel::PanelKind::QuickSettings,
-                                anchor,
-                                cx,
-                            )
+                        // centered, as Settings is: one opens the other
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_panel(crate::panel::PanelKind::QuickSettings, cx)
                         }))
                         .into_any_element(),
                 )
@@ -2259,9 +2255,9 @@ fn gear_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Stateful<Div>
         .when(tooltips_on, |el| {
             el.tooltip(text_tooltip("Quick settings".into()))
         })
-        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-            let anchor = f32::from(event.position().x);
-            this.toggle_panel_anchored(crate::panel::PanelKind::QuickSettings, anchor, cx)
+        // centered, as Settings is: one opens the other
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.toggle_panel(crate::panel::PanelKind::QuickSettings, cx)
         }))
         .child(
             svg()
