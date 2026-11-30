@@ -1086,7 +1086,7 @@ impl Render for LauncherView {
                                         div()
                                             .pl(px(2.))
                                             .text_color(rgb(crate::theme::current().text_dim))
-                                            .child("Search apps, or type a sum"),
+                                            .child("Search apps, or type a calculation"),
                                     )
                                 }),
                         )
