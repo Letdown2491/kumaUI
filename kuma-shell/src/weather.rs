@@ -61,6 +61,8 @@ pub struct WeatherState {
     location: Option<ResolvedLocation>,
     /// The last fetch got no answer.
     pub failed: bool,
+    /// Keeps the snapshot fresh. Dropping it stops the fetches.
+    poll: Option<gpui::Task<()>>,
 }
 
 impl WeatherState {
@@ -115,6 +117,25 @@ impl WeatherState {
         }
         *self = Self { location, ..Self::default() };
         true
+    }
+
+    /// Move to a place and keep its weather fresh, or stop for none.
+    fn follow(&mut self, location: Option<ResolvedLocation>, cx: &mut Context<Self>) {
+        // the old place's poll ends with its weather
+        if !self.set_location(location) {
+            return;
+        }
+        if self.location.is_some() {
+            self.poll = Some(cx.spawn(async move |this, cx| {
+                // the first fetch happens now, not one POLL from now: a
+                // cached location should not cost a quarter hour of an
+                // empty widget after every boot
+                while this.update(cx, |state, cx| state.fetch(cx)).is_ok() {
+                    cx.background_executor().timer(POLL).await;
+                }
+            }));
+        }
+        cx.notify();
     }
 
     /// Take a fetch's answer. One that arrives after the place changed
@@ -383,35 +404,25 @@ fn fetch_weather(location: &ResolvedLocation) -> anyhow::Result<(Current, Vec<Fo
     Ok((current, forecast))
 }
 
-pub fn run(state: &Entity<WeatherState>, settings: &Entity<Settings>, cx: &mut App) {
-    // seed the last-seen location, then refetch whenever the resolved
-    // location changes (a settings commit): the resolve is the only
-    // thing that moves the coordinates
-    let seeded = settings.read(cx).weather.resolved.clone();
-    state.update(cx, |state, _| state.set_location(seeded));
-    {
-        let state = state.downgrade();
-        cx.observe(settings, move |settings, cx| {
-            let _ = state.update(cx, |state, cx| {
-                let resolved = settings.read(cx).weather.resolved.clone();
-                if state.set_location(resolved) {
-                    state.fetch(cx);
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
+/// The place to fetch weather for: none unless the widget is on the
+/// bar, as nothing else shows it.
+fn wanted(settings: &Settings) -> Option<ResolvedLocation> {
+    settings
+        .placed_builtin_kinds()
+        .contains(&crate::settings::WidgetKind::Weather)
+        .then(|| settings.weather.resolved.clone())
+        .flatten()
+}
 
+/// Fetch while there is a place to fetch for. A new place, or the
+/// widget coming back, fetches at once.
+pub fn run(state: &Entity<WeatherState>, settings: &Entity<Settings>, cx: &mut App) {
+    let location = wanted(settings.read(cx));
+    state.update(cx, |state, cx| state.follow(location, cx));
     let state = state.downgrade();
-    cx.spawn(async move |cx| {
-        loop {
-            // the first fetch happens now, not one POLL from now: a
-            // cached location should not cost a quarter hour of an
-            // empty widget after every boot
-            let _ = state.update(cx, |state, cx| state.fetch(cx));
-            cx.background_executor().timer(POLL).await;
-        }
+    cx.observe(settings, move |settings, cx| {
+        let location = wanted(settings.read(cx));
+        let _ = state.update(cx, |state, cx| state.follow(location, cx));
     })
     .detach();
 }
@@ -419,6 +430,35 @@ pub fn run(state: &Entity<WeatherState>, settings: &Entity<Settings>, cx: &mut A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weather_is_wanted_only_with_its_widget_and_a_place() {
+        use crate::settings::{WidgetConfig, WidgetKind, WidgetMode, WidgetRef};
+        let mut settings = Settings::default();
+        for section in [
+            &mut settings.bar.left,
+            &mut settings.bar.center,
+            &mut settings.bar.right,
+        ] {
+            section.retain(|widget| widget.kind.builtin() != Some(WidgetKind::Weather));
+        }
+        let place = ResolvedLocation {
+            label: "Here".to_string(),
+            lat: "1".to_string(),
+            lon: "2".to_string(),
+        };
+        settings.weather.resolved = Some(place.clone());
+        assert!(wanted(&settings).is_none());
+
+        settings.bar.right.push(WidgetConfig {
+            kind: WidgetRef::Builtin(WidgetKind::Weather),
+            mode: WidgetMode::Icon,
+        });
+        assert!(wanted(&settings) == Some(place));
+
+        settings.weather.resolved = None;
+        assert!(wanted(&settings).is_none());
+    }
 
     #[test]
     fn wmo_codes_map_to_names_and_glyphs() {
