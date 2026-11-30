@@ -19,6 +19,9 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- Until you change the dock's pins, it shows the first installed terminal (Higuma first), the first installed browser (Zen first), and Koguma, and follows what is installed. It used to choose once, could not choose Higuma or Zen, and kept an empty list if it found nothing. Pins you already have stay as they are.
+- The dock shows an app as soon as it is installed. It used to look only when an open window matched no app it knew.
+- Apps opened from the dock count toward the launcher's Frequent list.
 - The calendar panel shows the time and the full date, and stays the same height from month to month.
 - The Quick Settings page is gone from Settings. Its controls are in the quick settings panel, and quiet hours are on a new Notifications page, where you now pick each hour from a list. Mod+S (the kumaOS shortcut) and `kuma-shell msg settings` still open Settings, which now starts on the Bar page.
 - Log out, Restart, and Shut down ask before they act, with separate buttons to cancel and confirm. Confirming used to be a second click on the same button, so a double click could end the session. Logging out no longer asks for Enter as well.
@@ -40,6 +43,9 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Dock pins stay when an app moves to another folder, its file changes between upper and lower case, or another copy of it is used more. Pins are saved by app ID instead of by path, and existing ones are converted. An app that is not installed stays pinned, dimmed, with Remove from dock in its menu. It used to disappear.
+- Moving a dock pin one place to the right, or to the end, works. Dropping an app on one that is not pinned no longer pins it.
+- The dock matches windows to apps that name their window class (`StartupWMClass`).
 - Tray apps that send their icon as an image, rather than by name, show it instead of a dot. One that sends no image, or only a block of color, shows its app's icon when there is one. Tooltips that tray apps send show too.
 - The dock's menu joins the dock. It used to open 8px away, with its curves touching nothing.
 - Bar widgets with nothing to write beside their icon no longer leave a gap after it: Nostr Signer and Notifications without a count, Bluetooth with nothing connected, and Internet without a Wi-Fi name. The space on both sides of the icon is even now.

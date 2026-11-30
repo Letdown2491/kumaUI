@@ -33,9 +33,29 @@ pub struct Entry {
     pub comment: Option<String>,
     /// MimeType, semicolon separated, empties dropped.
     pub mimes: Vec<String>,
+    /// StartupWMClass: what the app's windows call themselves when it
+    /// is not the file's name.
+    pub wm_class: String,
+    /// The app's own shortcuts, in the order its Actions key lists.
+    pub actions: Vec<Action>,
     /// The Type key said Application. The scan filters on this; a
     /// Link or Directory entry parses but does not scan.
     pub application: bool,
+}
+
+/// One `[Desktop Action ...]` section: a shortcut like "New Window".
+/// `exec` is raw, as the entry's is.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Action {
+    pub name: String,
+    pub exec: String,
+}
+
+/// A file's desktop ID: its name without `.desktop`. It stays the same
+/// when an app moves between directories.
+pub fn desktop_id(path: &Path) -> String {
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    name.strip_suffix(".desktop").unwrap_or(&name).to_string()
 }
 
 /// One scanned file: where it came from (the launcher records usage
@@ -94,12 +114,17 @@ pub fn shows_in(only: Option<&[String]>, not: Option<&[String]>, desktop: Option
 /// overwrite the main keys), lines outside it and lines without `=`
 /// are skipped, not fatal. The one INI walker under parse_entry and
 /// parse_session.
-fn for_each_entry_line(text: &str, mut visit: impl FnMut(&str, &str)) {
+fn for_each_entry_line(text: &str, visit: impl FnMut(&str, &str)) {
+    for_each_section_line(text, "[Desktop Entry]", visit);
+}
+
+/// The same walk over any one section, named by its whole header.
+fn for_each_section_line(text: &str, header: &str, mut visit: impl FnMut(&str, &str)) {
     let mut in_entry = false;
     for line in text.lines() {
         let line = line.trim();
         if line.starts_with('[') && line.ends_with(']') {
-            in_entry = line == "[Desktop Entry]";
+            in_entry = line == header;
             continue;
         }
         if !in_entry {
@@ -115,6 +140,7 @@ fn for_each_entry_line(text: &str, mut visit: impl FnMut(&str, &str)) {
 pub fn parse_entry(text: &str, desktop: Option<&str>) -> Option<Entry> {
     let mut entry = Entry::default();
     let mut hidden = false;
+    let mut action_ids: Vec<String> = Vec::new();
     let mut only_show_in: Option<Vec<String>> = None;
     let mut not_show_in: Option<Vec<String>> = None;
     for_each_entry_line(text, |key, value| {
@@ -124,6 +150,8 @@ pub fn parse_entry(text: &str, desktop: Option<&str>) -> Option<Entry> {
             "Keywords" => entry.keywords = value.to_string(),
             "Exec" => entry.exec = value.to_string(),
             "Icon" => entry.icon = value.to_string(),
+            "StartupWMClass" => entry.wm_class = value.to_string(),
+            "Actions" => action_ids = show_in_list(value),
             "Comment" => entry.comment = Some(value.to_string()),
             "Terminal" => entry.terminal = value == "true",
             "Type" => entry.application = value == "Application",
@@ -141,6 +169,18 @@ pub fn parse_entry(text: &str, desktop: Option<&str>) -> Option<Entry> {
     }
     if entry.exec.is_empty() {
         return None;
+    }
+    for id in action_ids {
+        let mut action = Action::default();
+        for_each_section_line(text, &format!("[Desktop Action {id}]"), |key, value| match key {
+            "Name" => action.name = value.to_string(),
+            "Exec" => action.exec = value.to_string(),
+            _ => {}
+        });
+        // one without a name or a command has nothing to offer
+        if !action.name.is_empty() && !action.exec.is_empty() {
+            entry.actions.push(action);
+        }
     }
     Some(entry)
 }
@@ -308,6 +348,33 @@ fn parse_session(path: &Path) -> Option<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn actions_come_in_their_listed_order() {
+        let entry = parse_entry(
+            "[Desktop Entry]\nName=Web\nExec=web %u\nStartupWMClass=Web-App\n\
+             Actions=private;window;missing;bare;\n\
+             [Desktop Action window]\nName=New Window\nExec=web --new\n\
+             [Desktop Action private]\nName=New Private Window\nExec=web --private %u\n\
+             [Desktop Action bare]\nName=No command\n\
+             [Desktop Action unlisted]\nName=Unlisted\nExec=web --x\n",
+            None,
+        )
+        .unwrap();
+        // the sections never overwrite the entry's own keys
+        assert_eq!((entry.name.as_str(), entry.exec.as_str()), ("Web", "web %u"));
+        assert_eq!(entry.wm_class, "Web-App");
+        let names: Vec<&str> = entry.actions.iter().map(|a| a.name.as_str()).collect();
+        assert_eq!(names, ["New Private Window", "New Window"]);
+        assert_eq!(entry.actions[0].exec, "web --private %u");
+    }
+
+    #[test]
+    fn a_desktop_id_is_the_file_name() {
+        assert_eq!(desktop_id(Path::new("/a/b/org.x.App.desktop")), "org.x.App");
+        assert_eq!(desktop_id(Path::new("kitty.desktop")), "kitty");
+        assert_eq!(desktop_id(Path::new("org.x.App")), "org.x.App");
+    }
 
     #[test]
     fn desktop_entry_parses() {

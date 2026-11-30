@@ -5,7 +5,6 @@
 
 use kuma_platform::design;
 use std::collections::HashMap;
-use std::path::Path;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -18,10 +17,10 @@ use gpui::{
 };
 
 use crate::imaging::IconImage;
-use crate::launcher::{AppEntry, launch, load_apps};
+use crate::launcher::{AppEntry, launch_app, load_apps_by_id};
 use crate::surfaces::display_key;
 use crate::session::{SessionState, SessionWindow};
-use crate::settings::{DockPosition, Settings};
+use crate::settings::{DockPosition, Settings, pin_index};
 
 /// Icon cell and gutter: the dock's size language.
 const CELL: f32 = 48.;
@@ -32,6 +31,9 @@ const PADDING: f32 = 8.;
 const ICON_RESOLVE_SIZE: u32 = 64;
 /// The window's fixed axis (64 = 48 + 2×8 padding).
 const STRIP: f32 = CELL + 2. * PADDING;
+
+/// How much of a missing app's icon shows.
+const MISSING_OPACITY: f32 = 0.35;
 
 /// The always-first fixture: opens the launcher panel. Not a pin, not
 /// draggable: the dock's launch path.
@@ -100,7 +102,7 @@ impl Render for DragGhost {
 /// an unmatched running window shown as a raw entry.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DockEntry {
-    /// The desktop-file path (matched apps) or raw app_id (unmatched).
+    /// The desktop ID (apps, installed or not) or raw app_id (unmatched).
     pub key: String,
     pub label: String,
     /// niri window ids, ascending.
@@ -108,11 +110,18 @@ pub struct DockEntry {
     /// The window of this entry that currently holds focus, if any.
     pub focused_window: Option<u64>,
     pub pinned: bool,
-    /// (exec, terminal) for launching; None for unmatched raw entries.
-    pub exec: Option<(String, bool)>,
+    /// The installed app; None for a window that matches none, and for
+    /// a pin whose app is gone.
+    pub app: Option<AppEntry>,
 }
 
 impl DockEntry {
+    /// A pin whose app is not installed. It stays, dimmed, until it is
+    /// removed: the app may come back.
+    pub fn is_missing(&self) -> bool {
+        self.pinned && self.app.is_none()
+    }
+
     pub fn is_running(&self) -> bool {
         !self.windows.is_empty()
     }
@@ -143,17 +152,17 @@ pub fn dock_entries(
     let mut entries: Vec<DockEntry> = Vec::new();
 
     // pinned skeletons, in pin order
-    for key in pinned {
-        if let Some(app) = apps.iter().find(|app| &app.desktop_path == key)
-            && !entries.iter().any(|entry| &entry.key == key)
-        {
+    for pin in pinned {
+        let app = find_by_id(apps, pin);
+        let key = app.map_or(pin, |app| &app.id);
+        if !entries.iter().any(|entry| &entry.key == key) {
             entries.push(DockEntry {
-                key: app.desktop_path.clone(),
-                label: app.name.clone(),
+                key: key.clone(),
+                label: app.map_or(pin, |app| &app.name).clone(),
                 windows: Vec::new(),
                 focused_window: None,
                 pinned: true,
-                exec: Some((app.exec.clone(), app.terminal)),
+                app: app.cloned(),
             });
         }
     }
@@ -163,12 +172,13 @@ pub fn dock_entries(
         let matched = window
             .app_id
             .as_deref()
+            .filter(|app_id| !app_id.is_empty())
             .and_then(|app_id| match_app(apps, app_id));
-        let (key, label, exec) = match matched {
+        let (key, label, app) = match matched {
             Some(app) => (
-                app.desktop_path.clone(),
+                app.id.clone(),
                 app.name.clone(),
-                Some((app.exec.clone(), app.terminal)),
+                Some(app.clone()),
             ),
             None => {
                 let app_id = window
@@ -191,7 +201,7 @@ pub fn dock_entries(
                 windows: vec![window.id],
                 focused_window: focused_window.filter(|id| *id == window.id),
                 pinned: false,
-                exec,
+                app,
             }),
         }
     }
@@ -199,18 +209,19 @@ pub fn dock_entries(
     entries
 }
 
-/// app_id → desktop entry: exact desktop-file stem first, name as fallback.
-fn match_app<'a>(apps: &'a [AppEntry], app_id: &str) -> Option<&'a AppEntry> {
+/// An app by its desktop ID: the exact one first, then in any case.
+fn find_by_id<'a>(apps: &'a [AppEntry], id: &str) -> Option<&'a AppEntry> {
     apps.iter()
-        .find(|app| {
-            Path::new(&app.desktop_path)
-                .file_stem()
-                .is_some_and(|stem| stem == app_id)
-        })
-        .or_else(|| {
-            apps.iter()
-                .find(|app| app.name.eq_ignore_ascii_case(app_id))
-        })
+        .find(|app| app.id == id)
+        .or_else(|| apps.iter().find(|app| app.id.eq_ignore_ascii_case(id)))
+}
+
+/// app_id → desktop entry: the desktop ID first, then the class the
+/// entry says its windows use, and the name as the last resort.
+fn match_app<'a>(apps: &'a [AppEntry], app_id: &str) -> Option<&'a AppEntry> {
+    find_by_id(apps, app_id)
+        .or_else(|| apps.iter().find(|app| app.wm_class.eq_ignore_ascii_case(app_id)))
+        .or_else(|| apps.iter().find(|app| app.name.eq_ignore_ascii_case(app_id)))
 }
 
 /// Whether some window's app_id matches no desktop entry: the signature of
@@ -389,11 +400,17 @@ pub struct DockView {
     niri: Entity<SessionState>,
     settings: Entity<Settings>,
     apps: Vec<AppEntry>,
+    /// Whether the first scan has landed. Before it, every pin would
+    /// look like a missing app.
+    scanned: bool,
     icons: HashMap<String, Option<IconImage>>,
     /// The last rescan attempt and whether one is in flight: rescans are
     /// rate limited and single-filed (see [`unmatched_app_ids`]).
     last_app_scan: Option<Instant>,
     scan_in_flight: bool,
+    /// Apps changed during a scan: what it read may be out of date, so
+    /// another follows it.
+    scan_again: bool,
     /// Consecutive fruitless rescans for an unchanged unmatched set:
     /// past the cap the dock stops rescanning, because many windows
     /// (bare terminals, toolkit helper surfaces) match no desktop
@@ -408,15 +425,15 @@ pub struct DockView {
     applied_card: Option<(f32, f32)>,
 }
 
-/// Resolve a batch of (desktop-path, icon-name) pairs through the image
+/// Resolve a batch of (desktop ID, icon-name) pairs through the image
 /// registry: stable Arcs, one atlas tile per icon, shared with every other
 /// resolver of the same name (ADR-0016).
 fn decode_icons(keys: Vec<(String, String)>) -> Vec<(String, Option<IconImage>)> {
     keys.into_iter()
-        .map(|(desktop_path, icon)| {
+        .map(|(id, icon)| {
             let icon = crate::imaging::resolve(&icon, ICON_RESOLVE_SIZE)
                 .map(|shared| shared.clone_shared());
-            (desktop_path, icon)
+            (id, icon)
         })
         .collect()
 }
@@ -430,32 +447,36 @@ impl DockView {
     ) -> Self {
         cx.observe(&niri, |_, _, cx| cx.notify()).detach();
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        // before the first scan, so it can't miss an install
+        let changes = crate::app_watch::changes(cx);
+        cx.observe(&changes, |this, _, cx| this.scan_apps(cx)).detach();
 
         // the desktop scan is a readdir over several trees plus a read
         // of every .desktop file: it belongs off construction, and the
         // dock paints its cells when the scan lands (the rescan below
         // keeps it fresh after that)
         cx.spawn(async move |this, cx| {
-            let apps = cx.background_spawn(async move { load_apps() }).await;
+            let apps = cx.background_spawn(async move { load_apps_by_id() }).await;
             let Ok(icon_keys) = this.update(cx, |this, cx| {
                 this.apps = apps;
+                this.scanned = true;
                 cx.notify();
                 this.apps
                     .iter()
-                    .map(|app| (app.desktop_path.clone(), app.icon.clone()))
+                    .map(|app| (app.id.clone(), app.icon.clone()))
                     .collect()
             }) else {
                 return;
             };
             let decoded = cx.background_spawn(async move { decode_icons(icon_keys) }).await;
-            for (desktop_path, icon) in decoded {
+            for (id, icon) in decoded {
                 let _ = this.update(cx, |this, _| {
-                    this.icons.insert(desktop_path, icon);
+                    this.icons.insert(id, icon);
                 });
             }
             // one notify for the batch: per-icon notifies would wake
             // every observer once per icon for a repaint each
-            let _ = this.update(cx, |_, cx| cx.notify());
+            let _ = this.update(cx, |this, cx| this.scan_finished(cx));
         })
         .detach();
 
@@ -464,9 +485,12 @@ impl DockView {
             niri,
             settings,
             apps: Vec::new(),
+            scanned: false,
             icons: HashMap::new(),
             last_app_scan: None,
-            scan_in_flight: false,
+            // the one just started
+            scan_in_flight: true,
+            scan_again: false,
             fruitless_scans: 0,
             last_unmatched: Vec::new(),
             applied_card: None,
@@ -486,32 +510,48 @@ impl DockView {
             return;
         }
         self.last_app_scan = Some(Instant::now());
+        // it either matches the set (the render resets on the change
+        // or the cleared list) or is fruitless, which is one strike
+        // closer to the give-up cap
+        self.fruitless_scans += 1;
+        self.scan_apps(cx);
+    }
+
+    fn scan_finished(&mut self, cx: &mut Context<Self>) {
+        self.scan_in_flight = false;
+        if std::mem::take(&mut self.scan_again) {
+            self.scan_apps(cx);
+        }
+        cx.notify();
+    }
+
+    /// Read the installed apps again: now, or after the scan under way.
+    fn scan_apps(&mut self, cx: &mut Context<Self>) {
+        if self.scan_in_flight {
+            self.scan_again = true;
+            return;
+        }
         self.scan_in_flight = true;
         cx.spawn(async move |this, cx| {
-            let apps = cx.background_spawn(async move { load_apps() }).await;
+            let apps = cx.background_spawn(async move { load_apps_by_id() }).await;
             let keys: Vec<(String, String)> = apps
                 .iter()
-                .map(|app| (app.desktop_path.clone(), app.icon.clone()))
+                .map(|app| (app.id.clone(), app.icon.clone()))
                 .collect();
             let decoded = cx.background_spawn(async move { decode_icons(keys) }).await;
             let _ = this.update(cx, |this, cx| {
                 let live: std::collections::HashSet<&str> = apps
                     .iter()
-                    .map(|app| app.desktop_path.as_str())
+                    .map(|app| app.id.as_str())
                     .collect();
                 this.icons
                     .retain(|key, _| live.contains(key.as_str()));
-                for (desktop_path, icon) in decoded {
-                    this.icons.insert(desktop_path, icon);
+                for (id, icon) in decoded {
+                    this.icons.insert(id, icon);
                 }
                 this.apps = apps;
-                this.scan_in_flight = false;
-                // the scan is over: it either matched the set (the
-                // render resets on the change or the cleared list) or
-                // it was fruitless, which is one strike closer to the
-                // give-up cap
-                this.fruitless_scans += 1;
-                cx.notify();
+                this.scanned = true;
+                this.scan_finished(cx);
             });
         })
         .detach();
@@ -522,13 +562,17 @@ impl Render for DockView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings.read(cx);
         let position = settings.dock.position;
-        let pinned = settings.dock.pinned.clone();
+        let pinned = settings.dock.shown_pins(&self.apps);
 
         let niri = self.niri.read(cx);
         let windows = niri.windows();
         let focused = niri.focused_window().map(|window| window.id);
 
-        let entries = dock_entries(&self.apps, &windows, focused, &pinned);
+        let entries = if self.scanned {
+            dock_entries(&self.apps, &windows, focused, &pinned)
+        } else {
+            Vec::new()
+        };
         let count = entries.len() + 1; // the launcher fixture leads, always
         let mut all_entries = vec![launcher_entry()];
         all_entries.extend(entries);
@@ -616,7 +660,7 @@ fn launcher_entry() -> DockEntry {
         windows: Vec::new(),
         focused_window: None,
         pinned: false,
-        exec: None,
+        app: None,
     }
 }
 
@@ -626,6 +670,10 @@ pub struct DockMenuContext {
     pub key: String,
     pub label: String,
     pub pinned: bool,
+    /// The pinned app is not installed.
+    pub missing: bool,
+    /// The pins on show when the menu opened.
+    pub shown: Vec<String>,
 }
 
 /// The right-click menu on a dock cell: "Pin to dock" (or unpin) hanging
@@ -674,13 +722,20 @@ impl DockMenuView {
                         .px_2()
                         .py_1()
                         .truncate()
-                        .child(context.label),
+                        .child(if context.missing {
+                            format!("{} (not installed)", context.label)
+                        } else {
+                            context.label
+                        }),
                 )
                 .child({
                     let key = context.key.clone();
                     let pinned = context.pinned;
+                    let shown = context.shown.clone();
                     menu_row(
-                        if context.pinned {
+                        if context.missing {
+                            "Remove from dock"
+                        } else if context.pinned {
                             "Unpin from dock"
                         } else {
                             "Pin to dock"
@@ -688,9 +743,9 @@ impl DockMenuView {
                         move |cx| {
                             settings.update(cx, |settings, cx| {
                                 if pinned {
-                                    settings.dock_unpin(&key, cx);
+                                    settings.dock_unpin(&key, &shown, cx);
                                 } else {
-                                    settings.dock_pin(&key, cx);
+                                    settings.dock_pin(&key, &shown, cx);
                                 }
                             });
                             crate::panel::close_panels(cx);
@@ -750,13 +805,14 @@ fn dock_icon(
     dock: DockPosition,
     cx: &mut Context<DockView>,
 ) -> gpui::Stateful<Div> {
+    let missing = entry.is_missing();
     let DockEntry {
         key,
         label,
         windows,
         focused_window,
         pinned,
-        exec,
+        app,
     } = entry;
     let is_fixture = key == LAUNCHER_KEY;
     let running = !windows.is_empty();
@@ -765,8 +821,9 @@ fn dock_icon(
 
     let click_windows = windows.clone();
     let click_focused = focused_window;
-    let click_exec = exec.clone();
-    let aux_exec = exec;
+    // a window that matches no app has nothing to pin, by menu or drag
+    let can_pin = app.is_some() || pinned;
+    let click_app = app;
     let pin_key = key.clone();
     let pin_label = label.clone();
     let pin_pinned = pinned;
@@ -774,6 +831,8 @@ fn dock_icon(
 
     let tooltip = if is_fixture {
         "Apps".to_string()
+    } else if missing {
+        format!("{label} (not installed)")
     } else if windows.is_empty() {
         label.clone()
     } else {
@@ -784,7 +843,7 @@ fn dock_icon(
         )
     };
 
-    let drag_payload = if is_fixture {
+    let drag_payload = if is_fixture || !can_pin {
         None
     } else {
         Some(DockDrag {
@@ -816,10 +875,10 @@ fn dock_icon(
                     }
                 })
                 .detach();
-            } else if let Some((exec, terminal)) = click_exec.clone()
-                && let Err(err) = launch(&exec, terminal)
+            } else if let Some(app) = &click_app
+                && let Err(err) = launch_app(app)
             {
-                log::error!("launch {exec} failed: {err:#}");
+                log::error!("launching {} failed: {err:#}", app.name);
             }
         }))
         .on_aux_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
@@ -828,7 +887,7 @@ fn dock_icon(
             if !matches!(
                 event,
                 gpui::ClickEvent::Mouse(e) if e.down.button == gpui::MouseButton::Right
-            ) || aux_exec.is_none()
+            ) || !can_pin
             {
                 return;
             }
@@ -836,6 +895,8 @@ fn dock_icon(
                 key: pin_key.clone(),
                 label: pin_label.clone(),
                 pinned: pin_pinned,
+                missing,
+                shown: this.settings.read(cx).dock.shown_pins(&this.apps),
             };
             let (x, y) = (f32::from(event.position().x), f32::from(event.position().y));
             // the menu hangs beside the dock at the cell; which axis it
@@ -843,7 +904,7 @@ fn dock_icon(
             // the dock's own output.
             open_dock_menu(context, &this.output, x, y, pin_dock, cx);
         }))
-        .child(match icon {
+        .child(div().when(missing, |el| el.opacity(MISSING_OPACITY)).child(match icon {
             _ if is_fixture => svg()
                 .path("icons/apps.svg")
                 .size(px(32.))
@@ -858,7 +919,7 @@ fn dock_icon(
                 .size(px(32.))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .into_any_element(),
-        });
+        }));
 
     if running {
         cell = cell.child(div().size(px(4.)).rounded_full().bg(rgb(if focused {
@@ -880,8 +941,15 @@ fn dock_icon(
             .on_drop::<DockDrag>(cx.listener({
                 let drop_key = key.clone();
                 move |this, drag: &DockDrag, _, cx| {
+                    let shown = this.settings.read(cx).dock.shown_pins(&this.apps);
                     this.settings.update(cx, |settings, cx| {
-                        settings.dock_reorder(&drag.key, &drop_key, cx);
+                        // dropped on a pin, the app takes its place
+                        let Some(target) = pin_index(&shown, &drop_key) else {
+                            return;
+                        };
+                        let from = pin_index(&shown, &drag.key);
+                        let after = from.is_some_and(|from| from < target);
+                        settings.dock_place(&drag.key, target + usize::from(after), &shown, cx);
                     });
                 }
             }));
@@ -895,6 +963,7 @@ mod tests {
 
     fn app(desktop_path: &str, name: &str, exec: &str) -> AppEntry {
         AppEntry {
+            id: kuma_platform::desktop::desktop_id(std::path::Path::new(desktop_path)),
             name: name.to_string(),
             generic: String::new(),
             keywords: String::new(),
@@ -903,6 +972,7 @@ mod tests {
             icon: String::new(),
             desktop_path: desktop_path.to_string(),
             usage: 0,
+            ..AppEntry::default()
         }
     }
 
@@ -935,13 +1005,52 @@ mod tests {
             &apps,
             &[],
             None,
-            &["/usr/share/applications/firefox.desktop".to_string()],
+            &["firefox".to_string()],
         );
         assert_eq!(entries.len(), 1);
-        assert_eq!(entries[0].key, "/usr/share/applications/firefox.desktop");
+        assert_eq!(entries[0].key, "firefox");
         assert!(entries[0].pinned);
         assert!(!entries[0].is_running());
-        assert!(entries[0].exec.is_some());
+        assert!(entries[0].app.is_some());
+    }
+
+    #[test]
+    fn a_pin_follows_its_app_and_a_missing_one_stays() {
+        let apps = vec![
+            // the app moved, and its file changed case
+            app("/flatpak/io.github.Me.riddim.desktop", "riddim", "riddim"),
+            app("/usr/share/applications/kuma-term.desktop", "Higuma", "kuma-term"),
+        ];
+        let pins = ["gone.App", "io.github.me.riddim", "kuma-term"].map(String::from);
+        let raw = [window(1, Some("io.github.Me.riddim"), false), window(2, Some("gone.App"), true)];
+        let windows: Vec<&SessionWindow> = raw.iter().collect();
+        let entries = dock_entries(&apps, &windows, Some(2), &pins);
+        let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
+        assert_eq!(keys, ["gone.App", "io.github.Me.riddim", "kuma-term"]);
+        let missing: Vec<bool> = entries.iter().map(DockEntry::is_missing).collect();
+        assert_eq!(missing, [true, false, false]);
+        // windows join their pins, even one whose app is gone
+        assert_eq!(entries[1].windows, [1]);
+        assert_eq!(entries[0].windows, [2]);
+        // a window that matches nothing is not a missing pin
+        let entries = dock_entries(&[], &windows[..1], None, &[]);
+        assert!(!entries[0].is_missing());
+    }
+
+    #[test]
+    fn a_window_class_names_its_app() {
+        let mut web = app("/x/org.web.App.desktop", "Web", "web");
+        web.wm_class = "web-browser".into();
+        let other = app("/x/other.desktop", "web-browser", "other");
+        let apps = [other, web];
+        // the class beats a name that happens to match
+        assert_eq!(match_app(&apps, "Web-Browser").unwrap().id, "org.web.App");
+        // and an ID beats both
+        assert_eq!(match_app(&apps, "other").unwrap().id, "other");
+        // a window without a class is never an app without one
+        let bare = window(1, Some(""), false);
+        let entries = dock_entries(&apps, &[&bare], None, &[]);
+        assert!(entries[0].app.is_none());
     }
 
     #[test]
@@ -981,7 +1090,7 @@ mod tests {
         assert_eq!(entries.len(), 2);
         let mystery = entries.iter().find(|e| e.key == "mystery").unwrap();
         assert_eq!(mystery.windows, vec![3, 4]);
-        assert!(mystery.exec.is_none());
+        assert!(mystery.app.is_none());
         // no app_id at all: one bucket
         let unnamed = entries.iter().find(|e| e.key == "window").unwrap();
         assert_eq!(unnamed.windows, vec![5]);

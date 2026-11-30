@@ -14,8 +14,13 @@ use crate::paste;
 /// The launcher grid's 22px cells decode at twice that for hidpi screens.
 const ICON_RESOLVE_SIZE: u32 = 44;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppEntry {
+    /// The desktop ID: what the dock pins and matches windows by.
+    pub id: String,
+    pub wm_class: String,
+    /// The app's own shortcuts: name and command.
+    pub actions: Vec<(String, String)>,
     pub name: String,
     /// GenericName from the desktop entry, e.g. "File Manager".
     pub generic: String,
@@ -28,7 +33,7 @@ pub struct AppEntry {
     pub usage: u64,
 }
 
-pub fn load_apps() -> Vec<AppEntry> {
+fn scan_apps() -> Vec<AppEntry> {
     // One read per scan: the desktop name never changes mid-session, and
     // threading it in as a plain value keeps the filter testable without
     // env mutation. Feeds the launcher, the dock's app menu, and the
@@ -41,10 +46,27 @@ pub fn load_apps() -> Vec<AppEntry> {
     let mut apps = Vec::new();
     for scanned in kuma_platform::desktop::scan_applications(desktop.as_deref()) {
         let mut app = AppEntry::from(scanned.entry);
+        app.id = kuma_platform::desktop::desktop_id(&scanned.path);
         app.desktop_path = scanned.path.display().to_string();
         app.usage = usage.get(&app.desktop_path).copied().unwrap_or(0);
         apps.push(app);
     }
+    apps
+}
+
+/// Every visible entry, one per desktop ID (the most specific directory
+/// wins, as the spec has it). The dock reads this list: `load_apps`
+/// keeps one entry per name by use, so a pinned app could lose its
+/// place to a copy of itself.
+pub fn load_apps_by_id() -> Vec<AppEntry> {
+    let mut apps = scan_apps();
+    let mut seen = std::collections::HashSet::new();
+    apps.retain(|app| seen.insert(app.id.clone()));
+    apps
+}
+
+pub fn load_apps() -> Vec<AppEntry> {
+    let apps = scan_apps();
     // same app can ship from several sources (system + flatpak): keep the
     // most-used entry per name
     let mut by_name: HashMap<String, AppEntry> = HashMap::new();
@@ -149,6 +171,14 @@ fn parse_desktop_entry(text: &str, desktop: Option<&str>) -> Option<AppEntry> {
     Some(AppEntry::from(kuma_platform::desktop::parse_entry(text, desktop)?))
 }
 
+/// An Exec line without its field codes: no path ever substitutes.
+fn strip_field_codes(exec: &str) -> String {
+    exec.split_whitespace()
+        .filter(|token| !token.starts_with('%'))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl From<kuma_platform::desktop::Entry> for AppEntry {
     fn from(entry: kuma_platform::desktop::Entry) -> Self {
         AppEntry {
@@ -159,12 +189,14 @@ impl From<kuma_platform::desktop::Entry> for AppEntry {
             },
             generic: entry.generic,
             keywords: entry.keywords,
-            exec: entry
-                .exec
-                .split_whitespace()
-                .filter(|token| !token.starts_with('%'))
-                .collect::<Vec<_>>()
-                .join(" "),
+            exec: strip_field_codes(&entry.exec),
+            id: String::new(),
+            wm_class: entry.wm_class,
+            actions: entry
+                .actions
+                .into_iter()
+                .map(|action| (action.name, strip_field_codes(&action.exec)))
+                .collect(),
             terminal: entry.terminal,
             icon: entry.icon.to_lowercase(),
             desktop_path: String::new(),
@@ -367,6 +399,14 @@ fn format_value(value: f64) -> String {
     } else {
         format!("{value}")
     }
+}
+
+/// Launch an app and count the use: every way to open one counts, so
+/// Frequent shows what is really used.
+pub fn launch_app(app: &AppEntry) -> anyhow::Result<()> {
+    launch(&app.exec, app.terminal)?;
+    record_usage(&app.desktop_path);
+    Ok(())
 }
 
 pub fn launch(exec: &str, terminal: bool) -> anyhow::Result<()> {
@@ -603,8 +643,7 @@ impl LauncherView {
 
     fn launch_at(&mut self, app_index: usize, cx: &mut Context<Self>) -> bool {
         if let Some(app) = self.apps.get(app_index) {
-            record_usage(&app.desktop_path);
-            if let Err(err) = launch(&app.exec, app.terminal) {
+            if let Err(err) = launch_app(app) {
                 log::error!("launching {:?} failed: {err:#}", app.name);
                 return false;
             }
@@ -934,6 +973,7 @@ fn app_row(
     icon: Option<IconImage>,
     on_hover: impl Fn(&gpui::MouseMoveEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<Div> {
+    let clicked = app.clone();
     div()
         .id(SharedString::from(format!("app-{app_index}")))
         .flex()
@@ -953,7 +993,7 @@ fn app_row(
         .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
             // a failed launch keeps the panel open, the same
             // contract the keyboard path keeps
-            if launch(&app.exec, app.terminal).is_ok() {
+            if launch_app(&clicked).is_ok() {
                 crate::panel::close_panels(cx);
             }
         })

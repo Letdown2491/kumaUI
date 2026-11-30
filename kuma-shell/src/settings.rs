@@ -1,5 +1,6 @@
 use std::{fs, path::PathBuf};
 
+use crate::launcher::AppEntry;
 use gpui::Context;
 use log::error;
 use serde::{Deserialize, Serialize};
@@ -1000,64 +1001,116 @@ impl DockPosition {
 }
 
 /// The app dock: pinned favorites plus running windows, its own surface at
-/// a screen edge. `pinned` keys are desktop-file paths, the same keys usage
-/// counts use.
+/// a screen edge.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DockSettings {
     pub enabled: bool,
     pub position: DockPosition,
-    pub pinned: Vec<String>,
+    /// Desktop IDs in order, or None until the first edit: until then
+    /// the dock shows the default pins, whatever of them is installed.
+    /// A missing app keeps its place until it is removed: it may come
+    /// back. A new key, so an emptied list is never taken for an old
+    /// one that found nothing to pin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pins: Option<Vec<String>>,
+    /// The old key, which held file paths: read, never written.
+    #[serde(rename = "pinned", skip_serializing)]
+    old_pins: Option<Vec<String>>,
+}
+
+impl DockSettings {
+    /// The pins the dock shows, given the installed apps.
+    pub fn shown_pins(&self, apps: &[AppEntry]) -> Vec<String> {
+        self.pins.clone().unwrap_or_else(|| {
+            default_pins(|id| apps.iter().any(|app| app.id.eq_ignore_ascii_case(id)))
+        })
+    }
+
+    /// Edit the pins. The first edit starts from the ones on show.
+    /// False when nothing changed, so a drop that moves nothing leaves
+    /// the defaults automatic.
+    fn edit_pins(&mut self, shown: &[String], edit: impl FnOnce(&mut Vec<String>)) -> bool {
+        let before = self.pins.clone().unwrap_or_else(|| shown.to_vec());
+        let mut pins = before.clone();
+        edit(&mut pins);
+        let changed = pins != before;
+        if changed {
+            self.pins = Some(pins);
+        }
+        changed
+    }
+
+    /// Carry the old list over. An empty one with the dock off is taken
+    /// as never chosen: the old defaults found nothing on many systems.
+    fn adopt_old_pins(&mut self) {
+        if let Some(old) = self.old_pins.take()
+            && self.pins.is_none()
+            && (self.enabled || !old.is_empty())
+        {
+            self.pins = Some(paths_to_ids(&old));
+        }
+    }
+}
+
+/// Where an app is pinned. Case never matters: an app's file can change
+/// case and stay the same app.
+pub fn pin_index(pins: &[String], id: &str) -> Option<usize> {
+    pins.iter().position(|pin| pin.eq_ignore_ascii_case(id))
+}
+
+/// `place` is the gap the app lands in, counted as the pins stand now:
+/// 0 is before the first, the pin count is after the last.
+fn place_pin(pins: &mut Vec<String>, id: &str, place: usize) {
+    let place = place.min(pins.len());
+    match pin_index(pins, id) {
+        Some(from) => {
+            let pin = pins.remove(from);
+            pins.insert(if from < place { place - 1 } else { place }, pin);
+        }
+        None => pins.insert(place, id.to_string()),
+    }
 }
 
 impl Default for DockSettings {
     fn default() -> Self {
         Self {
             // the dock ships off: the bar already carries everything a
-            // new user needs, and enabling it here is one setting away,
-            // starting from the first-run pins below
+            // new user needs, and enabling it here is one setting away
             enabled: false,
             position: DockPosition::default(),
-            pinned: default_pins(),
+            pins: None,
+            old_pins: None,
         }
     }
 }
 
-/// First-run pins: a terminal and a browser, so a freshly enabled dock
-/// isn't an empty strip. Resolved from the standard applications dirs;
-/// machines without them start empty. These apply only until the user
-/// commits any dock setting, after which the persisted list is the truth.
-fn default_pins() -> Vec<String> {
-    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(std::path::PathBuf::from(&home).join(".local/share/applications"));
-        dirs.push(
-            std::path::PathBuf::from(&home).join(".local/share/flatpak/exports/share/applications"),
-        );
+/// Each path becomes its file's ID in the same place; a repeat drops
+/// out.
+fn paths_to_ids(paths: &[String]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for path in paths {
+        let id = kuma_platform::desktop::desktop_id(std::path::Path::new(path));
+        if !id.is_empty() && pin_index(&ids, &id).is_none() {
+            ids.push(id);
+        }
     }
-    dirs.push(std::path::PathBuf::from("/usr/share/applications"));
-    dirs.push(std::path::PathBuf::from(
-        "/var/lib/flatpak/exports/share/applications",
-    ));
+    ids
+}
 
-    let find = |stems: &[&str]| {
-        stems.iter().find_map(|stem| {
-            let name = format!("{stem}.desktop");
-            dirs.iter()
-                .map(|dir| dir.join(&name))
-                .find(|path| path.exists())
-                .map(|path| path.to_string_lossy().to_string())
-        })
-    };
-
-    let mut pins = Vec::new();
-    if let Some(terminal) = find(&["kitty", "org.wezfurlong.wezterm"]) {
-        pins.push(terminal);
-    }
-    if let Some(browser) = find(&["firefox", "org.chromium.Chromium", "chromium"]) {
-        pins.push(browser);
-    }
-    pins
+/// The pins until someone edits them: a terminal, a browser and the
+/// file manager, the first installed of each.
+fn default_pins(installed: impl Fn(&str) -> bool) -> Vec<String> {
+    let kinds: [&[&str]; 3] = [
+        &["kuma-term", "kitty", "org.wezfurlong.wezterm"],
+        &["app.zen_browser.zen", "firefox", "org.chromium.Chromium", "chromium"],
+        &["kuma-files"],
+    ];
+    kinds
+        .iter()
+        .filter_map(|ids| ids.iter().find(|id| installed(id)))
+        .map(|id| id.to_string())
+        .collect()
 }
 
 impl Default for Settings {
@@ -1178,6 +1231,7 @@ impl Settings {
         )
         .map_err(anyhow::Error::msg)?;
         settings.clamp_modes();
+        settings.dock.adopt_old_pins();
         Ok(settings)
     }
 
@@ -1680,50 +1734,36 @@ impl Settings {
 
     /// Pin by desktop-file path (the usage-counts key); already-pinned is a
     /// no-op, order preserved.
-    pub fn dock_pin(&mut self, desktop_path: &str, cx: &mut Context<Self>) {
-        if self.dock_pin_impl(desktop_path) {
+    /// Pin an app at the end. `shown` is the pins on show (see
+    /// [`DockSettings::shown_pins`]), here and below.
+    pub fn dock_pin(&mut self, id: &str, shown: &[String], cx: &mut Context<Self>) {
+        let pin = |pins: &mut Vec<String>| {
+            if pin_index(pins, id).is_none() {
+                pins.push(id.to_string());
+            }
+        };
+        if self.dock.edit_pins(shown, pin) {
             self.commit(cx);
         }
     }
 
-    pub fn dock_unpin(&mut self, desktop_path: &str, cx: &mut Context<Self>) {
-        self.dock.pinned.retain(|pinned| pinned != desktop_path);
-        self.commit(cx);
-    }
-
-    fn dock_pin_impl(&mut self, desktop_path: &str) -> bool {
-        if self.dock.pinned.iter().any(|pinned| pinned == desktop_path) {
-            return false;
-        }
-        self.dock.pinned.push(desktop_path.to_string());
-        true
-    }
-
-    /// Drag-and-drop reorder: the source takes the target's place in the
-    /// pin order. An unpinned source gets pinned by the act; an unpinned
-    /// target (a running, unpinned app) means "append at the end".
-    pub fn dock_reorder(&mut self, source: &str, target: &str, cx: &mut Context<Self>) {
-        if self.dock_reorder_impl(source, target) {
+    pub fn dock_unpin(&mut self, id: &str, shown: &[String], cx: &mut Context<Self>) {
+        if self.dock.edit_pins(shown, |pins| pins.retain(|pin| !pin.eq_ignore_ascii_case(id))) {
             self.commit(cx);
         }
     }
 
-    fn dock_reorder_impl(&mut self, source: &str, target: &str) -> bool {
-        if source == target {
-            return false;
+    /// Put an app at a place among the pins, pinning it if it is not.
+    pub fn dock_place(
+        &mut self,
+        id: &str,
+        place: usize,
+        shown: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        if self.dock.edit_pins(shown, |pins| place_pin(pins, id, place)) {
+            self.commit(cx);
         }
-        let pinned = &mut self.dock.pinned;
-        let source_index = pinned.iter().position(|key| key == source);
-        if let Some(index) = source_index {
-            pinned.remove(index);
-        }
-        // the target may have shifted by the removal; recompute
-        let insert_at = pinned
-            .iter()
-            .position(|key| key == target)
-            .unwrap_or(pinned.len());
-        pinned.insert(insert_at, source.to_string());
-        true
     }
 }
 
@@ -2109,41 +2149,92 @@ kind = \"nostr\"
     }
 
     #[test]
-    fn dock_reorder_moves_pins_and_pins_the_dragged() {
-        let mut settings = Settings::default();
-        settings.dock.pinned = vec!["/x/a.desktop".to_string(), "/x/b.desktop".to_string()];
+    fn a_pin_can_move_to_every_place() {
+        let order = |id: &str, place| {
+            let mut dock = DockSettings {
+                pins: Some(["a", "b", "c", "d"].map(String::from).to_vec()),
+                ..DockSettings::default()
+            };
+            let moved = dock.edit_pins(&[], |pins| place_pin(pins, id, place));
+            (moved, dock.pins.unwrap().concat())
+        };
+        // one to the right, to the end, one to the left, to the start
+        assert_eq!(order("a", 2), (true, "bacd".into()));
+        assert_eq!(order("a", 4), (true, "bcda".into()));
+        assert_eq!(order("c", 1), (true, "acbd".into()));
+        assert_eq!(order("d", 0), (true, "dabc".into()));
+        // the gaps on either side of an app leave it where it is
+        assert_eq!(order("b", 1), (false, "abcd".into()));
+        assert_eq!(order("b", 2), (false, "abcd".into()));
+        // a new app lands where it is put, and past the end is the end
+        assert_eq!(order("x", 1), (true, "axbcd".into()));
+        assert_eq!(order("x", 99), (true, "abcdx".into()));
+        // the same app in another case moves, and is never pinned twice
+        assert_eq!(order("A", 4), (true, "bcda".into()));
+    }
 
-        // reorder onto the first pin: source takes the target's place
-        assert!(settings.dock_reorder_impl("/x/b.desktop", "/x/a.desktop"));
-        assert_eq!(settings.dock.pinned.first().unwrap(), "/x/b.desktop");
-        assert_eq!(settings.dock.pinned.len(), 2);
-
-        // dragging an unpinned app pins it at the target's place
-        assert!(settings.dock_reorder_impl("/x/fresh.desktop", "/x/b.desktop"));
-        assert_eq!(
-            settings
-                .dock
-                .pinned
-                .iter()
-                .position(|k| k == "/x/fresh.desktop"),
-            Some(0)
-        );
-
-        // dropping onto an unpinned target appends at the end
-        assert!(settings.dock_reorder_impl("/x/b.desktop", "/x/running-unpinned.desktop"));
-        assert_eq!(settings.dock.pinned.last().unwrap(), "/x/b.desktop");
-
-        // self-drop is a no-op
-        assert!(!settings.dock_reorder_impl("/x/a.desktop", "/x/a.desktop"));
+    fn read_dock(text: &str) -> DockSettings {
+        let mut dock: DockSettings = toml::from_str(text).unwrap();
+        dock.adopt_old_pins();
+        dock
     }
 
     #[test]
-    fn default_pins_resolve_to_existing_files_only() {
-        // environment-dependent (kitty/firefox may be absent); whatever
-        // resolves must be a real desktop file
-        for pin in default_pins() {
-            assert!(std::path::Path::new(&pin).exists(), "{pin}");
-        }
+    fn old_paths_become_ids_and_none_is_lost() {
+        let dock = read_dock(
+            r#"pinned = [
+                "/var/lib/flatpak/exports/share/applications/app.zen_browser.zen.desktop",
+                "/usr/share/applications/gone.desktop",
+                "/home/a/.local/share/applications/kuma-term.desktop",
+                "/usr/share/applications/Kuma-Term.desktop",
+            ]"#,
+        );
+        let ids = ["app.zen_browser.zen", "gone", "kuma-term"].map(String::from).to_vec();
+        assert_eq!(dock.pins, Some(ids));
+        // saved under the new key only, and read back the same
+        let text = toml::to_string(&dock).unwrap();
+        assert!(!text.contains("pinned"), "{text}");
+        assert_eq!(read_dock(&text), dock);
+    }
+
+    #[test]
+    fn only_a_list_nobody_chose_is_automatic() {
+        // no list at all, and an old empty one with the dock off
+        assert_eq!(read_dock("enabled = true").pins, None);
+        assert_eq!(read_dock("pinned = []").pins, None);
+        // an old empty list on a dock in use was emptied
+        assert_eq!(read_dock("enabled = true\npinned = []").pins, Some(vec![]));
+        // a list emptied since stays empty, with the dock off too
+        let dock = DockSettings { pins: Some(vec![]), ..DockSettings::default() };
+        assert_eq!(read_dock(&toml::to_string(&dock).unwrap()), dock);
+        // and an automatic one stays automatic
+        let dock = DockSettings { enabled: true, ..DockSettings::default() };
+        assert_eq!(read_dock(&toml::to_string(&dock).unwrap()), dock);
+    }
+
+    #[test]
+    fn default_pins_follow_what_is_installed_until_the_first_edit() {
+        let apps = |ids: &[&str]| -> Vec<AppEntry> {
+            ids.iter()
+                .map(|id| AppEntry { id: id.to_string(), ..AppEntry::default() })
+                .collect()
+        };
+        let mut dock = DockSettings::default();
+        assert!(dock.shown_pins(&[]).is_empty());
+        let first = apps(&["kuma-files", "firefox", "kuma-term"]);
+        assert_eq!(dock.shown_pins(&first), ["kuma-term", "firefox", "kuma-files"]);
+        // Zen arrives later, and takes the browser's place
+        let later = apps(&["kuma-files", "firefox", "kuma-term", "app.zen_browser.zen"]);
+        let shown = dock.shown_pins(&later);
+        assert_eq!(shown, ["kuma-term", "app.zen_browser.zen", "kuma-files"]);
+
+        // an edit that changes nothing keeps them automatic
+        assert!(!dock.edit_pins(&shown, |pins| place_pin(pins, "kuma-term", 1)));
+        assert_eq!(dock.pins, None);
+        // a real one saves what was on show, and the list is theirs
+        assert!(dock.edit_pins(&shown, |pins| pins.push("mine".into())));
+        let mine = ["kuma-term", "app.zen_browser.zen", "kuma-files", "mine"];
+        assert_eq!(dock.shown_pins(&first), mine);
     }
 
     #[test]
