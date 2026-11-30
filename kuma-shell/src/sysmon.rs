@@ -207,7 +207,13 @@ fn read_recording() -> Option<RecordingState> {
     // walk /proc directly: no pgrep subprocess. This read never stops
     // (the recording indicator renders whenever a recorder runs,
     // widget or not), and a fork/exec per tick is exactly the churn
-    // the poller exists to avoid.
+    // the poller exists to avoid. Only this user's processes have
+    // their name read: the owner check is cheaper than the read, and
+    // most of the table is root's. No list of known pids is kept
+    // between scans: a script that execs the recorder keeps its pid.
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid takes nothing and cannot fail.
+    let own = unsafe { libc::geteuid() };
     let entries = std::fs::read_dir("/proc").ok()?;
     let pid = entries
         .filter_map(|entry| entry.ok())
@@ -217,6 +223,7 @@ fn read_recording() -> Option<RecordingState> {
                 .to_str()
                 .is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
         })
+        .filter(|entry| entry.metadata().is_ok_and(|meta| meta.uid() == own))
         .find(|entry| {
             std::fs::read_to_string(entry.path().join("comm"))
                 .map(|comm| comm.trim() == "wf-recorder")
@@ -1572,7 +1579,12 @@ fn spawn_recording_pass(state: gpui::WeakEntity<SysMon>, cx: &mut App) {
 /// The system pass: the proc/sysfs and stat reads behind the sysinfo
 /// widgets and their panels. Histories push when the reading moved
 /// (the sparks advance on change, not on the clock); the entity
-/// stores the last reading for the compare.
+/// stores the last reading for the compare. Uptime and load make
+/// nearly every full reading a new one, and each repaints everything
+/// that observes the entity. So with only the battery widget to feed,
+/// just the battery is read, and only its own change repaints. Its
+/// history still takes a sample each tick, as it does beside the
+/// other readings.
 fn spawn_system_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>, cx: &mut App) {
     cx.spawn(async move |cx| {
         // the cpu usage sample is a diff against the previous
@@ -1580,10 +1592,21 @@ fn spawn_system_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>
         // and back out each pass
         let mut previous: Option<CpuSample> = None;
         loop {
-            let wanted = cx.update(|app| {
-                read_gates(&settings, app).system
-            });
-            if wanted {
+            let gates = cx.update(|app| read_gates(&settings, app));
+            if gates.battery && !gates.system {
+                let battery = cx.background_spawn(async { read_battery() }).await;
+                let Ok(()) = state.update(cx, |sysmon, cx| {
+                    if let Some(battery) = &battery {
+                        sysmon.push_battery_sample(battery);
+                    }
+                    if sysmon.battery != battery {
+                        sysmon.battery = battery;
+                        cx.notify();
+                    }
+                }) else {
+                    break;
+                };
+            } else if gates.system {
                 let disk_mount = cx.update(|app| settings.read(app).sysinfo.disk_mount.clone());
                 let (reading, sample) = cx
                     .background_spawn(async move {
@@ -1628,10 +1651,7 @@ fn spawn_system_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>
                         }
                     }
                     if let Some(battery) = &reading.battery {
-                        sysmon.battery_history.push(u32::from(battery.percent));
-                        if sysmon.battery_history.len() > HISTORY_LEN {
-                            sysmon.battery_history.remove(0);
-                        }
+                        sysmon.push_battery_sample(battery);
                     }
                     sysmon.ram = reading.ram;
                     sysmon.temp = reading.temp;
@@ -1767,6 +1787,9 @@ fn spawn_streams_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings
 struct PassGates {
     /// cpu, cores, loadavg, uptime, ram, temp, disk, battery
     system: bool,
+    /// the battery widget: the battery alone, unless `system` is on
+    /// and already reads it
+    battery: bool,
     media: bool,
     /// the network state, AP scan off
     network: bool,
@@ -1797,7 +1820,6 @@ fn pass_gates(placed: &[WidgetKind], open: &[PanelKind]) -> PassGates {
             WidgetKind::Ram,
             WidgetKind::Temp,
             WidgetKind::Disk,
-            WidgetKind::Battery,
         ]) || [
             PanelKind::Cpu,
             PanelKind::Ram,
@@ -1807,6 +1829,7 @@ fn pass_gates(placed: &[WidgetKind], open: &[PanelKind]) -> PassGates {
         ]
         .iter()
         .any(|kind| panel_open(*kind)),
+        battery: widget_placed(&[WidgetKind::Battery]),
         media: widget_placed(&[WidgetKind::Media]),
         network: widget_placed(&[WidgetKind::Internet, WidgetKind::Vpn])
             || panel_open(PanelKind::Settings)
@@ -1861,6 +1884,13 @@ fn refresh_system(disk_mount: std::path::PathBuf, usage: Option<CpuUsage>) -> Sy
 }
 
 impl SysMon {
+    fn push_battery_sample(&mut self, battery: &Battery) {
+        self.battery_history.push(u32::from(battery.percent));
+        if self.battery_history.len() > HISTORY_LEN {
+            self.battery_history.remove(0);
+        }
+    }
+
     /// Ask the audio pass to look again. A full channel already says
     /// so.
     fn hint_audio(&self) {
@@ -2866,6 +2896,34 @@ mod tests {
         let gates = pass_gates(&[], &opened);
         assert!(gates.system);
         assert!(!gates.media && !gates.streams);
+
+        // the battery widget alone wants the battery alone; its panel,
+        // or any other sysinfo widget, wants the full reading
+        let gates = pass_gates(&[WidgetKind::Battery], &[]);
+        assert!(gates.battery && !gates.system);
+        let gates = pass_gates(&[WidgetKind::Battery], &[PanelKind::Battery]);
+        assert!(gates.system);
+        let gates = pass_gates(&[WidgetKind::Battery, WidgetKind::Ram], &[]);
+        assert!(gates.system);
+    }
+
+    #[test]
+    fn the_battery_history_keeps_its_cap() {
+        let mut sysmon = SysMon::default();
+        for percent in 0..=HISTORY_LEN {
+            sysmon.push_battery_sample(&Battery {
+                percent: (percent % 100) as u8,
+                charging: false,
+                on_ac: false,
+            });
+        }
+        assert_eq!(sysmon.battery_history.len(), HISTORY_LEN);
+        // the oldest sample left, the newest is last
+        assert_eq!(sysmon.battery_history[0], 1);
+        assert_eq!(
+            sysmon.battery_history.last(),
+            Some(&((HISTORY_LEN % 100) as u32))
+        );
     }
 
     #[test]
