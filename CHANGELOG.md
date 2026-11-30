@@ -40,7 +40,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
-- Tray apps that send their icon as an image, rather than by name, show it instead of a dot. Tooltips that tray apps send show too.
+- Tray apps that send their icon as an image, rather than by name, show it instead of a dot. One that sends no image, or only a block of color, shows its app's icon when there is one. Tooltips that tray apps send show too.
 - The dock's menu joins the dock. It used to open 8px away, with its curves touching nothing.
 - Bar widgets with nothing to write beside their icon no longer leave a gap after it: Nostr Signer and Notifications without a count, Bluetooth with nothing connected, and Internet without a Wi-Fi name. The space on both sides of the icon is even now.
 - Notifications no longer cut a line of their message in half, and one waiting for an answer shows all five lines it has room for. The height limits assumed a smaller line height than the text had, so the fifth line was hidden.
