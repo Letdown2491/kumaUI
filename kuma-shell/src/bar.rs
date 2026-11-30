@@ -673,9 +673,9 @@ impl ShellBar {
                         body,
                     )
                     .cursor_pointer()
-                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
-                        let anchor = f32::from(event.position().x);
-                        this.toggle_panel_anchored(crate::panel::PanelKind::System, anchor, cx)
+                    // centered, as every combined panel opens
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_panel(crate::panel::PanelKind::System, cx)
                     }))
                     .into_any_element(),
                 )
