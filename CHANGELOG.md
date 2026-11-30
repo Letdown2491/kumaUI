@@ -18,6 +18,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- The calendar panel shows the time and the full date, and stays the same height from month to month.
 - The Quick Settings page is gone from Settings. Its controls are in the quick settings panel, and quiet hours are on a new Notifications page, where you now pick each hour from a list. Mod+S (the kumaOS shortcut) and `kuma-shell msg settings` still open Settings, which now starts on the Bar page.
 - Log out, Restart, and Shut down ask before they act, with separate buttons to cancel and confirm. Confirming used to be a second click on the same button, so a double click could end the session. Logging out no longer asks for Enter as well.
 - The other panels, notifications, and tooltips match the new look: slightly larger text in a few set sizes, and rounder corners. Tooltips follow the shell's colors instead of always being near black. The lock screen and password prompts have not changed yet.

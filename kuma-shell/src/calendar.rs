@@ -1,14 +1,25 @@
 use kuma_platform::design;
-use chrono::{Datelike, Local, NaiveDate};
-use gpui::{App, Context, Div, Entity, Render, SharedString, Window, div, prelude::*, px, rgb};
+use std::time::Duration;
+
+use chrono::{Datelike, Local, NaiveDate, Timelike};
+use gpui::{
+    App, Context, Div, Entity, FontWeight, Render, SharedString, Window, div, prelude::*, px,
+    rgb,
+};
 
 use crate::panel_kit as kit;
 use crate::settings::Settings;
 
-/// A month view. `month_offset` navigates away from the month containing
+/// The panel's clock: the one size above the shared text scale.
+const TIME_SIZE: f32 = 36.;
+/// A month touches at most six weeks. The grid always has six rows, so
+/// nothing below or around it moves from month to month.
+const GRID_CELLS: usize = 6 * 7;
+
+/// The time and date over a month view. `month_offset` navigates away from the month containing
 /// today; today's date is highlighted wherever it actually falls. The panel's
 /// height is measured, not fixed: the view refines `geometry.height` from the
-/// laid-out grid (5 vs 6 rows, month header) and resizes the surface.
+/// laid-out content.
 pub struct CalendarView {
     settings: Entity<Settings>,
     geometry: crate::panel::PanelGeometry,
@@ -22,6 +33,26 @@ impl CalendarView {
         geometry: crate::panel::PanelGeometry,
     ) -> Self {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        // redraws when the minute changes, and stops with the panel
+        cx.spawn(async move |this, cx| {
+            let minute = || Local::now().format("%F %H:%M").to_string();
+            let mut shown = minute();
+            loop {
+                cx.background_executor().timer(Duration::from_secs(1)).await;
+                let now = minute();
+                let changed = now != shown;
+                shown = now;
+                let alive = this.update(cx, |_, cx| {
+                    if changed {
+                        cx.notify();
+                    }
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
         Self {
             settings,
             geometry,
@@ -39,6 +70,42 @@ impl CalendarView {
         let today = Self::today();
         let total = today.year() * 12 + today.month() as i32 - 1 + self.month_offset;
         (total.div_euclid(12), (total.rem_euclid(12) as u32) + 1)
+    }
+
+    /// The time, with a smaller AM or PM, over the full date.
+    fn now(&self, locale: chrono::Locale, cx: &App) -> Div {
+        let theme = crate::theme::current();
+        let now = Local::now();
+        let time = crate::settings::format_time(
+            now.hour(),
+            now.minute(),
+            self.settings.read(cx).clock.twelve_hour,
+        );
+        let (time, half) = match time.split_once(' ') {
+            Some((time, half)) => (time.to_string(), Some(half.to_string())),
+            None => (time, None),
+        };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(design::SPACE_XS))
+            .text_color(rgb(theme.text))
+            .child(
+                div()
+                    .flex()
+                    .items_baseline()
+                    .gap(px(6.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(div().text_size(px(TIME_SIZE)).line_height(px(40.)).child(time))
+                    .children(half.map(|half| {
+                        div().text_size(px(design::TEXT_TITLE)).child(half)
+                    })),
+            )
+            .child(
+                div().text_size(px(design::TEXT_HEADING)).child(
+                    now.format_localized("%A, %B %-d, %Y", locale).to_string(),
+                ),
+            )
     }
 
     /// How the whole shell shows times. It lives here because the
@@ -93,7 +160,7 @@ impl Render for CalendarView {
         let first = NaiveDate::from_ymd_opt(year, month, 1).expect("first of a real month");
         // Monday-first column of the 1st
         let lead = first.weekday().num_days_from_monday() as usize;
-        let days: Vec<Option<NaiveDate>> = (0..lead)
+        let mut days: Vec<Option<NaiveDate>> = (0..lead)
             .map(|_| None::<NaiveDate>)
             .chain(
                 (1..=31)
@@ -101,6 +168,7 @@ impl Render for CalendarView {
                     .map(Some),
             )
             .collect();
+        days.resize(GRID_CELLS, None);
 
         let locale = clock_locale();
         let header = format!("{} {}", month_name(month, locale), year);
@@ -110,15 +178,26 @@ impl Render for CalendarView {
         let content = div()
             .flex()
             .flex_col()
-            .pt(px(10.))
-            .px(px(16.))
-            .pb(px(14.))
-            .gap_2()
+            .p(px(design::SPACE_LG))
+            .gap(px(design::SPACE_MD))
+            .child(self.now(locale, cx))
             .child(
-                kit::pane_header(&header).child(
+                div()
+                    .flex()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(design::TEXT_HEADING))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(crate::theme::current().text))
+                            .child(header),
+                    )
+                    .child(
                     div()
                         .flex()
-                        .gap_1()
                         .child(nav_button(
                             "cal-prev",
                             "icons/chevron-left.svg",
@@ -138,7 +217,7 @@ impl Render for CalendarView {
                     .grid_cols(7)
                     .gap_0p5()
                     .children(days.into_iter().map(|date| match date {
-                        None => div().h(px(36.)).into_any_element(),
+                        None => div().h(px(32.)).into_any_element(),
                         Some(date) => day_cell(date, date == today).into_any_element(),
                     })),
             )
@@ -212,9 +291,11 @@ fn nav_button(
 ) -> gpui::Stateful<Div> {
     div()
         .id(SharedString::from(id))
-        .px_2()
-        .py_0p5()
-        .rounded_sm()
+        .size(px(32.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(design::RADIUS_CONTROL))
         .cursor_pointer()
         .hover(|el| el.bg(rgb(crate::theme::current().surface)))
         .on_click(on_click)
@@ -222,7 +303,7 @@ fn nav_button(
             gpui::svg()
                 .path(icon)
                 .size(px(14.))
-                .text_color(rgb(crate::theme::current().text_dim)),
+                .text_color(rgb(crate::theme::current().text)),
         )
 }
 
@@ -244,7 +325,7 @@ fn weekday_row(locale: chrono::Locale) -> Div {
                 .take(2)
                 .collect();
             div()
-                .h(px(24.))
+                .h(px(18.))
                 .flex()
                 .items_center()
                 .justify_center()
@@ -258,7 +339,7 @@ fn day_cell(date: NaiveDate, is_today: bool) -> gpui::Stateful<Div> {
     let day = date.day().to_string();
     let cell = div()
         .id(SharedString::from(format!("day-{}", date)))
-        .h(px(36.))
+        .h(px(32.))
         .flex()
         .items_center()
         .justify_center()
@@ -271,7 +352,7 @@ fn day_cell(date: NaiveDate, is_today: bool) -> gpui::Stateful<Div> {
         .child(day);
     if is_today {
         // fill the whole cell and round it into the oval badge
-        cell.bg(rgb(crate::theme::current().accent)).rounded_full()
+        cell.bg(rgb(crate::theme::current().accent)).rounded_full().font_weight(FontWeight::SEMIBOLD)
     } else {
         cell.hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
     }
