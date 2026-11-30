@@ -1,0 +1,104 @@
+--- a/vendor/zed/crates/gpui_wgpu/src/wgpu_context.rs
++++ b/vendor/zed/crates/gpui_wgpu/src/wgpu_context.rs
+@@ -133,7 +133,7 @@
+         surface: &wgpu::Surface<'_>,
+         compositor_gpu: Option<CompositorGpuHint>,
+     ) -> anyhow::Result<Self> {
+-        Self::new_with_options(instance, surface, compositor_gpu, false)
++        Self::new_with_options(instance, surface, compositor_gpu, false, false)
+     }
+ 
+     #[cfg(not(target_family = "wasm"))]
+@@ -142,7 +142,23 @@
+         surface: &wgpu::Surface<'_>,
+         compositor_gpu: Option<CompositorGpuHint>,
+     ) -> anyhow::Result<Self> {
+-        Self::new_with_options(instance, surface, compositor_gpu, true)
++        Self::new_with_options(instance, surface, compositor_gpu, true, false)
++    }
++
++    /// KUMA PATCH: a context on a real GPU over Vulkan, or an error. For an
++    /// instance from `vulkan_instance`: the caller falls back to the full
++    /// selection, which every other case (no Vulkan, a virtual or software
++    /// GPU, a ZED_DEVICE_ID override) is left to.
++    #[cfg(not(target_family = "wasm"))]
++    pub fn new_vulkan_hardware(
++        instance: wgpu::Instance,
++        surface: &wgpu::Surface<'_>,
++        compositor_gpu: Option<CompositorGpuHint>,
++    ) -> anyhow::Result<Self> {
++        if std::env::var_os("ZED_DEVICE_ID").is_some() {
++            anyhow::bail!("ZED_DEVICE_ID is set");
++        }
++        Self::new_with_options(instance, surface, compositor_gpu, true, true)
+     }
+ 
+     #[cfg(not(target_family = "wasm"))]
+@@ -151,6 +167,7 @@
+         surface: &wgpu::Surface<'_>,
+         compositor_gpu: Option<CompositorGpuHint>,
+         reject_software: bool,
++        hardware_only: bool,
+     ) -> anyhow::Result<Self> {
+         let device_id_filter = Self::device_id_filter();
+ 
+@@ -163,6 +180,7 @@
+                 surface,
+                 compositor_gpu.as_ref(),
+                 reject_software,
++                hardware_only,
+             ))?;
+ 
+         Ok(Self::from_native_adapter_and_device(
+@@ -470,8 +488,24 @@
+ 
+     #[cfg(not(target_family = "wasm"))]
+     pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
++        Self::instance_for(wgpu::Backends::VULKAN | wgpu::Backends::GL, display)
++    }
++
++    /// KUMA PATCH: an instance that never loads the OpenGL driver.
++    #[cfg(not(target_family = "wasm"))]
++    pub fn vulkan_instance(
++        display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
++    ) -> wgpu::Instance {
++        Self::instance_for(wgpu::Backends::VULKAN, display)
++    }
++
++    #[cfg(not(target_family = "wasm"))]
++    fn instance_for(
++        backends: wgpu::Backends,
++        display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>,
++    ) -> wgpu::Instance {
+         wgpu::Instance::new(wgpu::InstanceDescriptor {
+-            backends: wgpu::Backends::VULKAN | wgpu::Backends::GL,
++            backends,
+             flags: wgpu::InstanceFlags::default(),
+             backend_options: wgpu::BackendOptions::default(),
+             memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+@@ -506,6 +540,7 @@
+         surface: &wgpu::Surface<'_>,
+         compositor_gpu: Option<&CompositorGpuHint>,
+         reject_software: bool,
++        hardware_only: bool,
+     ) -> anyhow::Result<(
+         wgpu::Adapter,
+         wgpu::Device,
+@@ -543,6 +578,17 @@
+         for adapter in adapters {
+             let info = adapter.get_info();
+ 
++            // KUMA PATCH: best first, so the full selection may prefer an
++            // OpenGL adapter to this one and everything after it
++            if hardware_only
++                && !matches!(
++                    info.device_type,
++                    wgpu::DeviceType::DiscreteGpu | wgpu::DeviceType::IntegratedGpu
++                )
++            {
++                break;
++            }
++
+             if reject_software && info.device_type == wgpu::DeviceType::Cpu {
+                 log::info!(
+                     "Skipping software renderer: {} ({:?})",

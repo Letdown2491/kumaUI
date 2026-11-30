@@ -32,6 +32,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- The shell and the other apps start faster and use less memory on GPUs that work with Vulkan, as they no longer load the OpenGL driver too. On an AMD laptop GPU, the shell used about 19 MB less. Without a working Vulkan GPU, they choose a driver as before, OpenGL included.
 - The Nostr panel opens on Requests when any are waiting, and on Pair when none are. Opening a pairing link still goes to Pair.
 - The lock screen has a new look: a bigger clock, your name, an unlock button, and a lighter wallpaper that darkens only as much as its text needs. Messages no longer move anything.
 - Password prompts have a clear title, Cancel and Continue buttons, and a list to choose an account from. They also say when Caps Lock is on.

@@ -111,6 +111,20 @@ local patches, which should be recorded here.
   first commit, keeps the configured size, refuses a second surface for
   an output, and closes a surface when its output's global goes.
 
+- `crates/gpui_wgpu/src/wgpu_context.rs` and
+  `crates/gpui_wgpu/src/wgpu_renderer.rs`: a new GPU context tries
+  Vulkan alone first, and keeps it only on a discrete or integrated GPU
+  that passes the surface test. Upstream loads the OpenGL driver every
+  time, to compare adapters it then passes over. On an AMD Radeon 660M
+  (Mesa 26.2.7, sway in the test container), leaving it out opened the
+  bar about 26 ms sooner and saved about 19 MB RSS and 12 MB PSS.
+  Everything else (no Vulkan, one that cannot show the window, virtual
+  and software GPUs, `ZED_DEVICE_ID`) falls back to upstream's full
+  selection, OpenGL included, as does recovery from a lost device. The
+  fallback was tested with no Vulkan driver, with one that cannot show
+  the window, and with only software Vulkan: each chose what upstream
+  chooses. Intel and NVIDIA hardware and a real device loss are untested.
+
 ## Behaviors to know (no patch, but they shape app code)
 
 - `WindowOptions.app_id` sets the Wayland app_id on the xdg_toplevel.
