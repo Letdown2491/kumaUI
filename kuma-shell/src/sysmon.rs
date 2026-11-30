@@ -9,6 +9,7 @@ use anyhow::Context as _;
 use gpui::{App, AppContext, Context, Entity};
 use kuma_platform::process::timed_output;
 
+use crate::media::{Ask, MediaAct, MediaPlayer};
 use crate::panel::{is_open, PanelKind};
 use crate::settings::{Settings, WidgetKind};
 
@@ -80,7 +81,7 @@ pub struct BluetoothState {
     pub devices: Vec<BluetoothDevice>,
 }
 
-/// One device from `bluetoothctl info`.
+/// One device BlueZ knows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BluetoothDevice {
     pub mac: String,
@@ -141,7 +142,7 @@ pub enum PowerProfile {
 }
 
 impl PowerProfile {
-    /// The string powerprofilesctl speaks.
+    /// The daemon's own name for it.
     pub fn as_str(self) -> &'static str {
         match self {
             PowerProfile::Performance => "performance",
@@ -159,8 +160,8 @@ impl PowerProfile {
         }
     }
 
-    fn parse(text: &str) -> Option<PowerProfile> {
-        match text.trim() {
+    pub(crate) fn parse(text: &str) -> Option<PowerProfile> {
+        match text {
             "performance" => Some(PowerProfile::Performance),
             "balanced" => Some(PowerProfile::Balanced),
             "power-saver" => Some(PowerProfile::PowerSaver),
@@ -204,10 +205,16 @@ pub struct RecordingState {
 /// seconds, not that subsystem's updates for the rest of the session.
 
 fn read_recording() -> Option<RecordingState> {
-    // walk /proc directly: no pgrep subprocess. This read rides the
-    // 500ms AV pass (the recording indicator renders whenever a
-    // recorder runs, widget or not), and fork/exec per tick is
-    // exactly the churn the poller exists to avoid.
+    // walk /proc directly: no pgrep subprocess. This read never stops
+    // (the recording indicator renders whenever a recorder runs,
+    // widget or not), and a fork/exec per tick is exactly the churn
+    // the poller exists to avoid. Only this user's processes have
+    // their name read: the owner check is cheaper than the read, and
+    // most of the table is root's. No list of known pids is kept
+    // between scans: a script that execs the recorder keeps its pid.
+    use std::os::unix::fs::MetadataExt;
+    // SAFETY: geteuid takes nothing and cannot fail.
+    let own = unsafe { libc::geteuid() };
     let entries = std::fs::read_dir("/proc").ok()?;
     let pid = entries
         .filter_map(|entry| entry.ok())
@@ -217,6 +224,7 @@ fn read_recording() -> Option<RecordingState> {
                 .to_str()
                 .is_some_and(|name| name.bytes().all(|byte| byte.is_ascii_digit()))
         })
+        .filter(|entry| entry.metadata().is_ok_and(|meta| meta.uid() == own))
         .find(|entry| {
             std::fs::read_to_string(entry.path().join("comm"))
                 .map(|comm| comm.trim() == "wf-recorder")
@@ -279,12 +287,21 @@ pub struct SysMon {
     pub network: Option<NetworkState>,
     pub power_profile: Option<PowerProfile>,
     pub media: Option<MediaState>,
+    /// The player the widget and the media keys act on, by its unique
+    /// bus name (see `media.rs`). It can be set while `media` is None:
+    /// a player with nothing to show still takes the keys.
+    pub(crate) media_target: Option<String>,
+    /// Every open player, the target among them: the media panel's.
+    pub(crate) media_players: Vec<MediaPlayer>,
     pub recording: Option<RecordingState>,
     /// The last system pass that reached the state: the pass applies
     /// and repaints only when a reading differs from this, so an
     /// idle desktop never repaints the bar on a two-second
     /// metronome.
     last_system: Option<SystemReading>,
+    /// What the System widget warns about, most important first.
+    pub system_alerts: Vec<crate::system_alert::Alert>,
+    alert_tracks: crate::system_alert::Alerts,
     /// When the last audio/brightness request was stamped: the fast
     /// poll skips those fields while one is still landing, so a
     /// mid-flight read can't revert the optimistic value.
@@ -296,9 +313,22 @@ pub struct SysMon {
     /// When the mic mute last toggled: same bounce guard, own clock so
     /// a sink press never eats a deliberate mic press.
     mic_mute_at: Option<Instant>,
-    /// A poll read of the trio that differed from the state and waits
-    /// for the next read to confirm it (see `absorb_av`).
-    av_confirming: Option<AvRead>,
+    /// An audio read that differed from the state and waits for the
+    /// next read to confirm it (see `absorb_audio`).
+    audio_confirming: Option<AudioRead>,
+    /// The same gate for brightness (see `absorb_brightness`). The
+    /// outer Option is "a read is waiting", the inner one is that
+    /// read: no backlight is an answer too.
+    brightness_confirming: Option<Option<Brightness>>,
+    /// Wakes the audio pass: the event subscription holds the other
+    /// end, and the av worker uses this one as its requests land.
+    audio_hints: Option<smol::channel::Sender<()>>,
+    /// Asks the BlueZ watcher for a read now.
+    bluetooth_refresh: Option<smol::channel::Sender<()>>,
+    /// Asks the power profile watcher for a read.
+    profile_refresh: Option<smol::channel::Sender<()>>,
+    /// Asks the media watcher to read, or to switch its target.
+    media_asks: Option<smol::channel::Sender<Ask>>,
     /// The serialized av worker's queue, started by the first request.
     av_sender: Option<AvQueue>,
     /// The Wi-Fi panel's last connect/forget failure: the panel shows
@@ -325,12 +355,11 @@ pub struct SysMon {
     ddc_sender: Option<DdcQueue>,
 }
 
-/// One poll read of the audio and brightness trio: the candidate state.
+/// One read of the default sink and source: the candidate state.
 #[derive(Clone, Copy, Default, PartialEq)]
-struct AvRead {
+struct AudioRead {
     volume: Option<Volume>,
     mic: Option<Mic>,
-    brightness: Option<Brightness>,
 }
 
 /// A volume change request: `Set` carries an already-clamped target (the GUI's
@@ -398,6 +427,10 @@ impl AvQueue {
                 let requests = std::mem::take(&mut *drain.lock().expect("av queue poisoned"));
                 for request in requests {
                     request.execute(&this, cx).await;
+                    // a write that changed nothing emits no event, and
+                    // one that did may have had its read skipped while
+                    // it landed
+                    let _ = this.update(cx, |sysmon, _| sysmon.hint_audio());
                 }
             }
         })
@@ -726,7 +759,7 @@ impl SysMon {
     /// meant rather than re-asking wpctl what toggle lands on),
     /// rollback on error; the standalone CLI keeps using cx-free
     /// `toggle_mic`. No mic snapshot to flip means nothing to preview:
-    /// the fast poll brings the change within the half second.
+    /// the worker's hint has the audio pass read it once it lands.
     /// Bounce-guarded like the sink mute.
     pub fn request_mic_toggle(&mut self, cx: &mut Context<Self>) {
         let now = Instant::now();
@@ -762,47 +795,79 @@ impl SysMon {
         self.queue(AvRequest::MicVolume(percent, previous), cx);
     }
 
-    /// One request seam for play/pause (ADR-0006): optimistic status flip,
-    /// spawn, rollback on error. The MSG CLI uses the cx-free `play_pause`.
-    pub fn request_play_pause(&mut self, cx: &mut Context<Self>) {
-        let previous = self.media.clone();
-        if let Some(current) = &mut self.media {
-            current.status = match current.status {
+    /// One request seam for the media acts, the widget's and the
+    /// keys' (ADR-0006). Play/pause flips the status optimistically
+    /// and rolls back on error; for the others the player's own
+    /// signal brings the change. Either way the watcher looks again
+    /// after, so a player that ignored the act corrects the flip.
+    pub fn request_media(&mut self, act: MediaAct, cx: &mut Context<Self>) {
+        let target = self.media_target.clone();
+        // what to put back if the act fails: the player and its status
+        let mut flipped = None;
+        if act == MediaAct::PlayPause
+            && let Some(player) = self.media_player()
+        {
+            let before = player.media.status;
+            let owner = player.owner.clone();
+            let after = match before {
                 Playback::Playing => Playback::Paused,
                 Playback::Paused | Playback::Stopped => Playback::Playing,
             };
+            self.show_playback(&owner, after);
+            flipped = Some((owner, before));
             cx.notify();
         }
         cx.spawn(async move |this, cx| {
-            if let Err(err) = cx.background_spawn(async move { play_pause() }).await {
-                log::error!("play-pause failed: {err:#}");
-                let _ = this.update(cx, |sysmon, cx| {
-                    sysmon.media = previous; // rollback; the next poll reconciles
-                    cx.notify();
-                });
+            match crate::media::send(target, act).await {
+                Ok(()) => cx.background_executor().timer(MEDIA_LANDING).await,
+                Err(err) => {
+                    log::error!("media {} failed: {err:#}", act.method());
+                    if let Some((owner, before)) = flipped {
+                        let _ = this.update(cx, |sysmon, cx| {
+                            sysmon.show_playback(&owner, before);
+                            cx.notify();
+                        });
+                    }
+                }
             }
+            let _ = this.update(cx, |sysmon, _| sysmon.ask_media(Ask::Look));
         })
         .detach();
     }
 
-    /// One request seam for skipping tracks (+1 next, -1 previous). No
-    /// optimistic write: the title arrives with the next poll.
-    pub fn request_skip(&mut self, delta: i32, cx: &mut Context<Self>) {
-        cx.spawn(async move |_, cx| {
-            let result = cx
-                .background_spawn(async move {
-                    if delta >= 0 {
-                        next_track()
-                    } else {
-                        previous_track()
-                    }
-                })
-                .await;
-            if let Err(err) = result {
-                log::error!("track skip failed: {err:#}");
+    /// The player the widget, the panel, and the keys act on.
+    pub(crate) fn media_player(&self) -> Option<&MediaPlayer> {
+        let target = self.media_target.as_ref()?;
+        self.media_players
+            .iter()
+            .find(|player| player.owner == *target)
+    }
+
+    /// Show a status ahead of the player's own word, in both places
+    /// that hold one.
+    fn show_playback(&mut self, owner: &str, status: Playback) {
+        for player in &mut self.media_players {
+            if player.owner == owner {
+                player.media.status = status;
             }
-        })
-        .detach();
+        }
+        if self.media_target.as_deref() == Some(owner)
+            && let Some(media) = &mut self.media
+        {
+            media.status = status;
+        }
+    }
+
+    /// Make a player the target. The watcher owns the choice, so its
+    /// next read brings the change.
+    pub(crate) fn pick_media_player(&self, owner: String) {
+        self.ask_media(Ask::Pick(owner));
+    }
+
+    fn ask_media(&self, ask: Ask) {
+        if let Some(asks) = &self.media_asks {
+            let _ = asks.try_send(ask);
+        }
     }
 
     /// Absolute volume set (the quick-settings slider path): optimistic
@@ -972,25 +1037,13 @@ impl SysMon {
         .detach();
     }
 
-    /// A fresh bluetooth device scan right now: the panel calls this
-    /// when it opens, same as the Wi-Fi panel's.
-    pub fn scan_bluetooth_now(&mut self, cx: &mut Context<Self>) {
-        cx.spawn(async move |this, cx| {
-            let devices = cx
-                .background_spawn(async move {
-                    read_bluetooth(true)
-                        .map(|state| state.devices)
-                        .unwrap_or_default()
-                })
-                .await;
-            let _ = this.update(cx, |sysmon, cx| {
-                if let Some(state) = &mut sysmon.bluetooth {
-                    state.devices = devices;
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+    /// A fresh Bluetooth read right now: the panel asks as it opens,
+    /// and each act as it finishes (one that changed nothing sends no
+    /// signal). A full channel already says so.
+    pub fn refresh_bluetooth(&self) {
+        if let Some(refresh) = &self.bluetooth_refresh {
+            let _ = refresh.try_send(());
+        }
     }
 
     /// Run discovery for a bounded window, then refresh: the panel's
@@ -1008,17 +1061,8 @@ impl SysMon {
                         .output()
                 })
                 .await;
-            let devices = cx
-                .background_spawn(async move {
-                    read_bluetooth(true)
-                        .map(|state| state.devices)
-                        .unwrap_or_default()
-                })
-                .await;
             let _ = this.update(cx, |sysmon, cx| {
-                if let Some(state) = &mut sysmon.bluetooth {
-                    state.devices = devices;
-                }
+                sysmon.refresh_bluetooth();
                 sysmon.bt_busy = None;
                 sysmon.bt_error = None;
                 cx.notify();
@@ -1028,9 +1072,9 @@ impl SysMon {
     }
 
     /// One bluetoothctl act on a device: connect, disconnect, pair
-    /// (pair, then trust, then connect: a paired-but-untrusted device
-    /// waits for permission, so the panel never leaves one behind),
-    /// or remove. `busy` tags the row while it runs; a failure lands
+    /// (pair, then trust, then connect: a failed trust still connects,
+    /// and the error line says the device is untrusted), trust, or
+    /// remove. `busy` tags the row while it runs; a failure lands
     /// in `bt_error` and the next scan reconciles.
     pub fn request_bluetooth_act(
         &mut self,
@@ -1047,19 +1091,7 @@ impl SysMon {
             let _ = this.update(cx, |sysmon, cx| {
                 sysmon.bt_busy = None;
                 sysmon.bt_error = result.err().map(|err| format!("{err:#}"));
-                cx.notify();
-            });
-            let devices = cx
-                .background_spawn(async move {
-                    read_bluetooth(true)
-                        .map(|state| state.devices)
-                        .unwrap_or_default()
-                })
-                .await;
-            let _ = this.update(cx, |sysmon, cx| {
-                if let Some(state) = &mut sysmon.bluetooth {
-                    state.devices = devices;
-                }
+                sysmon.refresh_bluetooth();
                 cx.notify();
             });
         })
@@ -1222,37 +1254,34 @@ impl SysMon {
     }
 
     /// Toggle Bluetooth power. Optimistic flip with rollback; with no
-    /// snapshot, reads live first.
+    /// state there is no adapter to toggle.
     pub fn request_bluetooth_toggle(&mut self, cx: &mut Context<Self>) {
         let previous = self.bluetooth.clone();
-        if let Some(bluetooth) = &mut self.bluetooth {
-            bluetooth.enabled = !bluetooth.enabled;
-            cx.notify();
-        }
-        let target = previous.as_ref().map(|bluetooth| !bluetooth.enabled);
+        let Some(bluetooth) = &mut self.bluetooth else {
+            log::error!("bluetooth toggle failed: no adapter");
+            return;
+        };
+        bluetooth.enabled = !bluetooth.enabled;
+        let target = bluetooth.enabled;
+        cx.notify();
         cx.spawn(async move |this, cx| {
             let result = cx
-                .background_spawn(async move {
-                    let enabled = target.map(Ok).unwrap_or_else(|| {
-                        read_bluetooth(false)
-                            .map(|bluetooth| !bluetooth.enabled)
-                            .context("no bluetooth state to toggle")
-                    })?;
-                    set_bluetooth_power(enabled)
-                })
+                .background_spawn(async move { set_bluetooth_power(target) })
                 .await;
-            if let Err(err) = result {
-                log::error!("bluetooth toggle failed: {err:#}");
-                let _ = this.update(cx, |sysmon, cx| {
-                    sysmon.bluetooth = previous; // rollback; the next poll reconciles
+            let _ = this.update(cx, |sysmon, cx| {
+                if let Err(err) = result {
+                    log::error!("bluetooth toggle failed: {err:#}");
+                    sysmon.bluetooth = previous; // rollback; the refresh reconciles
                     cx.notify();
-                });
-            }
+                }
+                sysmon.refresh_bluetooth();
+            });
         })
         .detach();
     }
 
-    /// Switch the power profile. Optimistic write with rollback.
+    /// Switch the power profile. Optimistic write with rollback, then
+    /// a fresh read: the rollback value may be out of date by then.
     pub fn request_power_profile(&mut self, profile: PowerProfile, cx: &mut Context<Self>) {
         let previous = self.power_profile;
         if previous.is_some() {
@@ -1261,12 +1290,15 @@ impl SysMon {
         }
         cx.spawn(async move |this, cx| {
             if let Err(err) = cx
-                .background_spawn(async move { set_power_profile(profile) })
+                .background_spawn(crate::power_profiles::set(profile))
                 .await
             {
                 log::error!("power profile request failed: {err:#}");
                 let _ = this.update(cx, |sysmon, cx| {
-                    sysmon.power_profile = previous; // rollback; the next poll reconciles
+                    sysmon.power_profile = previous;
+                    if let Some(refresh) = &sysmon.profile_refresh {
+                        let _ = refresh.try_send(());
+                    }
                     cx.notify();
                 });
             }
@@ -1275,21 +1307,35 @@ impl SysMon {
     }
 }
 
-/// The poll's base cadence: fast enough that a change made outside the
-/// shell (a keybind running wpctl, a hardware key) reads as real time,
-/// cheap enough to keep forever: two wpctl calls and two sysfs reads.
+/// The fast cadence: quick enough that a change made outside the shell
+/// reads as real time. Brightness keeps it always (its read is two
+/// sysfs files, no process). Audio, at two wpctl spawns a read, runs at
+/// it only around a change, or while there are no audio events.
 const FAST_INTERVAL: Duration = Duration::from_millis(500);
+/// How long audio stays on the fast cadence after a hint. WirePlumber
+/// re-resolves its defaults for about a second around a routing
+/// change, and the settled answer need not announce itself.
+const AUDIO_SETTLE: Duration = Duration::from_secs(2);
+/// The audio check under healthy events, for the one they missed.
+const AUDIO_HEARTBEAT: Duration = Duration::from_secs(30);
+/// The audio check while the sink or the source has no reading: that
+/// can be a machine without one, or a wpctl that failed.
+const AUDIO_MISSING: Duration = Duration::from_secs(5);
+/// The recorder check's pace: the dot may appear this late, and once
+/// it shows, its timer counts seconds.
+const RECORDING_IDLE: Duration = Duration::from_secs(2);
+const RECORDING_ACTIVE: Duration = Duration::from_secs(1);
 
 /// The sysinfo widgets' sparkline depth: one sample per system pass,
 /// so this is the recent window the little graphs show.
-const HISTORY_LEN: usize = 60;
+pub(crate) const HISTORY_LEN: usize = 60;
 /// When a poll read differs from the state and waits for the next
 /// read to confirm it (the confirm gate), the re-check rides a short
 /// timer instead of the next full tick: an outside change should not
 /// wait half a second twice. One-tick garbage reads still fail it:
 /// they last well under the gap.
 const CONFIRM_RECHECK: Duration = Duration::from_millis(120);
-/// How long after a request the fast poll leaves the audio and
+/// How long after a request the passes leave the audio and
 /// brightness fields alone: a request's own optimistic write is the
 /// truth until its wpctl/brightnessctl call has landed.
 const REQUEST_LANDING: Duration = Duration::from_millis(250);
@@ -1305,11 +1351,6 @@ const PANEL_INTERVAL: Duration = Duration::from_secs(2);
 /// times a day, and the three nmcli spawns should act like they
 /// know.
 const NETWORK_IDLE: Duration = Duration::from_secs(10);
-/// The idle Bluetooth adapter state's pace.
-const BLUETOOTH_IDLE: Duration = Duration::from_secs(5);
-/// The power profile's pace: a keybind or a panel writes the state
-/// directly, so the poll only reconciles outside changes.
-const PROFILE_INTERVAL: Duration = Duration::from_secs(5);
 /// The heartbeat of a pass whose gate is closed: short enough that
 /// an opening panel or a newly placed widget is noticed within a
 /// second, cheap enough (one gate check, no reads) to be free.
@@ -1319,6 +1360,10 @@ const GATE_TICK: Duration = Duration::from_secs(1);
 /// pairs 14-18ms apart in the field. A mute toggle this soon after
 /// the last one is the bounce, not a second press.
 const MUTE_BOUNCE: Duration = Duration::from_millis(150);
+
+/// How long a player gets to act on a request before the watcher looks
+/// again: one that took the call and ignored it signals nothing.
+const MEDIA_LANDING: Duration = Duration::from_secs(1);
 
 fn bounced(last: Option<Instant>, now: Instant) -> bool {
     last.is_some_and(|at| now.duration_since(at) < MUTE_BOUNCE)
@@ -1376,19 +1421,42 @@ pub fn run(state: &Entity<SysMon>, settings: &Entity<Settings>, cx: &mut App) {
     // cadence, and its own turn on the background executor. The old
     // single loop ran every read back to back on one clock: a
     // panel-open scan (the stream dump, the Bluetooth device list)
-    // queued behind the full pass, and the fast AV pass — the OSD's
-    // and the keybinds' feedback path — waited behind all of it.
+    // queued behind the full pass, and the audio reads (the OSD's
+    // and the keybinds' feedback path) waited behind all of it.
     // See `pass_gates` for the consumer map.
-    spawn_av_pass(state.downgrade(), cx);
+    let (hints_tx, hints_rx) = smol::channel::bounded(1);
+    state.update(cx, |sysmon, _| {
+        sysmon.audio_hints = Some(hints_tx.clone());
+    });
+    crate::audio_events::spawn(hints_tx, cx);
+    spawn_audio_pass(state.downgrade(), hints_rx, cx);
+    spawn_brightness_pass(state.downgrade(), cx);
+    spawn_recording_pass(state.downgrade(), cx);
     spawn_system_pass(state.downgrade(), settings.clone(), cx);
-    spawn_media_pass(state.downgrade(), settings.clone(), cx);
-    spawn_profile_pass(state.downgrade(), settings.clone(), cx);
     spawn_network_pass(state.downgrade(), settings.clone(), cx);
-    spawn_bluetooth_pass(state.downgrade(), settings.clone(), cx);
     spawn_streams_pass(state.downgrade(), settings.clone(), cx);
     // the network state rides NM's own signals: the pass above keeps
     // the panel's AP scan and stands by as the fallback
     crate::nm::spawn(state.downgrade(), cx);
+    // Bluetooth has no pass: the watcher owns its state
+    let (refresh_tx, refresh_rx) = smol::channel::bounded(1);
+    state.update(cx, |sysmon, _| {
+        sysmon.bluetooth_refresh = Some(refresh_tx);
+    });
+    crate::bluez::spawn(state.downgrade(), refresh_rx, cx);
+    // nor does the power profile
+    let (profile_tx, profile_rx) = smol::channel::bounded(1);
+    state.update(cx, |sysmon, _| {
+        sysmon.profile_refresh = Some(profile_tx);
+    });
+    crate::power_profiles::spawn(state.downgrade(), profile_rx, cx);
+    // nor do the media players
+    // unbounded: a full channel may drop a read, but never a pick
+    let (media_tx, media_rx) = smol::channel::unbounded();
+    state.update(cx, |sysmon, _| {
+        sysmon.media_asks = Some(media_tx);
+    });
+    crate::media::spawn(state.downgrade(), media_rx, cx);
 }
 
 /// One subsystem tick's outcome.
@@ -1435,41 +1503,128 @@ where
     Tick::Read(cadence)
 }
 
-/// The AV pass: only what a keybind or a hardware key changes out
-/// from under the shell, plus the recording indicator (an
-/// unconditional consumer: the dot renders whenever a recorder runs,
-/// widget or not, so its /proc read never gates). The confirm gate
-/// lives here: a read that differs from the state repeats before it
-/// applies, and while one is pending the pass re-checks on the
-/// short timer.
-fn spawn_av_pass(state: gpui::WeakEntity<SysMon>, cx: &mut App) {
+/// The audio pass's next wait. Pure so the order has a test: a pending
+/// confirm outranks everything, and only a settled, readable state
+/// under live events earns the slow check.
+fn audio_wait(confirming: bool, since_hint: Duration, live: bool, readable: bool) -> Duration {
+    if confirming {
+        CONFIRM_RECHECK
+    } else if !live || since_hint < AUDIO_SETTLE {
+        FAST_INTERVAL
+    } else if !readable {
+        AUDIO_MISSING
+    } else {
+        AUDIO_HEARTBEAT
+    }
+}
+
+/// The audio pass: the default sink and source, read around each hint
+/// and on a slow check between them. The confirm gate lives here: a
+/// read that differs from the state repeats before it applies, and
+/// while one is pending the pass re-checks on the short timer. The
+/// reads run on the background executor, so a wedged PipeWire (they
+/// are bounded at 2s each) costs a tick and not the paint.
+fn spawn_audio_pass(
+    state: gpui::WeakEntity<SysMon>,
+    hints: smol::channel::Receiver<()>,
+    cx: &mut App,
+) {
     cx.spawn(async move |cx| {
+        let mut hinted_at = Instant::now();
         loop {
-            // the read is two wpctl spawns plus a /proc walk over
-            // every pid; it belongs on the background executor like
-            // every other pass's read, so a wedged PipeWire (the
-            // reads are bounded at 2s each) costs a poll tick and
-            // not the paint
-            let snapshot = cx.background_spawn(async move { refresh_av() }).await;
-            let Ok(sleep) = state.update(cx, |sysmon, cx| {
-                // recording has no confirm gate to race: a /proc
-                // read cannot fight user intent the way a wpctl
-                // write can
-                let recording_changed = sysmon.recording != snapshot.recording;
-                sysmon.recording = snapshot.recording.clone();
-                let moved = sysmon.absorb_av(&snapshot) || recording_changed;
-                if moved {
+            let read = cx
+                .background_spawn(async {
+                    AudioRead {
+                        volume: read_volume(),
+                        mic: read_mic(),
+                    }
+                })
+                .await;
+            let Ok(confirming) = state.update(cx, |sysmon, cx| {
+                if sysmon.absorb_audio(read) {
                     cx.notify();
                 }
-                if sysmon.av_confirming.is_some() {
-                    CONFIRM_RECHECK
-                } else {
-                    FAST_INTERVAL
+                sysmon.audio_confirming.is_some()
+            }) else {
+                break;
+            };
+            // one that arrived during the read, or the wait before it
+            if hints.try_recv().is_ok() {
+                hinted_at = Instant::now();
+            }
+            let wait = audio_wait(
+                confirming,
+                hinted_at.elapsed(),
+                crate::audio_events::live(),
+                read.volume.is_some() && read.mic.is_some(),
+            );
+            let timer = cx.background_executor().timer(wait);
+            if wait <= FAST_INTERVAL {
+                // already reading fast: hints extend the window but
+                // never shorten the wait, so a storm of them reads no
+                // faster than the poll does
+                timer.await;
+            } else {
+                let hinted = smol::future::or(async { hints.recv().await.is_ok() }, async {
+                    timer.await;
+                    false
+                })
+                .await;
+                if hinted {
+                    hinted_at = Instant::now();
+                }
+            }
+        }
+    })
+    .detach();
+}
+
+/// The brightness pass: a hardware key can change it from under the
+/// shell. Same confirm gate as audio, with its own pending read.
+fn spawn_brightness_pass(state: gpui::WeakEntity<SysMon>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            let read = cx.background_spawn(async { read_brightness() }).await;
+            let Ok(confirming) = state.update(cx, |sysmon, cx| {
+                if sysmon.absorb_brightness(read) {
+                    cx.notify();
+                }
+                sysmon.brightness_confirming.is_some()
+            }) else {
+                break;
+            };
+            let wait = if confirming {
+                CONFIRM_RECHECK
+            } else {
+                FAST_INTERVAL
+            };
+            cx.background_executor().timer(wait).await;
+        }
+    })
+    .detach();
+}
+
+/// The recording pass: never gated (the dot renders whenever a
+/// recorder runs, widget or not), and no confirm gate, since nothing
+/// the shell writes can race a /proc read.
+fn spawn_recording_pass(state: gpui::WeakEntity<SysMon>, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        loop {
+            let recording = cx.background_spawn(async { read_recording() }).await;
+            let wait = if recording.is_some() {
+                RECORDING_ACTIVE
+            } else {
+                RECORDING_IDLE
+            };
+            let Ok(()) = state.update(cx, |sysmon, cx| {
+                if sysmon.recording != recording {
+                    sysmon.recording = recording;
+                    cx.notify();
                 }
             }) else {
                 break;
             };
-            cx.background_executor().timer(sleep).await;
+            cx.background_executor().timer(wait).await;
         }
     })
     .detach();
@@ -1478,7 +1633,12 @@ fn spawn_av_pass(state: gpui::WeakEntity<SysMon>, cx: &mut App) {
 /// The system pass: the proc/sysfs and stat reads behind the sysinfo
 /// widgets and their panels. Histories push when the reading moved
 /// (the sparks advance on change, not on the clock); the entity
-/// stores the last reading for the compare.
+/// stores the last reading for the compare. Uptime and load make
+/// nearly every full reading a new one, and each repaints everything
+/// that observes the entity. So with only the battery widget to feed,
+/// just the battery is read, and only its own change repaints. Its
+/// history still takes a sample each tick, as it does beside the
+/// other readings.
 fn spawn_system_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>, cx: &mut App) {
     cx.spawn(async move |cx| {
         // the cpu usage sample is a diff against the previous
@@ -1486,11 +1646,25 @@ fn spawn_system_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>
         // and back out each pass
         let mut previous: Option<CpuSample> = None;
         loop {
-            let wanted = cx.update(|app| {
-                read_gates(&settings, app).system
-            });
-            if wanted {
-                let disk_mount = cx.update(|app| settings.read(app).sysinfo.disk_mount.clone());
+            let gates = cx.update(|app| read_gates(&settings, app));
+            if gates.battery && !gates.system {
+                let battery = cx.background_spawn(async { read_battery() }).await;
+                let Ok(()) = state.update(cx, |sysmon, cx| {
+                    if let Some(battery) = &battery {
+                        sysmon.push_battery_sample(battery);
+                    }
+                    if sysmon.battery != battery {
+                        sysmon.battery = battery;
+                        cx.notify();
+                    }
+                }) else {
+                    break;
+                };
+            } else if gates.system {
+                let (disk_mount, numbers) = cx.update(|app| {
+                    let settings = settings.read(app);
+                    (settings.sysinfo.disk_mount.clone(), settings.system_numbers())
+                });
                 let (reading, sample) = cx
                     .background_spawn(async move {
                         let usage = sample_cpu_usage(&mut previous);
@@ -1500,7 +1674,15 @@ fn spawn_system_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>
                     .await;
                 previous = sample;
                 let Ok(()) = state.update(cx, |sysmon, cx| {
+                    // a warning can come due with no new reading
+                    let before = sysmon.system_text(numbers);
+                    let battery_moved = sysmon.battery != reading.battery;
+                    sysmon.system_alerts =
+                        sysmon.alert_tracks.feed(reading.metrics(), Instant::now());
                     if sysmon.last_system.as_ref() == Some(&reading) {
+                        if sysmon.system_text(numbers) != before {
+                            cx.notify();
+                        }
                         return;
                     }
                     sysmon.last_system = Some(reading.clone());
@@ -1534,85 +1716,22 @@ fn spawn_system_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>
                         }
                     }
                     if let Some(battery) = &reading.battery {
-                        sysmon.battery_history.push(u32::from(battery.percent));
-                        if sysmon.battery_history.len() > HISTORY_LEN {
-                            sysmon.battery_history.remove(0);
-                        }
+                        sysmon.push_battery_sample(battery);
                     }
                     sysmon.ram = reading.ram;
                     sysmon.temp = reading.temp;
                     sysmon.disk = reading.disk;
-                    cx.notify();
+                    if gates.system_shown
+                        || battery_moved
+                        || sysmon.system_text(numbers) != before
+                    {
+                        cx.notify();
+                    }
                 }) else {
                     break;
                 };
             }
             cx.background_executor().timer(SYSTEM_INTERVAL).await;
-        }
-    })
-    .detach();
-}
-
-/// The media pass: playerctl's metadata, only while the bar's media
-/// widget is there to show it.
-fn spawn_media_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        loop {
-            let tick = pass_tick(
-                &state,
-                cx,
-                |app| {
-                    read_gates(&settings, app)
-                        .media
-                        .then(|| (PANEL_INTERVAL, ()))
-                },
-                |()| read_media(),
-                |sysmon, media, cx| {
-                    if sysmon.media != media {
-                        sysmon.media = media;
-                        cx.notify();
-                    }
-                },
-            )
-            .await;
-            match tick {
-                Tick::Gone => break,
-                Tick::Idle => cx.background_executor().timer(GATE_TICK).await,
-                Tick::Read(cadence) => cx.background_executor().timer(cadence).await,
-            }
-        }
-    })
-    .detach();
-}
-
-/// The power profile's pass: a keybind or a panel writes the state
-/// directly, so the poll only reconciles outside changes, on the
-/// slow clock.
-fn spawn_profile_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        loop {
-            let tick = pass_tick(
-                &state,
-                cx,
-                |app| {
-                    read_gates(&settings, app)
-                        .profile
-                        .then(|| (PROFILE_INTERVAL, ()))
-                },
-                |()| read_power_profile(),
-                |sysmon, profile, cx| {
-                    if sysmon.power_profile != profile {
-                        sysmon.power_profile = profile;
-                        cx.notify();
-                    }
-                },
-            )
-            .await;
-            match tick {
-                Tick::Gone => break,
-                Tick::Idle => cx.background_executor().timer(GATE_TICK).await,
-                Tick::Read(cadence) => cx.background_executor().timer(cadence).await,
-            }
         }
     })
     .detach();
@@ -1647,50 +1766,6 @@ fn spawn_network_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings
                 |sysmon, network, cx| {
                     if sysmon.network != network {
                         sysmon.network = network;
-                        cx.notify();
-                    }
-                },
-            )
-            .await;
-            match tick {
-                Tick::Gone => break,
-                Tick::Idle => cx.background_executor().timer(GATE_TICK).await,
-                Tick::Read(cadence) => {
-                    last_read = Some(Instant::now());
-                    cx.background_executor().timer(cadence).await;
-                }
-            }
-        }
-    })
-    .detach();
-}
-
-/// The Bluetooth pass, the same two cadences as the network's: the
-/// paired-device scan every tick while the panel is open, the
-/// adapter state on the slow clock for the widget and the settings
-/// applet.
-fn spawn_bluetooth_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        let mut last_read: Option<Instant> = None;
-        loop {
-            let idle_due = last_read.is_none_or(|at| at.elapsed() >= BLUETOOTH_IDLE);
-            let tick = pass_tick(
-                &state,
-                cx,
-                |app| {
-                    let gates = read_gates(&settings, app);
-                    if gates.bt_scan {
-                        Some((PANEL_INTERVAL, true))
-                    } else if gates.bluetooth && idle_due {
-                        Some((BLUETOOTH_IDLE, false))
-                    } else {
-                        None
-                    }
-                },
-                |scan_devices| read_bluetooth(scan_devices),
-                |sysmon, bluetooth, cx| {
-                    if sysmon.bluetooth != bluetooth {
-                        sysmon.bluetooth = bluetooth;
                         cx.notify();
                     }
                 },
@@ -1750,65 +1825,60 @@ fn spawn_streams_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings
 struct PassGates {
     /// cpu, cores, loadavg, uptime, ram, temp, disk, battery
     system: bool,
-    media: bool,
-    profile: bool,
+    /// something shows those readings in full, so each new one
+    /// repaints. The System widget does not: see `bar_text`.
+    system_shown: bool,
+    /// the battery widget: the battery alone, unless `system` is on
+    /// and already reads it
+    battery: bool,
     /// the network state, AP scan off
     network: bool,
     /// the Wi-Fi AP-and-saved scan: the panel's list
     wifi_scan: bool,
-    /// the Bluetooth adapter state
-    bluetooth: bool,
-    /// the paired-device scan
-    bt_scan: bool,
     /// the playback stream list
     streams: bool,
 }
 
 /// The sysmon-relevant panel kinds, the ones a pass's gate reads.
-const GATED_PANELS: [PanelKind; 10] = [
-    PanelKind::Settings,
+const GATED_PANELS: [PanelKind; 9] = [
+    PanelKind::QuickSettings,
     PanelKind::Volume,
-    PanelKind::PowerProfile,
+    PanelKind::System,
     PanelKind::Cpu,
     PanelKind::Ram,
     PanelKind::Temp,
     PanelKind::Disk,
     PanelKind::Battery,
     PanelKind::Wifi,
-    PanelKind::Bluetooth,
 ];
 
 fn pass_gates(placed: &[WidgetKind], open: &[PanelKind]) -> PassGates {
     let widget_placed = |kinds: &[WidgetKind]| kinds.iter().any(|kind| placed.contains(kind));
     let panel_open = |kind: PanelKind| open.contains(&kind);
+    let system_shown = widget_placed(&[
+        WidgetKind::Cpu,
+        WidgetKind::Ram,
+        WidgetKind::Temp,
+        WidgetKind::Disk,
+    ]) || [
+        PanelKind::System,
+        PanelKind::Cpu,
+        PanelKind::Ram,
+        PanelKind::Temp,
+        PanelKind::Disk,
+        PanelKind::Battery,
+    ]
+    .iter()
+    .any(|kind| panel_open(*kind));
     PassGates {
-        system: widget_placed(&[
-            WidgetKind::Cpu,
-            WidgetKind::Ram,
-            WidgetKind::Temp,
-            WidgetKind::Disk,
-            WidgetKind::Battery,
-        ]) || [
-            PanelKind::Cpu,
-            PanelKind::Ram,
-            PanelKind::Temp,
-            PanelKind::Disk,
-            PanelKind::Battery,
-        ]
-        .iter()
-        .any(|kind| panel_open(*kind)),
-        media: widget_placed(&[WidgetKind::Media]),
-        profile: widget_placed(&[WidgetKind::PowerProfile])
-            || panel_open(PanelKind::PowerProfile)
-            || panel_open(PanelKind::Settings),
-        network: widget_placed(&[WidgetKind::Internet, WidgetKind::Vpn])
-            || panel_open(PanelKind::Settings)
+        system: system_shown || widget_placed(&[WidgetKind::System]),
+        system_shown,
+        battery: widget_placed(&[WidgetKind::Battery, WidgetKind::Status])
+            || panel_open(PanelKind::QuickSettings),
+        network: widget_placed(&[WidgetKind::Internet, WidgetKind::Vpn, WidgetKind::Status])
+            || panel_open(PanelKind::QuickSettings)
             || panel_open(PanelKind::Wifi),
         wifi_scan: panel_open(PanelKind::Wifi),
-        bluetooth: widget_placed(&[WidgetKind::Bluetooth])
-            || panel_open(PanelKind::Bluetooth)
-            || panel_open(PanelKind::Settings),
-        bt_scan: panel_open(PanelKind::Bluetooth),
         streams: panel_open(PanelKind::Volume),
     }
 }
@@ -1818,22 +1888,16 @@ fn pass_gates(placed: &[WidgetKind], open: &[PanelKind]) -> PassGates {
 /// the main-thread hop to fill them.
 fn read_gates(settings: &Entity<Settings>, cx: &mut App) -> PassGates {
     let placed = settings.read(cx).placed_builtin_kinds();
-    let opened: Vec<PanelKind> = GATED_PANELS
+    let mut opened: Vec<PanelKind> = GATED_PANELS
         .iter()
         .copied()
         .filter(|kind| is_open(kind, cx))
         .collect();
+    // the same list, as a page inside quick settings
+    if opened.contains(&PanelKind::QuickSettings) && crate::quick_panel::wifi_list_shown(cx) {
+        opened.push(PanelKind::Wifi);
+    }
     pass_gates(&placed, &opened)
-}
-
-/// One poll read of the audio and brightness trio plus the recording
-/// dot: the fast pass's bundle.
-#[derive(Clone, Debug, Default, PartialEq)]
-struct Snapshot {
-    volume: Option<Volume>,
-    mic: Option<Mic>,
-    brightness: Option<Brightness>,
-    recording: Option<RecordingState>,
 }
 
 /// One poll read of the system stats: the sysinfo widgets' inputs,
@@ -1847,7 +1911,23 @@ struct SystemReading {
     uptime: Option<u64>,
     ram: Option<Ram>,
     temp: Option<u32>,
+    /// Where the temperature warns.
+    temp_limit: u32,
     disk: Option<Disk>,
+}
+
+impl SystemReading {
+    /// The System widget's readings and their limits, in
+    /// `Metric::ALL`'s order.
+    fn metrics(&self) -> [Option<(u32, u32)>; 4] {
+        let percent = |value: u32| (value, crate::system_alert::PERCENT_LIMIT);
+        [
+            self.temp.map(|temp| (temp, self.temp_limit)),
+            self.ram.as_ref().map(|ram| percent(u32::from(ram.percent))),
+            self.disk.as_ref().map(|disk| percent(u32::from(disk.percent))),
+            self.cpu.map(|usage| percent((usage * 100.).round() as u32)),
+        ]
+    }
 }
 
 /// The system pass's read: proc/sysfs walks and one stat per disk.
@@ -1863,64 +1943,91 @@ fn refresh_system(disk_mount: std::path::PathBuf, usage: Option<CpuUsage>) -> Sy
         uptime: read_uptime(),
         ram: read_ram(),
         temp: read_cpu_temp(),
+        // after the read, which is what finds the sensor
+        temp_limit: cpu_temp_limit(),
         disk: read_disk(&disk_mount),
     }
 }
 
-/// The fast pass: only what a keybind or a hardware key changes out
-/// from under the shell, plus the recording indicator (an
-/// unconditional consumer: the dot renders whenever a recorder runs,
-/// widget or not, so its /proc read never gates).
-fn refresh_av() -> Snapshot {
-    Snapshot {
-        volume: read_volume(),
-        mic: read_mic(),
-        brightness: read_brightness(),
-        recording: read_recording(),
-        ..Default::default()
+impl SysMon {
+    /// What the System widget writes beside its icon.
+    pub fn system_text(&self, numbers: bool) -> Vec<(String, bool)> {
+        crate::system_alert::bar_text(
+            &self.system_alerts,
+            self.cpu.map(|usage| (usage * 100.).round() as u32),
+            self.ram.as_ref().map(|ram| u32::from(ram.percent)),
+            numbers,
+        )
+    }
+
+    fn push_battery_sample(&mut self, battery: &Battery) {
+        self.battery_history.push(u32::from(battery.percent));
+        if self.battery_history.len() > HISTORY_LEN {
+            self.battery_history.remove(0);
+        }
+    }
+
+    /// Ask the audio pass to look again. A full channel already says
+    /// so.
+    fn hint_audio(&self) {
+        if let Some(hints) = &self.audio_hints {
+            let _ = hints.try_send(());
+        }
+    }
+
+    /// Whether one of our own requests is still landing: its
+    /// optimistic write is the truth until then, so reads wait.
+    fn request_landing(&self) -> bool {
+        self.av_request_at
+            .is_some_and(|at| at.elapsed() < REQUEST_LANDING)
+    }
+
+    /// Apply an audio read. One that differs from the state must be
+    /// confirmed by the next read before it counts: around a routing
+    /// change WirePlumber's defaults flap, and one transient read
+    /// showed the sink muted when only the mic had moved, toasting the
+    /// wrong card twice. Reports whether the state moved.
+    fn absorb_audio(&mut self, read: AudioRead) -> bool {
+        if self.request_landing() {
+            return false;
+        }
+        let state = AudioRead {
+            volume: self.volume,
+            mic: self.mic,
+        };
+        if !confirmed(&mut self.audio_confirming, state, read) {
+            return false;
+        }
+        self.volume = read.volume;
+        self.mic = read.mic;
+        true
+    }
+
+    /// Apply a brightness read, under the same two rules.
+    fn absorb_brightness(&mut self, read: Option<Brightness>) -> bool {
+        if self.request_landing() {
+            return false;
+        }
+        if !confirmed(&mut self.brightness_confirming, self.brightness, read) {
+            return false;
+        }
+        self.brightness = read;
+        true
     }
 }
 
-impl SysMon {
-    /// The poll's apply for the audio and brightness trio. A read that
-    /// differs from the state must be confirmed by the next read before
-    /// it counts: around a routing change WirePlumber's defaults flap,
-    /// and one transient read showed the sink muted when only the mic
-    /// had moved, toasting the wrong card twice. Our own requests are
-    /// above this: while one is landing the trio is left alone.
-    /// Reports whether the state moved.
-    fn absorb_av(&mut self, snapshot: &Snapshot) -> bool {
-        let busy = self
-            .av_request_at
-            .map(|at| at.elapsed() < REQUEST_LANDING)
-            .unwrap_or(false);
-        if busy {
-            return false;
-        }
-        let read = AvRead {
-            volume: snapshot.volume,
-            mic: snapshot.mic,
-            brightness: snapshot.brightness,
-        };
-        let state = AvRead {
-            volume: self.volume,
-            mic: self.mic,
-            brightness: self.brightness,
-        };
-        if read == state {
-            self.av_confirming = None;
-            return false;
-        }
-        // a differing read must repeat before it applies
-        if self.av_confirming.replace(read) == Some(read) {
-            self.av_confirming = None;
-            self.volume = read.volume;
-            self.mic = read.mic;
-            self.brightness = read.brightness;
-            return true;
-        }
-        false
+/// The confirm gate (ADR-0009): true when `read` differs from `state`
+/// and repeats the read before it.
+fn confirmed<T: Copy + PartialEq>(pending: &mut Option<T>, state: T, read: T) -> bool {
+    if read == state {
+        *pending = None;
+        return false;
     }
+    if pending.replace(read) == Some(read) {
+        *pending = None;
+        return true;
+    }
+    false
 }
 
 pub fn set_volume(percent: u8) -> anyhow::Result<()> {
@@ -1999,63 +2106,8 @@ pub fn change_brightness(percent_delta: i32) -> anyhow::Result<()> {
     set_brightness(new)
 }
 
-pub fn play_pause() -> anyhow::Result<()> {
-    playerctl(["play-pause"])
-}
-
-pub fn next_track() -> anyhow::Result<()> {
-    playerctl(["next"])
-}
-
-pub fn previous_track() -> anyhow::Result<()> {
-    playerctl(["previous"])
-}
-
-pub fn stop_track() -> anyhow::Result<()> {
-    playerctl(["stop"])
-}
-
-fn playerctl<const N: usize>(args: [&str; N]) -> anyhow::Result<()> {
-    let output = timed_output("playerctl", &args, 5)?;
-    anyhow::ensure!(output.status.success(), "playerctl {args:?} failed");
-    Ok(())
-}
-
-fn read_media() -> Option<MediaState> {
-    let output = timed_output(
-        "playerctl",
-        &[
-            "metadata",
-            "--format",
-            "{{status}}\t{{player}}\t{{artist}}\t{{title}}",
-        ],
-        5,
-    )
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    parse_playerctl_metadata(&String::from_utf8_lossy(&output.stdout))
-}
-
-// `playerctl metadata --format` with the four template fields separated by
-// tabs; the active player is whatever playerctl targets by default
-fn parse_playerctl_metadata(text: &str) -> Option<MediaState> {
-    let line = text.lines().next()?;
-    let mut fields = line.splitn(4, '\t');
-    let status = parse_playback(fields.next()?)?;
-    let player = fields.next()?.to_string();
-    let artist = fields.next()?.to_string();
-    let title = fields.next()?.to_string();
-    Some(MediaState {
-        player,
-        status,
-        artist,
-        title,
-    })
-}
-
-fn parse_playback(status: &str) -> Option<Playback> {
+/// MPRIS's PlaybackStatus words.
+pub(crate) fn parse_playback(status: &str) -> Option<Playback> {
     match status.trim() {
         "Playing" => Some(Playback::Playing),
         "Paused" => Some(Playback::Paused),
@@ -2070,114 +2122,6 @@ pub fn set_bluetooth_power(enabled: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn read_bluetooth(scan_devices: bool) -> Option<BluetoothState> {
-    let show = timed_output("bluetoothctl", &["show"], 10).ok()?;
-    if !show.status.success() {
-        return None;
-    }
-    let enabled = String::from_utf8_lossy(&show.stdout)
-        .lines()
-        .any(|line| line.trim().starts_with("Powered:") && line.contains("yes"));
-
-    let mut devices = Vec::new();
-    if enabled {
-        // panel open: the full picture, every known device with its
-        // info block. Panel closed: the bar widget needs only who is
-        // connected, and that is one cheap call instead of N+1.
-        if scan_devices {
-            if let Ok(list) = timed_output("bluetoothctl", &["devices"], 10)
-                && list.status.success()
-            {
-                // "Device XX:XX:XX:XX:XX:XX Alias" for every known device,
-                // paired and (after a discovery scan) nearby-unpaired
-                for line in String::from_utf8_lossy(&list.stdout).lines() {
-                    let Some((_, rest)) = line.trim().split_once("Device ") else {
-                        continue;
-                    };
-                    let Some((mac, alias)) = rest.split_once(' ') else {
-                        continue;
-                    };
-                    if let Some(device) = read_device_info(mac.trim(), alias.trim()) {
-                        devices.push(device);
-                    }
-                }
-            }
-            devices.sort_by(|a, b| {
-                b.connected
-                    .cmp(&a.connected)
-                    .then(b.paired.cmp(&a.paired))
-                    .then(a.alias.to_lowercase().cmp(&b.alias.to_lowercase()))
-            });
-        } else if let Ok(connected) = timed_output("bluetoothctl", &["devices", "Connected"], 10)
-            && connected.status.success()
-        {
-            for line in String::from_utf8_lossy(&connected.stdout).lines() {
-                let Some((_, rest)) = line.trim().split_once("Device ") else {
-                    continue;
-                };
-                let Some((mac, alias)) = rest.split_once(' ') else {
-                    continue;
-                };
-                devices.push(BluetoothDevice {
-                    mac: mac.trim().to_string(),
-                    alias: alias.trim().to_string(),
-                    connected: true,
-                    paired: true,
-                    trusted: true,
-                    battery: None,
-                });
-            }
-        }
-    }
-    Some(BluetoothState { enabled, devices })
-}
-
-/// One device's `bluetoothctl info` block: the connected/paired/
-/// trusted trio and the battery line when the device reports one.
-/// Bounded by `timeout` like the acts, and short: this runs once per
-/// known device, sequentially, inside the poll the panel awaits, so a
-/// five-second ceiling keeps ten paired devices from holding the poll
-/// for a minute.
-fn read_device_info(mac: &str, alias: &str) -> Option<BluetoothDevice> {
-    let output = timed_output("bluetoothctl", &["info", mac], 5).ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    Some(parse_device_info(
-        mac.to_string(),
-        alias.to_string(),
-        &String::from_utf8_lossy(&output.stdout),
-    ))
-}
-
-fn parse_device_info(mac: String, alias: String, text: &str) -> BluetoothDevice {
-    let mut device = BluetoothDevice {
-        mac,
-        alias,
-        connected: false,
-        paired: false,
-        trusted: false,
-        battery: None,
-    };
-    for line in text.lines() {
-        let line = line.trim();
-        if let Some(value) = line.strip_prefix("Connected:") {
-            device.connected = value.trim() == "yes";
-        } else if let Some(value) = line.strip_prefix("Paired:") {
-            device.paired = value.trim() == "yes";
-        } else if let Some(value) = line.strip_prefix("Trusted:") {
-            device.trusted = value.trim() == "yes";
-        } else if line.starts_with("Battery Percentage:") {
-            // "Battery Percentage: 0x50 (80)"
-            device.battery = line
-                .rsplit('(')
-                .next()
-                .and_then(|inner| inner.trim_end_matches(')').trim().parse().ok());
-        }
-    }
-    device
-}
-
 /// The acts the Bluetooth panel's rows ask for, each one
 /// `bluetoothctl` verb bounded by `timeout` so a hanging device can't
 /// wedge the worker.
@@ -2186,8 +2130,12 @@ pub enum BluetoothAct {
     Connect,
     Disconnect,
     /// Pair, then trust, then connect: a paired-but-untrusted device
-    /// waits for permission, so the panel never leaves one behind.
+    /// waits for permission, so the panel says so if the trust fails.
     Pair,
+    /// Let a paired device connect without asking. Only ever a
+    /// person's press: the panel never trusts an already paired device
+    /// by itself.
+    Trust,
     /// Unpair and forget.
     Remove,
 }
@@ -2206,13 +2154,19 @@ impl BluetoothAct {
             BluetoothAct::Pair => {
                 let status = timed_output("bluetoothctl", &["pair", mac], 20)?.status;
                 anyhow::ensure!(status.success(), "pairing failed");
-                if let Ok(trust) = timed_output("bluetoothctl", &["trust", mac], 10)
-                    && !trust.status.success()
-                {
-                    log::info!("bluetooth: trust after pair failed for {mac}");
+                // both always run, and a command that could not run or
+                // timed out is as much a failure as one that said no
+                let trusted = timed_output("bluetoothctl", &["trust", mac], 10)
+                    .is_ok_and(|output| output.status.success());
+                let connected = timed_output("bluetoothctl", &["connect", mac], 15)
+                    .is_ok_and(|output| output.status.success());
+                if let Some(error) = pair_error(trusted, connected) {
+                    anyhow::bail!(error);
                 }
-                let status = timed_output("bluetoothctl", &["connect", mac], 15)?.status;
-                anyhow::ensure!(status.success(), "paired, but connect failed");
+            }
+            BluetoothAct::Trust => {
+                let status = timed_output("bluetoothctl", &["trust", mac], 10)?.status;
+                anyhow::ensure!(status.success(), "trust failed");
             }
             BluetoothAct::Remove => {
                 let status = timed_output("bluetoothctl", &["remove", mac], 10)?.status;
@@ -2220,6 +2174,16 @@ impl BluetoothAct {
             }
         }
         Ok(())
+    }
+}
+
+/// What the panel says about a pairing whose later steps went wrong.
+fn pair_error(trusted: bool, connected: bool) -> Option<&'static str> {
+    match (trusted, connected) {
+        (true, true) => None,
+        (true, false) => Some("paired, but connect failed"),
+        (false, true) => Some("paired and connected, but trust failed"),
+        (false, false) => Some("paired, but trust and connect failed"),
     }
 }
 
@@ -2405,20 +2369,6 @@ fn read_wifi_radio() -> Option<bool> {
 pub fn set_wifi_radio(enabled: bool) -> anyhow::Result<()> {
     let output = timed_output("nmcli", &["radio", "wifi", if enabled { "on" } else { "off" }], 10)?;
     anyhow::ensure!(output.status.success(), "nmcli radio wifi failed");
-    Ok(())
-}
-
-fn read_power_profile() -> Option<PowerProfile> {
-    let output = timed_output("powerprofilesctl", &["get"], 5).ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    PowerProfile::parse(&String::from_utf8_lossy(&output.stdout))
-}
-
-pub fn set_power_profile(profile: PowerProfile) -> anyhow::Result<()> {
-    let output = timed_output("powerprofilesctl", &["set", profile.as_str()], 10)?;
-    anyhow::ensure!(output.status.success(), "powerprofilesctl set failed");
     Ok(())
 }
 
@@ -2610,8 +2560,7 @@ fn read_streams() -> Vec<Stream> {
 }
 
 fn read_volume() -> Option<Volume> {
-    // the fast pass reads this every 500 ms: the bound is what keeps a
-    // wedged PipeWire from freezing the single serial poll task
+    // the bound keeps a wedged PipeWire from holding the audio pass
     let output = timed_output("wpctl", &["get-volume", "@DEFAULT_AUDIO_SINK@"], 2).ok()?;
     if !output.status.success() {
         return None;
@@ -2668,7 +2617,8 @@ fn parse_meminfo(text: &str) -> Option<Ram> {
 static CPU_SENSOR: Mutex<Option<CpuSensor>> = Mutex::new(None);
 
 enum CpuSensor {
-    Found(PathBuf),
+    /// The sensor, and the temperature to warn at.
+    Found(PathBuf, u32),
     /// No sensor answered; re-probe no faster than the retry clock.
     Absent(Instant),
 }
@@ -2678,7 +2628,7 @@ const CPU_SENSOR_RETRY: Duration = Duration::from_secs(60);
 fn read_cpu_temp() -> Option<u32> {
     let mut resolved = CPU_SENSOR.lock().ok()?;
     match &*resolved {
-        Some(CpuSensor::Found(path)) => {
+        Some(CpuSensor::Found(path, _)) => {
             if let Some(temp) = kuma_platform::sysfs::read_temp_input(path) {
                 return Some(temp);
             }
@@ -2698,8 +2648,22 @@ fn read_cpu_temp() -> Option<u32> {
         return None;
     };
     let temp = kuma_platform::sysfs::read_temp_input(&path);
-    *resolved = Some(CpuSensor::Found(path));
+    // the limits sit beside the reading: temp1_input, temp1_max
+    let named = ["max", "crit"].map(|limit| {
+        let input = path.to_str()?.strip_suffix("input")?;
+        kuma_platform::sysfs::read_temp_input(std::path::Path::new(&format!("{input}{limit}")))
+    });
+    let limit = crate::system_alert::temp_limit(&named);
+    *resolved = Some(CpuSensor::Found(path, limit));
     temp
+}
+
+/// Where the CPU's temperature warns, for the sensor last read.
+fn cpu_temp_limit() -> u32 {
+    match CPU_SENSOR.lock().as_deref() {
+        Ok(Some(CpuSensor::Found(_, limit))) => *limit,
+        _ => crate::system_alert::TEMP_LIMIT,
+    }
 }
 
 
@@ -2839,6 +2803,16 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_pairing_reports_each_step_that_failed() {
+        assert_eq!(pair_error(true, true), None);
+        // a failed trust is never hidden by a connect that worked, nor
+        // by one that failed too
+        assert!(pair_error(false, true).unwrap().contains("trust failed"));
+        assert!(pair_error(false, false).unwrap().contains("trust and connect"));
+        assert_eq!(pair_error(true, false), Some("paired, but connect failed"));
+    }
+
+    #[test]
     fn absolute_writes_collapse_into_the_newest() {
         let mut pending = Vec::new();
         coalesce_request(&mut pending, AvRequest::Volume(VolumeRequest::Set(20), None));
@@ -2918,51 +2892,91 @@ mod tests {
         // no widgets placed, no panels open: nothing scans
         let gates = pass_gates(&[], &[]);
         assert!(!gates.system);
-        assert!(!gates.media);
-        assert!(!gates.profile);
         assert!(!gates.network);
         assert!(!gates.wifi_scan);
-        assert!(!gates.bluetooth);
-        assert!(!gates.bt_scan);
         assert!(!gates.streams);
 
         // each subsystem's own widget wakes it and nothing else
+        let gates = pass_gates(&[WidgetKind::Internet], &[]);
+        assert!(gates.network);
+        assert!(!gates.system && !gates.battery && !gates.streams);
+
+        // media has no pass: its widget wakes none
         let gates = pass_gates(&[WidgetKind::Media], &[]);
-        assert!(gates.media);
-        assert!(!gates.system && !gates.profile && !gates.network && !gates.bluetooth);
+        assert_eq!(gates, PassGates::default());
 
         // the dead-widget gate is dead: with no widget placed at all,
-        // the settings applet keeps profile, network, and bluetooth
-        // state fed (the OSD's profile card rides the keybind's own
+        // quick settings keeps the battery and network state
+        // fed (the OSD's profile card rides the keybind's own
         // state write, so it needs no gate)
-        let opened = [PanelKind::Settings];
+        let opened = [PanelKind::QuickSettings];
         let gates = pass_gates(&[], &opened);
-        assert!(gates.profile && gates.network && gates.bluetooth);
-        assert!(!gates.system && !gates.media && !gates.streams);
-        assert!(!gates.wifi_scan && !gates.bt_scan);
+        assert!(gates.network && gates.battery);
+        assert!(!gates.system && !gates.streams);
+        assert!(!gates.wifi_scan);
 
-        // the wifi panel gets the AP scan; the bluetooth panel gets
-        // the device scan, and neither borrows the other's
+        // the wifi panel gets the AP scan
         let opened = [PanelKind::Wifi];
         let gates = pass_gates(&[], &opened);
         assert!(gates.network && gates.wifi_scan);
-        assert!(!gates.bt_scan && !gates.bluetooth);
-        let opened = [PanelKind::Bluetooth];
-        let gates = pass_gates(&[], &opened);
-        assert!(gates.bluetooth && gates.bt_scan);
-        assert!(!gates.wifi_scan && !gates.network);
+
+        // bluetooth has no pass: its widget and panel wake none
+        let gates = pass_gates(&[WidgetKind::Bluetooth], &[PanelKind::Bluetooth]);
+        assert_eq!(gates, PassGates::default());
 
         // the volume panel drives the streams scan alone
         let opened = [PanelKind::Volume];
         let gates = pass_gates(&[], &opened);
         assert!(gates.streams);
-        assert!(!gates.system && !gates.media && !gates.profile && !gates.network);
+        assert!(!gates.system && !gates.network);
+
+        // the status button needs the network and the battery alone
+        let gates = pass_gates(&[WidgetKind::Status], &[]);
+        assert!(gates.network && gates.battery);
+        assert!(!gates.system && !gates.wifi_scan && !gates.streams);
+
+        // the System widget wakes the readings without showing each
+        // one; its panel, or a widget that does, shows them all
+        let gates = pass_gates(&[WidgetKind::System], &[]);
+        assert!(gates.system && !gates.system_shown);
+        let gates = pass_gates(&[WidgetKind::System], &[PanelKind::System]);
+        assert!(gates.system && gates.system_shown);
+        let gates = pass_gates(&[WidgetKind::System, WidgetKind::Ram], &[]);
+        assert!(gates.system && gates.system_shown);
 
         // a sysinfo panel stands in for its widget
         let opened = [PanelKind::Cpu];
         let gates = pass_gates(&[], &opened);
         assert!(gates.system);
-        assert!(!gates.media && !gates.streams && !gates.profile);
+        assert!(!gates.streams);
+
+        // the battery widget alone wants the battery alone; its panel,
+        // or any other sysinfo widget, wants the full reading
+        let gates = pass_gates(&[WidgetKind::Battery], &[]);
+        assert!(gates.battery && !gates.system);
+        let gates = pass_gates(&[WidgetKind::Battery], &[PanelKind::Battery]);
+        assert!(gates.system);
+        let gates = pass_gates(&[WidgetKind::Battery, WidgetKind::Ram], &[]);
+        assert!(gates.system);
+    }
+
+    #[test]
+    fn the_battery_history_keeps_its_cap() {
+        let mut sysmon = SysMon::default();
+        for percent in 0..=HISTORY_LEN {
+            sysmon.push_battery_sample(&Battery {
+                percent: (percent % 100) as u8,
+                charging: false,
+                on_ac: false,
+            });
+        }
+        assert_eq!(sysmon.battery_history.len(), HISTORY_LEN);
+        // the oldest sample left, the newest is last
+        assert_eq!(sysmon.battery_history[0], 1);
+        assert_eq!(
+            sysmon.battery_history.last(),
+            Some(&((HISTORY_LEN % 100) as u32))
+        );
     }
 
     #[test]
@@ -2996,34 +3010,6 @@ mod tests {
             .map(|(name, _)| name.to_string())
             .collect();
         assert_eq!(saved, vec!["HomeNet", "SSID with spaces"]);
-    }
-
-    #[test]
-    fn bluetoothctl_info_block_parses() {
-        let text = "Device 1A:2B:3C:4D:5E:6E Headphones\n\
-                    \tName: Headphones\n\
-                    \tPaired: yes\n\
-                    \tTrusted: yes\n\
-                    \tConnected: yes\n\
-                    \tBattery Percentage: 0x50 (80)\n";
-        let device = parse_device_info(
-            "1A:2B:3C:4D:5E:6E".to_string(),
-            "Headphones".to_string(),
-            text,
-        );
-        assert!(device.connected && device.paired && device.trusted);
-        assert_eq!(device.battery, Some(80));
-    }
-
-    #[test]
-    fn bluetoothctl_info_without_battery_parses() {
-        let text = "Device 1A:2B:3C:4D:5E:6E Mouse\n\
-                    \tPaired: no\n\
-                    \tTrusted: no\n\
-                    \tConnected: no\n";
-        let device = parse_device_info("mac".to_string(), "Mouse".to_string(), text);
-        assert!(!device.connected && !device.paired && !device.trusted);
-        assert_eq!(device.battery, None);
     }
 
     #[test]
@@ -3305,36 +3291,7 @@ mod tests {
     }
 
     #[test]
-    fn playerctl_metadata_parses_tab_separated_fields() {
-        assert_eq!(
-            parse_playerctl_metadata("Playing\tfirefox\tNirvana\tCome As You Are\n"),
-            Some(MediaState {
-                player: "firefox".into(),
-                status: Playback::Playing,
-                artist: "Nirvana".into(),
-                title: "Come As You Are".into(),
-            })
-        );
-        // empty artist leaves adjacent tabs; title may itself contain tabs
-        assert_eq!(
-            parse_playerctl_metadata("Paused\tmpv\t\tBlues \t Brothers\n"),
-            Some(MediaState {
-                player: "mpv".into(),
-                status: Playback::Paused,
-                artist: String::new(),
-                title: "Blues \t Brothers".into(),
-            })
-        );
-        // unknown status or a missing field is no player at all
-        assert_eq!(parse_playerctl_metadata("Bogus\tfirefox\t\ttitle"), None);
-        assert_eq!(parse_playerctl_metadata("Playing\tfirefox\tartist"), None);
-        // no players found prints to stderr and exits nonzero, so empty
-        // stdout never reaches here, but garbage must not panic either way
-        assert_eq!(parse_playerctl_metadata(""), None);
-    }
-
-    #[test]
-    fn playback_status_maps_playerctl_strings() {
+    fn playback_status_maps_mpris_words() {
         assert_eq!(parse_playback("Playing"), Some(Playback::Playing));
         assert_eq!(parse_playback("Paused\n"), Some(Playback::Paused));
         assert_eq!(parse_playback("Stopped"), Some(Playback::Stopped));
@@ -3364,17 +3321,17 @@ mod tests {
     }
 
     #[test]
-    fn power_profile_parses_powerprofilesctl_output() {
+    fn power_profile_parses_the_daemons_names() {
         assert_eq!(
-            PowerProfile::parse("balanced\n"),
+            PowerProfile::parse("balanced"),
             Some(PowerProfile::Balanced)
         );
         assert_eq!(
-            PowerProfile::parse("performance\n"),
+            PowerProfile::parse("performance"),
             Some(PowerProfile::Performance)
         );
         assert_eq!(
-            PowerProfile::parse("power-saver\n"),
+            PowerProfile::parse("power-saver"),
             Some(PowerProfile::PowerSaver)
         );
         assert_eq!(PowerProfile::parse("nonsense"), None);
@@ -3387,53 +3344,97 @@ mod tests {
 
     #[test]
     fn the_poll_confirms_a_change_before_it_counts() {
-        let mut sysmon = SysMon::default();
-        sysmon.volume = Some(Volume {
-            percent: 50,
-            muted: false,
-        });
-        sysmon.mic = Some(Mic { muted: true, percent: 42 });
-        // a garbage read (the sink shows the mic's mute during a
-        // routing flap): stored, not applied
-        let garbage = Snapshot {
-            volume: Some(Volume {
-                percent: 71,
-                muted: true,
-            }),
-            mic: Some(Mic { muted: true, percent: 42 }),
-            ..Default::default()
-        };
-        assert!(!sysmon.absorb_av(&garbage));
-        assert_eq!(
-            sysmon.volume,
-            Some(Volume {
-                percent: 50,
-                muted: false
-            })
-        );
-        // the garbage is gone on the next read: discarded quietly
-        let calm = Snapshot {
+        let calm = AudioRead {
             volume: Some(Volume {
                 percent: 50,
                 muted: false,
             }),
             mic: Some(Mic { muted: true, percent: 42 }),
-            ..Default::default()
         };
-        assert!(!sysmon.absorb_av(&calm));
-        assert_eq!(
-            sysmon.volume,
-            Some(Volume {
-                percent: 50,
-                muted: false
-            })
-        );
+        let mut sysmon = SysMon::default();
+        sysmon.volume = calm.volume;
+        sysmon.mic = calm.mic;
+        // a garbage read (the sink shows the mic's mute during a
+        // routing flap): stored, not applied
+        let garbage = AudioRead {
+            volume: Some(Volume {
+                percent: 71,
+                muted: true,
+            }),
+            ..calm
+        };
+        assert!(!sysmon.absorb_audio(garbage));
+        assert_eq!(sysmon.volume, calm.volume);
+        // the garbage is gone on the next read: discarded quietly
+        assert!(!sysmon.absorb_audio(calm));
+        assert_eq!(sysmon.volume, calm.volume);
+        assert!(sysmon.audio_confirming.is_none());
         // a real change repeats and then applies
-        let mut real = calm;
-        real.mic = Some(Mic { muted: false, percent: 42 });
-        assert!(!sysmon.absorb_av(&real));
-        assert_eq!(sysmon.mic, Some(Mic { muted: true, percent: 42 }));
-        assert!(sysmon.absorb_av(&real));
-        assert_eq!(sysmon.mic, Some(Mic { muted: false, percent: 42 }));
+        let real = AudioRead {
+            mic: Some(Mic { muted: false, percent: 42 }),
+            ..calm
+        };
+        assert!(!sysmon.absorb_audio(real));
+        assert_eq!(sysmon.mic, calm.mic);
+        assert!(sysmon.absorb_audio(real));
+        assert_eq!(sysmon.mic, real.mic);
+    }
+
+    #[test]
+    fn audio_and_brightness_confirm_apart() {
+        let mut sysmon = SysMon::default();
+        let audio = AudioRead {
+            volume: Some(Volume {
+                percent: 30,
+                muted: false,
+            }),
+            mic: None,
+        };
+        let brightness = Some(Brightness { percent: 80 });
+        // each is the other's neighbor, never its second vote or its
+        // reset
+        assert!(!sysmon.absorb_audio(audio));
+        assert!(!sysmon.absorb_brightness(brightness));
+        assert!(sysmon.absorb_audio(audio));
+        assert!(sysmon.absorb_brightness(brightness));
+        assert_eq!(sysmon.brightness, brightness);
+        // a backlight going away is a change that confirms like any
+        assert!(!sysmon.absorb_brightness(None));
+        assert!(sysmon.absorb_brightness(None));
+        assert_eq!(sysmon.brightness, None);
+    }
+
+    #[test]
+    fn reads_wait_while_a_request_lands() {
+        let mut sysmon = SysMon::default();
+        sysmon.av_request_at = Some(Instant::now());
+        let read = AudioRead {
+            volume: Some(Volume {
+                percent: 30,
+                muted: false,
+            }),
+            mic: None,
+        };
+        assert!(!sysmon.absorb_audio(read));
+        assert!(sysmon.audio_confirming.is_none());
+        assert!(!sysmon.absorb_brightness(Some(Brightness { percent: 80 })));
+        assert!(sysmon.brightness_confirming.is_none());
+    }
+
+    #[test]
+    fn only_a_settled_audio_state_earns_the_slow_check() {
+        let settled = AUDIO_SETTLE;
+        let fresh = AUDIO_SETTLE - Duration::from_millis(1);
+        assert_eq!(audio_wait(false, settled, true, true), AUDIO_HEARTBEAT);
+        assert_eq!(audio_wait(false, settled, true, false), AUDIO_MISSING);
+        // a hint keeps it fast through the routing flap, readable or
+        // not
+        assert_eq!(audio_wait(false, fresh, true, true), FAST_INTERVAL);
+        assert_eq!(audio_wait(false, fresh, true, false), FAST_INTERVAL);
+        // no events: the poll, always
+        assert_eq!(audio_wait(false, settled, false, true), FAST_INTERVAL);
+        // a pending confirm wins over all of it
+        assert_eq!(audio_wait(true, settled, true, true), CONFIRM_RECHECK);
+        assert_eq!(audio_wait(true, fresh, false, false), CONFIRM_RECHECK);
     }
 }

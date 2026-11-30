@@ -74,6 +74,19 @@ pub fn decode_bytes(bytes: &[u8]) -> Option<gpui::RenderImage> {
     Some(render_image(image.to_rgba8()))
 }
 
+/// Decode bytes in memory, downscaled to the bounds and converted.
+pub fn decode_bytes_fit(
+    bytes: &[u8],
+    max_width: u32,
+    max_height: u32,
+) -> Option<gpui::RenderImage> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?;
+    reader.limits(limits());
+    Some(fit(reader.decode().ok()?, max_width, max_height))
+}
+
 /// A decoded image, downscaled to the bounds and converted. The
 /// special-format decoders (svg, pdf, video posters) land here.
 pub fn fit(

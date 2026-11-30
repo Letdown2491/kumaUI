@@ -5,6 +5,7 @@
 //! pops; a click speaks Event and closes the panel unless the entry is
 //! a toggle (checkmark/radio), which stays open to show its new state.
 
+use kuma_platform::design;
 use gpui::{
     div, img, px, rgb, svg, Context, Entity, InteractiveElement, IntoElement, ParentElement,
     Render, SharedString, StatefulInteractiveElement as _, Styled, Window,
@@ -45,7 +46,7 @@ impl TrayMenuView {
             return div()
                 .px_2()
                 .py_1p5()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(theme.text_dim))
                 .child("loading the menu…")
                 .into_any_element();
@@ -71,10 +72,10 @@ impl TrayMenuView {
                     .gap_1()
                     .px_2()
                     .py_1p5()
-                    .rounded_md()
+                    .rounded(px(design::RADIUS_CONTROL))
                     .cursor_pointer()
                     .hover(|el| el.bg(rgb(theme.surface)))
-                    .text_size(px(12.))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(theme.text_dim))
                     .on_click(move |_, _, cx| {
                         tray.update(cx, |state, cx| {
@@ -113,7 +114,7 @@ impl TrayMenuView {
                 .gap_2()
                 .px_2()
                 .py_1p5()
-                .rounded_md();
+                .rounded(px(design::RADIUS_CONTROL));
             if clickable || submenu {
                 row = row.cursor_pointer().hover(|el| el.bg(rgb(theme.surface)));
             }
@@ -137,7 +138,7 @@ impl TrayMenuView {
                 });
             }
             row = row
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(if entry.enabled { theme.text } else { theme.text_dim }))
                 .child(row_icon(&entry.icon_name))
                 // the label: an empty one still gives the row its height
@@ -201,7 +202,7 @@ fn toggle_mark(toggle: Option<(crate::tray::ToggleType, crate::tray::ToggleState
         Some((_, crate::tray::ToggleState::Unknown)) => ("✓", rgb(theme.text_dim)),
         _ => ("", rgb(theme.text_dim)),
     };
-    div().w(px(14.)).text_size(px(11.)).text_color(color).child(glyph).into_any_element()
+    div().w(px(14.)).text_size(px(design::TEXT_SMALL)).text_color(color).child(glyph).into_any_element()
 }
 
 impl Render for TrayMenuView {

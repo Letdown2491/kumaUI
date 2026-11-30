@@ -1,3 +1,4 @@
+use kuma_platform::design;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -8,13 +9,17 @@ use gpui::{
 
 use crate::imaging::IconImage;
 use crate::panel_kit as kit;
-use crate::paste;
 
 /// The launcher grid's 22px cells decode at twice that for hidpi screens.
 const ICON_RESOLVE_SIZE: u32 = 44;
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct AppEntry {
+    /// The desktop ID: what the dock pins and matches windows by.
+    pub id: String,
+    pub wm_class: String,
+    /// The app's own shortcuts: name and command.
+    pub actions: Vec<(String, String)>,
     pub name: String,
     /// GenericName from the desktop entry, e.g. "File Manager".
     pub generic: String,
@@ -27,7 +32,7 @@ pub struct AppEntry {
     pub usage: u64,
 }
 
-pub fn load_apps() -> Vec<AppEntry> {
+fn scan_apps() -> Vec<AppEntry> {
     // One read per scan: the desktop name never changes mid-session, and
     // threading it in as a plain value keeps the filter testable without
     // env mutation. Feeds the launcher, the dock's app menu, and the
@@ -40,10 +45,38 @@ pub fn load_apps() -> Vec<AppEntry> {
     let mut apps = Vec::new();
     for scanned in kuma_platform::desktop::scan_applications(desktop.as_deref()) {
         let mut app = AppEntry::from(scanned.entry);
+        app.id = kuma_platform::desktop::desktop_id(&scanned.path);
         app.desktop_path = scanned.path.display().to_string();
         app.usage = usage.get(&app.desktop_path).copied().unwrap_or(0);
         apps.push(app);
     }
+    apps
+}
+
+/// Every visible entry, one per desktop ID (the most specific directory
+/// wins, as the spec has it). The dock reads this list: `load_apps`
+/// keeps one entry per name by use, so a pinned app could lose its
+/// place to a copy of itself.
+pub fn load_apps_by_id() -> Vec<AppEntry> {
+    let mut apps = scan_apps();
+    let mut seen = std::collections::HashSet::new();
+    apps.retain(|app| seen.insert(app.id.clone()));
+    apps
+}
+
+pub fn load_apps() -> Vec<AppEntry> {
+    one_per_name(scan_apps())
+}
+
+/// The launcher's list, and every installed ID: the list keeps one
+/// entry per name, and a default pin can be the one left out.
+fn load_apps_and_ids() -> (Vec<AppEntry>, Vec<String>) {
+    let apps = scan_apps();
+    let ids = apps.iter().map(|app| app.id.clone()).collect();
+    (one_per_name(apps), ids)
+}
+
+fn one_per_name(apps: Vec<AppEntry>) -> Vec<AppEntry> {
     // same app can ship from several sources (system + flatpak): keep the
     // most-used entry per name
     let mut by_name: HashMap<String, AppEntry> = HashMap::new();
@@ -148,6 +181,14 @@ fn parse_desktop_entry(text: &str, desktop: Option<&str>) -> Option<AppEntry> {
     Some(AppEntry::from(kuma_platform::desktop::parse_entry(text, desktop)?))
 }
 
+/// An Exec line without its field codes: no path ever substitutes.
+fn strip_field_codes(exec: &str) -> String {
+    exec.split_whitespace()
+        .filter(|token| !token.starts_with('%'))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 impl From<kuma_platform::desktop::Entry> for AppEntry {
     fn from(entry: kuma_platform::desktop::Entry) -> Self {
         AppEntry {
@@ -158,12 +199,14 @@ impl From<kuma_platform::desktop::Entry> for AppEntry {
             },
             generic: entry.generic,
             keywords: entry.keywords,
-            exec: entry
-                .exec
-                .split_whitespace()
-                .filter(|token| !token.starts_with('%'))
-                .collect::<Vec<_>>()
-                .join(" "),
+            exec: strip_field_codes(&entry.exec),
+            id: String::new(),
+            wm_class: entry.wm_class,
+            actions: entry
+                .actions
+                .into_iter()
+                .map(|action| (action.name, strip_field_codes(&action.exec)))
+                .collect(),
             terminal: entry.terminal,
             icon: entry.icon.to_lowercase(),
             desktop_path: String::new(),
@@ -368,7 +411,77 @@ fn format_value(value: f64) -> String {
     }
 }
 
-pub fn launch(exec: &str, terminal: bool) -> anyhow::Result<()> {
+/// Launch an app and count the use: every way to open one counts, so
+/// Frequent shows what is really used.
+pub fn launch_app(app: &AppEntry) -> anyhow::Result<Started> {
+    launch_action(app, &app.exec)
+}
+
+/// Run one of an app's own shortcuts. It counts as a use of the app.
+pub fn launch_action(app: &AppEntry, exec: &str) -> anyhow::Result<Started> {
+    let started = launch(exec, app.terminal)?;
+    record_usage(&app.desktop_path);
+    Ok(started)
+}
+
+/// Open another window: the app's own shortcut for one if it has it,
+/// since some apps answer a plain launch by raising the window they
+/// have. Names are read untranslated, so the match holds in any
+/// language.
+pub fn launch_new_window(app: &AppEntry) -> anyhow::Result<Started> {
+    match app.new_window() {
+        Some(exec) => launch_action(app, exec),
+        None => launch_app(app),
+    }
+}
+
+impl AppEntry {
+    /// The command of the app's own New window shortcut.
+    pub fn new_window(&self) -> Option<&str> {
+        self.actions
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("new window"))
+            .map(|(_, exec)| exec.as_str())
+    }
+}
+
+/// A launch under way. The shell that runs an app's command always
+/// starts, even when the command cannot: that is only known once it
+/// exits. The sender is dropped without a word when all is well.
+pub struct Started(smol::channel::Receiver<()>);
+
+/// Say so when an app does not open, now or a moment from now. False
+/// when it is already known to have failed.
+pub fn report_launch(name: &str, launched: anyhow::Result<Started>, cx: &mut App) -> bool {
+    let sorry = format!("{name} couldn't open");
+    match launched {
+        Ok(started) => {
+            let name = name.to_string();
+            cx.spawn(async move |cx| {
+                if started.0.recv().await.is_ok() {
+                    log::error!("launching {name} failed: its command cannot run");
+                    cx.update(|cx| crate::osd::say(sorry, cx));
+                }
+            })
+            .detach();
+            true
+        }
+        Err(err) => {
+            log::error!("launching {name} failed: {err:#}");
+            crate::osd::say(sorry, cx);
+            false
+        }
+    }
+}
+
+/// Whether a command's exit means it never ran: `sh` answers 126 for
+/// one it may not run and 127 for one it cannot find. Later on, the
+/// code is the app's own.
+fn never_ran(code: Option<i32>, after: std::time::Duration) -> bool {
+    matches!(code, Some(126 | 127)) && after < std::time::Duration::from_secs(5)
+}
+
+pub fn launch(exec: &str, terminal: bool) -> anyhow::Result<Started> {
     use std::process::Command;
 
     let child = if terminal {
@@ -381,8 +494,7 @@ pub fn launch(exec: &str, terminal: bool) -> anyhow::Result<()> {
     } else {
         Command::new("sh").arg("-c").arg(exec).spawn()?
     };
-    scope_and_reap(child, exec);
-    Ok(())
+    Ok(scope_and_reap(child, exec))
 }
 
 /// Reap a spawned app on a detached thread: a dropped `Child` never
@@ -402,9 +514,11 @@ pub fn reap(mut child: std::process::Child) {
 /// in app.slice) survives shell restarts. The move races the child's
 /// exit, which is fine: a dead pid fails the scope call and the empty
 /// unit is collected, and a failed scoping never fails the launch.
-fn scope_and_reap(mut child: std::process::Child, exec: &str) {
+pub(crate) fn scope_and_reap(mut child: std::process::Child, exec: &str) -> Started {
     let pid = child.id();
     let name = scope_name(exec, pid);
+    let (failed, started) = smol::channel::bounded(1);
+    let began = std::time::Instant::now();
     std::thread::spawn(move || {
         // still running? (a fast exit skips the scope call entirely)
         if matches!(child.try_wait(), Ok(None)) {
@@ -412,8 +526,13 @@ fn scope_and_reap(mut child: std::process::Child, exec: &str) {
                 log::warn!("scoping {name} failed, app runs in the shell's cgroup: {err}");
             }
         }
-        let _ = child.wait();
+        if let Ok(status) = child.wait()
+            && never_ran(status.code(), began.elapsed())
+        {
+            let _ = failed.try_send(());
+        }
     });
+    Started(started)
 }
 
 /// `app-kuma-shell-<program>-<pid>.scope`, mirroring niri's
@@ -461,7 +580,17 @@ pub struct LauncherView {
     results_scroll: gpui::ScrollHandle,
     query: String,
     selected: usize,
+    settings: gpui::Entity<crate::settings::Settings>,
+    /// Every installed app's ID.
+    installed: Vec<String>,
+    /// The app whose menu is open, and where it was clicked.
+    menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    /// Where the launcher was last painted, to keep the menu inside it:
+    /// clicks outside it close the launcher.
+    bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
+
+const ROW_MENU_WIDTH: f32 = 180.;
 
 /// The apps matching the query, best first: fuzzy score with the
 /// generic-name and keyword fallbacks penalized, then name order.
@@ -545,6 +674,7 @@ fn sectioned_items(apps: &[AppEntry], query: &str) -> Vec<LauncherItem> {
 
 impl LauncherView {
     pub fn new(
+        settings: gpui::Entity<crate::settings::Settings>,
         window: &mut Window,
         cx: &mut Context<Self>,
         geometry: crate::panel::PanelGeometry,
@@ -555,9 +685,11 @@ impl LauncherView {
             // the desktop scan is a readdir over several trees plus a
             // read of every .desktop file: it belongs off the open
             // path, and the grid paints empty for the frames it takes
-            let apps = cx.background_spawn(async move { load_apps() }).await;
+            let (apps, installed) =
+                cx.background_spawn(async move { load_apps_and_ids() }).await;
             let Ok(icon_keys) = this.update(cx, |this, cx| {
                 this.apps = apps;
+                this.installed = installed;
                 cx.notify();
                 this.apps.iter().map(|app| app.icon.clone()).collect::<Vec<String>>()
             }) else {
@@ -597,14 +729,90 @@ impl LauncherView {
             results_scroll: gpui::ScrollHandle::new(),
             query: String::new(),
             selected: 0,
+            settings,
+            installed: Vec::new(),
+            menu: None,
+            bounds: Default::default(),
         }
+    }
+
+    /// The right-click menu on an app, over a layer that closes it.
+    fn row_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let (app_index, at) = self.menu?;
+        let app = self.apps.get(app_index)?;
+        let shown = self.settings.read(cx).dock.shown_pins_with(|id| {
+            self.installed.iter().any(|known| known.eq_ignore_ascii_case(id))
+        });
+        let pinned = crate::settings::pin_index(&shown, &app.id).is_some();
+        let id = app.id.clone();
+
+        let bounds = self.bounds.get();
+        let height = 2. * (kit::MENU_ROW + kit::MENU_PADDING);
+        let inside = |at: gpui::Pixels, room: gpui::Pixels, size: f32| {
+            f32::from(at).min(f32::from(room) - size - design::SPACE_SM).max(design::SPACE_SM)
+        };
+        let left = inside(at.x - bounds.origin.x, bounds.size.width, ROW_MENU_WIDTH);
+        let top = inside(at.y - bounds.origin.y, bounds.size.height, height);
+
+        let card = div()
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(ROW_MENU_WIDTH))
+            .p(px(kit::MENU_PADDING))
+            .flex()
+            .flex_col()
+            .rounded(px(design::RADIUS_SURFACE))
+            // the dropdowns' look, which stands out over any row
+            .bg(rgb(crate::theme::current().surface))
+            .border_1()
+            .border_color(rgb(crate::theme::current().divider))
+            .shadow_lg()
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .child(kit::menu_row("launcher-menu-open", "Open").on_click(cx.listener(
+                move |this, _, _, cx| {
+                    this.menu = None;
+                    this.launch_at(app_index, cx);
+                    cx.notify();
+                },
+            )))
+            .child(
+                kit::menu_row(
+                    "launcher-menu-pin",
+                    if pinned { "Unpin from dock" } else { "Pin to dock" },
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.settings.update(cx, |settings, cx| {
+                        if pinned {
+                            settings.dock_unpin(&id, &shown, cx);
+                        } else {
+                            settings.dock_pin(&id, &shown, cx);
+                        }
+                    });
+                    cx.notify();
+                })),
+            );
+        let layer = div()
+            .id("launcher-menu-layer")
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .on_any_mouse_down(cx.listener(|this, _, _, cx| {
+                this.menu = None;
+                cx.stop_propagation();
+                cx.notify();
+            }))
+            .child(card);
+        Some(layer.into_any_element())
     }
 
     fn launch_at(&mut self, app_index: usize, cx: &mut Context<Self>) -> bool {
         if let Some(app) = self.apps.get(app_index) {
-            record_usage(&app.desktop_path);
-            if let Err(err) = launch(&app.exec, app.terminal) {
-                log::error!("launching {:?} failed: {err:#}", app.name);
+            if !report_launch(&app.name, launch_app(app), cx) {
                 return false;
             }
         }
@@ -660,6 +868,14 @@ impl LauncherView {
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows();
         let key = event.keystroke.key.as_str();
+        // any key puts an open menu away, and Esc or Enter does only that
+        if self.menu.take().is_some() {
+            cx.notify();
+            if key == "escape" || key == "enter" {
+                cx.stop_propagation();
+                return;
+            }
+        }
         match key {
             "escape" => {
                 // a live filter clears first (kuma-files' convention);
@@ -698,48 +914,13 @@ impl LauncherView {
                 self.scroll_selected_into_view(&rows);
                 cx.notify();
             }
-            "backspace" => {
-                if self.query.pop().is_some() {
+            _ => {
+                if crate::typing::edit(&mut self.query, &event.keystroke, cx) {
                     self.selected = 0;
                     self.results_scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
                 }
             }
-            "v" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
-                // paste into the query: the shell's fields run no
-                // modified key to text, so ctrl+v needs its own arm
-                // everywhere text lands
-                if let Some(text) = paste::pasted_text(cx) {
-                    self.query.push_str(&text);
-                    self.selected = 0;
-                    self.results_scroll.set_offset(point(px(0.), px(0.)));
-                    cx.notify();
-                    cx.stop_propagation();
-                }
-            }
-            "u" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
-                // kill line: a mistyped long query starts over
-                if !self.query.is_empty() {
-                    self.query.clear();
-                    self.selected = 0;
-                    self.results_scroll.set_offset(point(px(0.), px(0.)));
-                    cx.notify();
-                    cx.stop_propagation();
-                }
-            }
-            "space" => {
-                self.query.push(' ');
-                self.selected = 0;
-                self.results_scroll.set_offset(point(px(0.), px(0.)));
-                cx.notify();
-            }
-            other if other.chars().count() == 1 && !event.keystroke.modifiers.modified() => {
-                self.query.push_str(other);
-                self.selected = 0;
-                self.results_scroll.set_offset(point(px(0.), px(0.)));
-                cx.notify();
-            }
-            _ => {}
         }
     }
 }
@@ -764,6 +945,8 @@ impl Render for LauncherView {
             .any(|item| matches!(item, LauncherItem::Calc(_)))
         {
             if rows_count == 1 { "result" } else { "results" }
+        } else if rows_count == 1 {
+            "app"
         } else {
             "apps"
         };
@@ -806,10 +989,19 @@ impl Render for LauncherView {
                             }
                         },
                     );
-                    app_row(app, app_index, at == selected, icon, hover).into_any_element()
+                    let menu = cx.listener(
+                        move |this: &mut Self, event: &gpui::MouseDownEvent, _, cx| {
+                            this.menu = Some((app_index, event.position));
+                            this.selected = at;
+                            cx.notify();
+                        },
+                    );
+                    app_row(app, app_index, at == selected, icon, hover, menu).into_any_element()
                 }
             })
             .collect();
+        let menu = self.row_menu(cx);
+        let painted = self.bounds.clone();
         let query = self.query.clone();
         let key_handler = cx.listener(Self::handle_key);
         let clear = cx.listener(move |this, _, _, cx| {
@@ -824,7 +1016,15 @@ impl Render for LauncherView {
             cx,
             div()
                 .id("launcher")
+                .relative()
                 .size_full()
+                .child(
+                    gpui::canvas(move |bounds, _, _| painted.set(bounds), |_, _, _, _| {})
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                )
                 .flex()
                 .flex_col()
                 .track_focus(&self.focus_handle)
@@ -838,49 +1038,74 @@ impl Render for LauncherView {
                         header.child(kit::count_badge(rows_count))
                     }),
                 )
-                // the kuma-files filter banner: no field at rest, typing
-                // filters straight away (this panel holds the keyboard),
-                // and the banner only explains a live filter
-                .when(!query.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
+                // always there, so it is clear that typing searches:
+                // this panel holds the keyboard
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(design::SPACE_MD))
+                        .h(px(44.))
+                        .pl(px(design::SPACE_LG))
+                        .pr(px(design::SPACE_SM))
+                        .rounded(px(design::RADIUS_INNER))
+                        .bg(rgb(crate::theme::current().inset))
+                        .text_size(px(design::TEXT_HEADING))
+                        .child(
+                            gpui::svg()
+                                .path("icons/search.svg")
+                                .size(px(16.))
+                                .flex_none()
+                                .text_color(rgb(crate::theme::current().text_dim)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .overflow_hidden()
+                                .when(!query.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_color(rgb(crate::theme::current().text))
+                                            .child(query.clone()),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(2.))
+                                        .h(px(18.))
+                                        .bg(rgb(crate::theme::current().accent)),
+                                )
+                                .when(query.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .pl(px(2.))
+                                            .text_color(rgb(crate::theme::current().text_dim))
+                                            .child("Search apps, or type a calculation"),
+                                    )
+                                }),
+                        )
+                        .when(!query.is_empty(), |el| {
+                            el.child(
                                 div()
-                                    .text_size(px(12.))
+                                    .flex_none()
+                                    .text_size(px(design::TEXT_SMALL))
                                     .text_color(rgb(crate::theme::current().text_dim))
-                                    .child("Search"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(crate::theme::current().text))
-                                    .child(query.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(crate::theme::current().text_dim))
-                                    .child(format!("· {rows_count} {noun}")),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                div()
-                                    .text_size(px(11.))
-                                    .text_color(rgb(crate::theme::current().text_dim))
-                                    .child("Esc clears"),
+                                    .child(format!("{rows_count} {noun}")),
                             )
                             .child(kit::icon_button(
                                 "launcher-clear",
                                 "icons/x.svg",
                                 kit::ButtonVariant::Ghost,
                                 clear,
-                            )),
-                    )
-                })
+                            ))
+                        }),
+                )
                 .child(
                     div()
                         .id("results")
@@ -894,11 +1119,12 @@ impl Render for LauncherView {
                             el.child(kit::empty_state(
                                 "icons/search.svg",
                                 "No apps match",
-                                "Try a shorter or looser name",
+                                "Try a shorter name.",
                             ))
                         })
                         .children(list),
-                ),
+                )
+                .children(menu),
         )
     }
 }
@@ -913,7 +1139,7 @@ fn section_header(label: &'static str) -> Div {
         .pt_1()
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child(label.to_string()),
@@ -932,7 +1158,9 @@ fn app_row(
     is_selected: bool,
     icon: Option<IconImage>,
     on_hover: impl Fn(&gpui::MouseMoveEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    on_menu: impl Fn(&gpui::MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<Div> {
+    let clicked = app.clone();
     div()
         .id(SharedString::from(format!("app-{app_index}")))
         .flex()
@@ -940,7 +1168,7 @@ fn app_row(
         .gap_2()
         .px_3()
         .py_2()
-        .rounded_lg()
+        .rounded(px(design::RADIUS_INNER))
         // the wifi row's fills: inset at rest, surface when selected,
         // hover brightens; no naked rows on the drawer
         .bg(rgb(if is_selected {
@@ -949,10 +1177,11 @@ fn app_row(
             crate::theme::current().inset
         }))
         .on_mouse_move(on_hover)
+        .on_mouse_down(gpui::MouseButton::Right, on_menu)
         .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
             // a failed launch keeps the panel open, the same
             // contract the keyboard path keeps
-            if launch(&app.exec, app.terminal).is_ok() {
+            if report_launch(&clicked.name, launch_app(&clicked), cx) {
                 crate::panel::close_panels(cx);
             }
         })
@@ -984,7 +1213,7 @@ fn app_row(
                     ),
                 })
                 .when_none(&icon, |el| {
-                    el.text_size(px(12.5))
+                    el.text_size(px(design::TEXT_BODY))
                         .text_color(rgb(if is_selected {
                             crate::theme::current().accent
                         } else {
@@ -1004,7 +1233,7 @@ fn app_row(
                 .gap_0p5()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(design::TEXT_BODY))
                         .font_weight(if is_selected {
                             gpui::FontWeight::SEMIBOLD
                         } else {
@@ -1017,7 +1246,7 @@ fn app_row(
                 .when(!app.generic.is_empty(), |el| {
                     el.child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(design::TEXT_SMALL))
                             .text_color(rgb(crate::theme::current().text_dim))
                             .truncate()
                             .child(app.generic.clone()),
@@ -1061,7 +1290,7 @@ fn calc_row(
         .gap_2()
         .px_3()
         .py_2()
-        .rounded_lg()
+        .rounded(px(design::RADIUS_INNER))
         // the app row's fills: inset at rest, surface when selected
         .bg(rgb(if is_selected {
             crate::theme::current().surface
@@ -1106,7 +1335,7 @@ fn calc_row(
                 .gap_0p5()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(design::TEXT_BODY))
                         .font_weight(if is_selected {
                             gpui::FontWeight::SEMIBOLD
                         } else {
@@ -1118,7 +1347,7 @@ fn calc_row(
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .truncate()
                         .child(format!("Enter copies · {query}")),
@@ -1137,6 +1366,24 @@ fn calc_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_quick_exit_from_sh_means_it_never_ran() {
+        let soon = std::time::Duration::from_millis(20);
+        assert!(never_ran(Some(127), soon) && never_ran(Some(126), soon));
+        // the app's own answers, and one that was killed
+        assert!(!never_ran(Some(0), soon) && !never_ran(Some(1), soon));
+        assert!(!never_ran(None, soon));
+        assert!(!never_ran(Some(127), std::time::Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_missing_command_is_reported_and_a_good_one_is_not() {
+        let missing = launch("/nonexistent/kuma-test-app", false).unwrap();
+        assert!(missing.0.recv_blocking().is_ok());
+        let fine = launch("true", false).unwrap();
+        assert!(fine.0.recv_blocking().is_err());
+    }
 
     #[test]
     fn fuzzy_scores_start_over_midword() {

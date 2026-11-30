@@ -1,3 +1,4 @@
+use kuma_shell::media::MediaAct;
 use kuma_shell::{icons::KumaAssets, session::SessionState, sysmon::SysMon};
 
 use gpui::{App, AppContext, QuitMode};
@@ -6,8 +7,29 @@ use kuma_shell::settings::Settings;
 
 use gpui_platform::application;
 
+/// How many heap arenas glibc may spread the Shell's threads over.
+const ARENA_MAX: libc::c_int = 2;
+
+/// Cap glibc's arenas, before any thread exists to claim one. Its
+/// default is eight per core, and what a burst of image decodes leaves
+/// behind in them mostly stays: the 30 s trim alone did not get it back
+/// (ADR-0011). A MALLOC_ARENA_MAX in the environment wins, so
+/// a measurement can still compare values.
+fn cap_arenas() -> bool {
+    if std::env::var_os("MALLOC_ARENA_MAX").is_some() {
+        return true;
+    }
+    // SAFETY: mallopt only sets an allocator parameter, and main has
+    // not started any other thread yet.
+    unsafe { libc::mallopt(libc::M_ARENA_MAX, ARENA_MAX) == 1 }
+}
+
 fn main() {
+    let arenas_capped = cap_arenas();
     kuma_platform::logging::init();
+    if !arenas_capped {
+        log::warn!("glibc refused the arena cap; expect a larger footprint");
+    }
 
     // Startup instrumentation: every marker logs elapsed-since-main, so
     // one journalctl pass over a login prices the phases (config read,
@@ -105,6 +127,7 @@ fn main() {
             // the shell deliberately takes no part in the suspend path)
             // while the watch brings the surfaces back when outputs do.
             // Exit is the compositor's death, which is session end.
+            let lock_state = lock.clone();
             kuma_shell::surfaces::init(
                 kuma_shell::surfaces::SurfaceDeps {
                     niri,
@@ -118,11 +141,15 @@ fn main() {
                     updates,
                     lock,
                 },
+                started,
                 cx,
             );
+            kuma_shell::lock::resume(&lock_state, cx);
             kuma_shell::surfaces::ensure(cx);
             kuma_shell::surfaces::watch(cx);
-            log::info!("boot: surfaces up, {}ms", started.elapsed().as_millis());
+            // the bar opens later, once the compositor has named its
+            // outputs: "boot: first bar up" is the one to compare
+            log::info!("boot: setup done, {}ms", started.elapsed().as_millis());
 
             // Hand freed heap back to the OS on a slow cadence. glibc's
             // per-thread arenas never shrink on their own: weeks of panel
@@ -151,7 +178,16 @@ fn main() {
                                 cx,
                             );
                         }
-                        kuma_shell::msg::Request::Settings => {
+                        kuma_shell::msg::Request::QuickSettings => {
+                            kuma_shell::panel::toggle_panel(
+                                kuma_shell::panel::PanelKind::QuickSettings,
+                                cx,
+                            );
+                        }
+                        kuma_shell::msg::Request::Settings(Some(page)) => {
+                            kuma_shell::settings_view::toggle_page(page, cx);
+                        }
+                        kuma_shell::msg::Request::Settings(None) => {
                             kuma_shell::panel::toggle_panel(
                                 kuma_shell::panel::PanelKind::Settings,
                                 cx,
@@ -193,6 +229,9 @@ fn main() {
                                 }
                             });
                         }
+                        kuma_shell::msg::Request::Media(act) => {
+                            msg_sysmon.update(cx, |sysmon, cx| sysmon.request_media(act, cx));
+                        }
                         kuma_shell::msg::Request::MicMute => {
                             msg_sysmon.update(cx, |sysmon, cx| sysmon.request_mic_toggle(cx));
                         }
@@ -201,24 +240,36 @@ fn main() {
                             // where a dbus client's does: same push,
                             // same queue, same DND gate. Normal urgency:
                             // neither OSC spelling carries one.
-                            msg_notifications.update(cx, |state, cx| {
-                                state.push(
-                                    kuma_shell::notifications::Notification {
-                                        id: 0,
-                                        app_name: "kuma-term".into(),
-                                        icon: None,
-                                        summary: title.unwrap_or_else(|| {
-                                            "Terminal".into()
-                                        }),
-                                        body,
-                                        actions: Vec::new(),
-                                        urgency: kuma_shell::notifications::Urgency::Normal,
-                                        received_at: chrono::Local::now(),
-                                        expire_timeout: -1,
-                                        closed: false,
-                                    },
-                                    cx,
-                                );
+                            let received_at = chrono::Local::now();
+                            msg_notifications.update(cx, |_, cx| {
+                                cx.spawn(async move |this, cx| {
+                                    let icon = cx
+                                        .background_spawn(async {
+                                            kuma_shell::notification_art::app_icon("kuma-term")
+                                        })
+                                        .await;
+                                    let _ = this.update(cx, |state, cx| {
+                                        state.push(
+                                            kuma_shell::notifications::Notification {
+                                                id: 0,
+                                                app_name: "kuma-term".into(),
+                                                icon,
+                                                picture: None,
+                                                summary: title
+                                                    .unwrap_or_else(|| "Terminal".into()),
+                                                body,
+                                                actions: Vec::new(),
+                                                urgency:
+                                                    kuma_shell::notifications::Urgency::Normal,
+                                                received_at,
+                                                expire_timeout: -1,
+                                                closed: false,
+                                            },
+                                            cx,
+                                        );
+                                    });
+                                })
+                                .detach();
                             });
                         }
                         kuma_shell::msg::Request::Nostr(uri) => {
@@ -292,7 +343,23 @@ fn run_cli(args: &[String]) -> i32 {
             kuma_shell::sysmon::toggle_mic,
         ),
         "launcher-toggle" => kuma_shell::msg::send(&kuma_shell::msg::Request::Launcher),
-        "settings" => kuma_shell::msg::send(&kuma_shell::msg::Request::Settings),
+        "quick-settings" => kuma_shell::msg::send(&kuma_shell::msg::Request::QuickSettings),
+        "settings" => {
+            use kuma_shell::settings_view::Page;
+            let page = match iter.next() {
+                None => None,
+                Some(name) => match Page::named(name) {
+                    Some(page) => Some(page),
+                    None => {
+                        eprintln!("kuma-shell: unknown settings page {name:?}");
+                        let names: Vec<&str> = Page::ALL.into_iter().map(Page::name).collect();
+                        eprintln!("usage: kuma-shell msg settings [{}]", names.join("|"));
+                        return 1;
+                    }
+                },
+            };
+            kuma_shell::msg::send(&kuma_shell::msg::Request::Settings(page))
+        }
         "updates" => kuma_shell::msg::send(&kuma_shell::msg::Request::Updates),
         "notifications" => kuma_shell::msg::send(&kuma_shell::msg::Request::NotificationsPanel),
         "notifications-dnd" => kuma_shell::msg::send(&kuma_shell::msg::Request::Notifications),
@@ -322,11 +389,13 @@ fn run_cli(args: &[String]) -> i32 {
                 kuma_shell::msg::send(&kuma_shell::msg::Request::Nostr(uri))
             }
         }
+        // the running shell knows which player was used last; with no
+        // shell to ask, the CLI picks one itself
         "media" => match iter.next() {
-            Some("play-pause" | "toggle") => kuma_shell::sysmon::play_pause(),
-            Some("stop") => kuma_shell::sysmon::stop_track(),
-            Some("next") => kuma_shell::sysmon::next_track(),
-            Some("previous" | "prev") => kuma_shell::sysmon::previous_track(),
+            Some("play-pause" | "toggle") => cli_media(MediaAct::PlayPause),
+            Some("stop") => cli_media(MediaAct::Stop),
+            Some("next") => cli_media(MediaAct::Next),
+            Some("previous" | "prev") => cli_media(MediaAct::Previous),
             other => {
                 eprintln!("kuma-shell: unknown media command {other:?}");
                 eprintln!("usage: kuma-shell msg media <play-pause|stop|next|previous>");
@@ -387,7 +456,7 @@ fn run_cli(args: &[String]) -> i32 {
         other => {
             eprintln!("kuma-shell: unknown command {other:?}");
             eprintln!(
-                "usage: kuma-shell [msg] volume-up | volume-down | volume-mute | mute | mic-mute | launcher-toggle | settings | updates | notifications | notifications-dnd | nostr [uri] | media <play-pause|stop|next|previous> | brightness-up [step] | brightness-down [step] | workspace <n> | layout <next|prev|n>"
+                "usage: kuma-shell [msg] volume-up | volume-down | volume-mute | mute | mic-mute | launcher-toggle | quick-settings | settings [page] | updates | notifications | notifications-dnd | nostr [uri] | media <play-pause|stop|next|previous> | brightness-up [step] | brightness-down [step] | workspace <n> | layout <next|prev|n>"
             );
             return 1;
         }
@@ -411,6 +480,12 @@ fn cli_av(
         return Ok(());
     }
     standalone()
+}
+
+fn cli_media(act: MediaAct) -> anyhow::Result<()> {
+    cli_av(&kuma_shell::msg::Request::Media(act), || {
+        kuma_shell::media::send_standalone(act)
+    })
 }
 
 #[cfg(test)]

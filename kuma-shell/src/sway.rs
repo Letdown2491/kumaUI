@@ -35,11 +35,11 @@ const GET_WORKSPACES: u32 = 1;
 const SUBSCRIBE: u32 = 2;
 const GET_TREE: u32 = 4;
 /// i3's input list: the keyboards and their xkb layouts.
-const GET_INPUTS: u32 = 101;
+const GET_INPUTS: u32 = 100;
 const EVENT_WORKSPACE: u32 = 0x8000_0000;
 const EVENT_OUTPUT: u32 = 0x8000_0001;
 const EVENT_WINDOW: u32 = 0x8000_0003;
-const EVENT_INPUT: u32 = 0x8000_0005;
+const EVENT_INPUT: u32 = 0x8000_0015;
 
 pub fn connect(state: &Entity<SessionState>, cx: &mut App) {
     crate::session::mirror(state, "sway", cx, run_event_stream);
@@ -239,6 +239,13 @@ fn run_event_stream(event_tx: Sender<SessionEvent>) -> Result<()> {
                 if let Some(event) = window_event(&value) {
                     event_tx.send_blocking(event)?;
                 }
+                // only the tree says which workspace a window is on, and
+                // a move can carry a whole container of them
+                if matches!(value["change"].as_str(), Some("new" | "move")) {
+                    for window in fetch_windows(&mut ipc)?.into_values() {
+                        event_tx.send_blocking(SessionEvent::WindowOpenedOrChanged(window))?;
+                    }
+                }
             }
             EVENT_INPUT => {
                 // only the xkb_layout change says anything the widgets
@@ -296,6 +303,8 @@ struct WindowProperties {
 #[derive(Deserialize)]
 struct SwayContainer {
     id: u64,
+    #[serde(default, rename = "type")]
+    kind: String,
     #[serde(default)]
     name: Option<String>,
     #[serde(default)]
@@ -333,17 +342,22 @@ impl SwayContainer {
             workspace_id: None,
             is_focused: self.focused,
             is_urgent: self.urgent,
+            // sway keeps none: the mirror's own order is the record
+            focus_timestamp: None,
         }
     }
 
     fn windows(&self) -> Vec<SessionWindow> {
         let mut windows: Vec<SessionWindow> = Vec::new();
-        let mut stack: Vec<&SwayContainer> = vec![self];
-        while let Some(node) = stack.pop() {
+        let mut stack: Vec<(&SwayContainer, Option<u64>)> = vec![(self, None)];
+        while let Some((node, workspace)) = stack.pop() {
+            let workspace = if node.kind == "workspace" { Some(node.id) } else { workspace };
             if node.is_window() {
-                windows.push(node.to_session());
+                windows.push(SessionWindow { workspace_id: workspace, ..node.to_session() });
             }
-            stack.extend(node.nodes.iter().chain(node.floating_nodes.iter()));
+            stack.extend(
+                node.nodes.iter().chain(&node.floating_nodes).map(|node| (node, workspace)),
+            );
         }
         windows
     }
@@ -351,7 +365,8 @@ impl SwayContainer {
 
 /// A window event's container maps straight onto the neutral events:
 /// new, title, and urgent carry the full window, close and focus only
-/// need the id. Everything else (move, fullscreen, floating) changes
+/// need the id. A move only changes the workspace, which the event
+/// loop reads from the tree. The rest (fullscreen, floating) changes
 /// nothing the widgets read.
 fn window_event(value: &Value) -> Option<SessionEvent> {
     let change = value["change"].as_str()?;
@@ -402,6 +417,12 @@ pub fn focus_workspace_index(index: u32) -> Result<()> {
 pub fn focus_window(id: u64) -> Result<()> {
     let mut ipc = Ipc::connect()?;
     run_command(&mut ipc, &format!("[con_id={id}] focus"))
+}
+
+/// Close one window: the dock menu's action.
+pub fn close_window(id: u64) -> Result<()> {
+    let mut ipc = Ipc::connect()?;
+    run_command(&mut ipc, &format!("[con_id={id}] kill"))
 }
 
 /// Power the monitors off: the idle watcher's ScreenOff clause, the
@@ -467,7 +488,7 @@ mod tests {
         let event = window_event(&json!({"change": "close", "container": container})).unwrap();
         assert!(matches!(event, SessionEvent::WindowClosed(12)));
 
-        // a move changes nothing the widgets read
+        // the event does not say where the window moved
         assert!(window_event(&json!({"change": "move", "container": container})).is_none());
     }
 
@@ -513,6 +534,7 @@ mod tests {
         // the root, output, workspace, and split container are not windows
         assert_eq!(ids, vec![4, 6, 7, 8]);
         assert!(windows.iter().find(|w| w.id == 4).unwrap().is_focused);
+        assert!(windows.iter().all(|window| window.workspace_id == Some(3)));
     }
 
     #[test]

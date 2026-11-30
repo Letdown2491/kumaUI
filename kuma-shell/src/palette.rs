@@ -4,7 +4,8 @@
 //! wallpaper picks a seed color, and the whole palette is tone-mapped
 //! off the seed's hue with WCAG contrast pulling the text values.
 
-use kuma_platform::color::{hsl_to_rgb, rgb_to_hsl};
+use kuma_platform::color::{contrast, hsl_to_rgb, rgb_to_hsl};
+use kuma_platform::design::MIN_CONTRAST;
 use serde::{Deserialize, Serialize};
 
 /// The palette's accent seed, in HSL (h in degrees, s and l 0..1).
@@ -37,26 +38,6 @@ const K: usize = 8;
 pub const FALLBACK_ACCENT: u32 = 0x89B4FA;
 
 // ---------- color space: kuma-platform::color is the original ----------
-
-/// WCAG relative luminance of an sRGB u32.
-fn luminance(rgb: u32) -> f32 {
-    let channel = |c: u32| {
-        let c = c as f32 / 255.;
-        if c <= 0.03928 {
-            c / 12.92
-        } else {
-            ((c + 0.055) / 1.055).powf(2.4)
-        }
-    };
-    0.2126 * channel(rgb >> 16) + 0.7152 * channel((rgb >> 8) & 0xFF) + 0.0722 * channel(rgb & 0xFF)
-}
-
-/// WCAG contrast ratio, 1..21.
-pub fn contrast(a: u32, b: u32) -> f32 {
-    let (la, lb) = (luminance(a), luminance(b));
-    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
-    (hi + 0.05) / (lo + 0.05)
-}
 
 // ---------- sampling ----------
 
@@ -192,7 +173,15 @@ pub fn generate(seed: Seed) -> crate::theme::Theme {
             break;
         }
     }
-    let text_dim = hsl_to_rgb(h, 0.08, 0.52);
+    // dim text sits on surfaces too, and the surface is the lightest
+    // thing it has to stay readable on at rest
+    let mut text_dim = hsl_to_rgb(h, 0.08, 0.70);
+    for lift in [0.74, 0.78, 0.82] {
+        if contrast(text_dim, surface) >= MIN_CONTRAST {
+            break;
+        }
+        text_dim = hsl_to_rgb(h, 0.08, lift);
+    }
 
     crate::theme::Theme {
         // keep today's panel alpha
@@ -277,10 +266,32 @@ mod tests {
                 theme.text,
                 theme.panel_bg >> 8
             );
+        }
+    }
+
+    #[test]
+    fn dim_text_is_readable_wherever_it_rests() {
+        let check = |theme: &crate::theme::Theme, name: &str| {
+            for (on, bg) in [
+                ("panel", theme.panel_bg >> 8),
+                ("inset", theme.inset),
+                ("surface", theme.surface),
+            ] {
+                let ratio = contrast(theme.text_dim, bg);
+                assert!(ratio >= MIN_CONTRAST, "{name}: {ratio:.2}:1 on {on}");
+            }
             assert!(
-                contrast(theme.text_dim, theme.panel_bg >> 8) >= 2.2,
-                "dim text unreadable at hue {hue}"
+                contrast(theme.text, theme.panel_bg >> 8)
+                    > contrast(theme.text_dim, theme.panel_bg >> 8),
+                "{name}: dim text is not dimmer"
             );
+        };
+        check(&crate::theme::Theme::default(), "default");
+        for hue in (0..360).step_by(10) {
+            for s in [0.15, 0.4, 0.7, 1.0] {
+                let theme = generate(Seed { h: hue as f32, s, l: 0.5 });
+                check(&theme, &format!("hue {hue}, saturation {s}"));
+            }
         }
     }
 

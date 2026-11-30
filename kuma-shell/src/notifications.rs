@@ -14,17 +14,17 @@ use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Str};
 
 use crate::imaging::IconImage;
+use crate::notification_art::{self, Sent};
 use crate::settings::Settings;
 
 const OBJECT_PATH: &str = "/org/freedesktop/Notifications";
 /// The history cap: the list keeps the newest N.
 const MAX_HISTORY: usize = 50;
-/// Icons decode at twice the painted 14px for hidpi screens.
-const ICON_RESOLVE_SIZE: u32 = 32;
 /// Toast duration when the client leaves it to us (-1).
 const DEFAULT_EXPIRE: Duration = Duration::from_secs(5);
 /// The cap: clients may ask for anything (0 = never, 600000 = ten minutes),
-/// but a toast banner hangs around for at most this long.
+/// but a toast banner hangs around for at most this long. A prompt is
+/// the exception (`Notification::is_prompt`).
 const MAX_EXPIRE: Duration = Duration::from_secs(5);
 /// How many notifications may wait behind the visible toast before the
 /// oldest queued one expires unread: a burst lands as a short queue,
@@ -43,8 +43,10 @@ pub enum Urgency {
 pub struct Notification {
     pub id: u32,
     pub app_name: String,
-    /// The resolved icon (app_icon or the image-path hint): raster or svg.
+    /// Its app's icon. None shows a bell (see `notification_art`).
     pub icon: Option<crate::imaging::IconImage>,
+    /// A picture it came with, such as a contact's photo.
+    pub picture: Option<crate::imaging::IconImage>,
     pub summary: String,
     pub body: String,
     /// (key, label) pairs, straight from the client.
@@ -56,6 +58,25 @@ pub struct Notification {
     /// Closed signals fire once per notification; the toast timing a second
     /// close would confuse clients that already saw one.
     pub closed: bool,
+}
+
+impl Notification {
+    /// A question someone is waiting on: it has buttons, and its client
+    /// asked for it to stay until answered. Its toast never expires.
+    /// Expiring one answers nothing: Blueman only logs the Closed, and
+    /// the Bluetooth connection it was asking about goes unanswered.
+    /// Without buttons there is nothing to wait for, so the cap holds.
+    pub fn is_prompt(&self) -> bool {
+        self.expire_timeout == 0
+            && !self.closed
+            && self.actions.iter().any(|(key, _)| key != "default")
+    }
+
+    /// Its toast has no clock: it is a prompt, or urgent and not yet
+    /// closed. An urgent one stays until it is dismissed.
+    pub fn stays(&self) -> bool {
+        self.is_prompt() || (self.urgency == Urgency::Critical && !self.closed)
+    }
 }
 
 /// daemon → state (via the app's event loop, like the niri stream)
@@ -99,21 +120,15 @@ impl KumaDaemon {
         } else {
             self.next_id.fetch_add(1, Ordering::Relaxed) + 1
         };
-        // the icon: the app_icon argument, else the image-path hint; paths
-        // decode directly, themed names resolve through the cache (off the
-        // dispatch thread; the first call walks the whole theme)
-        let icon_spec = icon_spec_from(&app_icon, &hints);
-        let icon = if icon_spec.is_empty() {
-            None
-        } else {
-            smol::unblock(move || crate::imaging::resolve(&icon_spec, ICON_RESOLVE_SIZE))
-                .await
-                .map(|shared| shared.clone_shared())
-        };
+        // off the dispatch thread: the first call reads every installed
+        // app and walks the whole icon theme
+        let sent = Sent::new(&app_name, &app_icon, &hints);
+        let (icon, picture) = smol::unblock(move || notification_art::load(&sent)).await;
         let notification = Notification {
             id,
             app_name,
             icon,
+            picture,
             summary,
             body,
             actions: parse_actions(&actions),
@@ -156,20 +171,6 @@ impl KumaDaemon {
         id: u32,
         action_key: String,
     ) -> zbus::Result<()>;
-}
-
-/// The icon spec for a notification: the app_icon argument wins, else the
-/// image-path hint (both spellings clients use). Empty means no icon.
-fn icon_spec_from(app_icon: &str, hints: &HashMap<String, OwnedValue>) -> String {
-    if !app_icon.is_empty() {
-        return app_icon.to_string();
-    }
-    ["image-path", "image_path"]
-        .iter()
-        .find_map(|key| hints.get(*key))
-        .and_then(|value| <&Str>::try_from(value).ok())
-        .map(|spec| spec.as_str().to_string())
-        .unwrap_or_default()
 }
 
 /// The client's flat (key, label, key, label…) list → pairs.
@@ -241,6 +242,17 @@ pub struct NotificationState {
     /// one toast after another instead of the newest clobbering the
     /// rest before they were seen. Bounded at `TOAST_QUEUE_CAP`.
     toast_queue: VecDeque<u32>,
+    /// Open prompts and urgent toasts that are off stage, first to
+    /// return first: ones that stepped aside for another toast, or
+    /// wait for the panel to close, and prompts that wait behind
+    /// another toast or are held by DND. They show once the queue is
+    /// empty. Only history entries are ever in here, so `MAX_HISTORY`
+    /// bounds it.
+    held: VecDeque<u32>,
+    /// Open notification panels. The list shows what arrives, so
+    /// nothing pops up over it. A count, because a closed panel's view
+    /// can be released after the next one opens.
+    panels: usize,
     /// Ids the shell mints for its own notifications. Offset far past
     /// the daemon's counter so a self-push can never replace a client's
     /// toast by id collision.
@@ -271,6 +283,8 @@ impl NotificationState {
             signals,
             toast: None,
             toast_queue: VecDeque::new(),
+            held: VecDeque::new(),
+            panels: 0,
             next_id: AtomicU32::new(1_000_000),
         }
     }
@@ -283,6 +297,8 @@ impl NotificationState {
             self.dnd = dnd;
         }
         self.evaluate_schedule(cx);
+        // DND may have just ended, by the toggle or by an edit
+        self.fill_stage(cx);
     }
 
     /// The DND state that actually gates toasts: inside the quiet
@@ -317,6 +333,7 @@ impl NotificationState {
                 if scheduled { "on" } else { "off" }
             );
             cx.notify();
+            self.fill_stage(cx);
         }
     }
 
@@ -342,12 +359,55 @@ impl NotificationState {
         for evicted in insert_notification(&mut self.notifications, notification, MAX_HISTORY) {
             self.retire_evicted(evicted, cx);
         }
-        self.unread += 1;
-        cx.notify();
+        self.arrived(cx);
         let id = self.notifications[0].id;
-        if self.toast_allowed(urgency, cx) {
-            self.show_toast(id, cx);
+        self.stage(id, urgency, cx);
+    }
+
+    /// Something landed in the history: unread, unless its panel is
+    /// open.
+    fn arrived(&mut self, cx: &mut Context<Self>) {
+        if self.panels == 0 {
+            self.unread += 1;
         }
+        cx.notify();
+    }
+
+    /// A new or replaced notification's way to its toast. DND keeps it
+    /// to the history, except that a prompt is also held for when DND
+    /// ends: silence is not an answer. An open panel does the same,
+    /// and holds an urgent one that DND would let show too.
+    fn stage(&mut self, id: u32, urgency: Urgency, cx: &mut Context<Self>) {
+        // a replacement may have stopped being a prompt
+        self.held.retain(|&held| held != id);
+        let allowed = self.toast_allowed(urgency, cx);
+        if allowed && self.panels == 0 {
+            self.show_toast(id, cx);
+            return;
+        }
+        // what it replaced must not stay up: a prompt's toast has no
+        // clock to take its old text and buttons down
+        self.close_toast_if(id, cx);
+        self.toast_queue.retain(|&queued| queued != id);
+        if self.is_prompt(id) || (allowed && self.stays(id)) {
+            hold(&mut self.held, id, false);
+        }
+    }
+
+    fn stays(&self, id: u32) -> bool {
+        self.notifications.iter().any(|n| n.id == id && n.stays())
+    }
+
+    fn is_urgent(&self, id: u32) -> bool {
+        self.notifications
+            .iter()
+            .any(|n| n.id == id && n.urgency == Urgency::Critical && n.stays())
+    }
+
+    fn is_prompt(&self, id: u32) -> bool {
+        self.notifications
+            .iter()
+            .any(|n| n.id == id && n.is_prompt())
     }
 
     fn apply(&mut self, event: DaemonEvent, cx: &mut Context<Self>) {
@@ -359,7 +419,7 @@ impl NotificationState {
                     .notifications
                     .iter()
                     .find(|existing| existing.id == notification.id)
-                    .map(|existing| existing.icon.clone());
+                    .cloned();
                 self.notifications
                     .retain(|existing| existing.id != notification.id);
                 for evicted in
@@ -367,20 +427,12 @@ impl NotificationState {
                 {
                     self.retire_evicted(evicted, cx);
                 }
-                // a replaced entry's icon must not pin its atlas slot
-                // unless the replacement carries the same image
                 if let Some(previous) = previous {
-                    let replacement = self.notifications.first().and_then(|n| n.icon.clone());
-                    if !same_raster(&previous, &replacement) {
-                        Self::drop_icon(&previous, cx);
-                    }
+                    self.drop_images(&previous, cx);
                 }
-                self.unread += 1;
-                cx.notify();
+                self.arrived(cx);
                 let id = self.notifications[0].id;
-                if self.toast_allowed(urgency, cx) {
-                    self.show_toast(id, cx);
-                }
+                self.stage(id, urgency, cx);
             }
             DaemonEvent::CloseRequested(id) => self.dismiss(id, 3, cx),
         }
@@ -399,13 +451,14 @@ impl NotificationState {
         self.unread = self.unread.saturating_sub(1);
         // a queued toast whose notification is gone must never show
         self.toast_queue.retain(|&queued| queued != id);
+        self.held.retain(|&held| held != id);
         cx.notify();
         if !already_closed {
             let _ = self.signals.try_send(SignalOut::Closed(id, reason));
         }
         // the entry is gone from everywhere that matters (the toast for
         // it closes just below), so its atlas tiles can go too
-        Self::drop_icon(&removed.icon, cx);
+        self.drop_images(&removed, cx);
         self.close_toast_if(id, cx);
     }
 
@@ -424,6 +477,18 @@ impl NotificationState {
         }
         let _ = self.signals.try_send(SignalOut::Action(id, action_key));
         self.dismiss(id, 2, cx);
+    }
+
+    /// A click on the toast's body, with no default action to fire: a
+    /// plain toast is dismissed. A prompt only leaves the screen, since
+    /// a dismissal answers nothing: it stays open in the history, with
+    /// its buttons, and does not come back by itself.
+    pub fn put_away(&mut self, id: u32, cx: &mut Context<Self>) {
+        if self.is_prompt(id) {
+            self.close_toast_if(id, cx);
+        } else {
+            self.dismiss(id, 2, cx);
+        }
     }
 
     /// The toast's own clock ran out (possibly paused and resumed along the
@@ -447,18 +512,38 @@ impl NotificationState {
         if self.scheduled {
             self.manual_override = Some(dnd);
             cx.notify();
+            self.fill_stage(cx);
         } else {
             self.settings
                 .update(cx, |settings, cx| settings.set_notifications_dnd(dnd, cx));
         }
     }
 
-    /// The panel opened: everything is seen.
-    pub fn mark_read(&mut self, cx: &mut Context<Self>) {
-        if self.unread != 0 {
-            self.unread = 0;
-            cx.notify();
+    /// The panel opened: everything is seen, and nothing pops up until
+    /// it closes. A toast that stays comes back then. The others are
+    /// in the list, and their clients hear nothing yet, as under DND.
+    pub fn panel_opened(&mut self, cx: &mut Context<Self>) {
+        self.panels += 1;
+        self.toast_queue.retain(|&queued| {
+            let stays = self.notifications.iter().any(|n| n.id == queued && n.stays());
+            if stays {
+                hold(&mut self.held, queued, false);
+            }
+            false
+        });
+        if let Some(id) = self.toast.as_ref().map(|(id, _)| *id) {
+            if self.stays(id) {
+                hold(&mut self.held, id, true);
+            }
+            self.close_toast(cx);
         }
+        self.unread = 0;
+        cx.notify();
+    }
+
+    pub fn panel_closed(&mut self, cx: &mut Context<Self>) {
+        self.panels = self.panels.saturating_sub(1);
+        self.fill_stage(cx);
     }
 
     /// Drop the whole history (the panel's clear button). Every cleared
@@ -467,13 +552,14 @@ impl NotificationState {
     /// dismissal, instead of hanging on a signal that never comes.
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         if !self.notifications.is_empty() {
-            for notification in self.notifications.drain(..) {
+            for notification in std::mem::take(&mut self.notifications) {
                 if !notification.closed {
                     let _ = self.signals.try_send(SignalOut::Closed(notification.id, 2));
                 }
-                Self::drop_icon(&notification.icon, cx);
+                self.drop_images(&notification, cx);
             }
             self.toast_queue.clear();
+            self.held.clear();
             self.close_toast(cx);
             self.unread = 0;
             cx.notify();
@@ -488,11 +574,37 @@ impl NotificationState {
                 self.close_toast(cx);
                 self.open_toast(id, cx);
             }
+            // a prompt that is not urgent never takes the stage from
+            // anything: it waits its turn, and has no clock to miss
+            // it by
+            Some(_) if self.is_prompt(id) && !self.is_urgent(id) => {
+                self.toast_queue.retain(|&queued| queued != id);
+                hold(&mut self.held, id, false);
+            }
+            // one that stays is up: it steps aside, since it has no
+            // clock to make room by, and comes back first. Under the
+            // pointer it stays: buttons must not change beneath a
+            // click. The newcomer queues until the pointer leaves
+            // (`make_way`).
+            Some(visible) if self.stays(visible) && !self.toast_hovered(cx) => {
+                hold(&mut self.held, visible, true);
+                self.close_toast(cx);
+                self.open_toast(id, cx);
+            }
+            // urgent: next in line, and a full line never drops it
+            Some(_) if self.is_urgent(id) => {
+                self.toast_queue.retain(|&queued| queued != id);
+                self.toast_queue.push_front(id);
+            }
             // something else is on screen: queue, don't clobber. The
             // visible toast runs its own clock out (or the user deals
             // with it), then the queue takes the stage.
             Some(_) => {
-                if let Some(evicted) = enqueue_capped(&mut self.toast_queue, id, TOAST_QUEUE_CAP) {
+                let notifications = &self.notifications;
+                let keep = |id: u32| notifications.iter().any(|n| n.id == id && n.stays());
+                if let Some(evicted) =
+                    enqueue_capped(&mut self.toast_queue, id, TOAST_QUEUE_CAP, keep)
+                {
                     self.retire_queued(evicted, cx);
                 }
                 cx.notify();
@@ -509,7 +621,17 @@ impl NotificationState {
         let Some(notification) = self.notifications.iter().find(|n| n.id == id).cloned() else {
             return;
         };
-        let duration = toast_duration(notification.expire_timeout);
+        let duration =
+            (!notification.stays()).then(|| toast_duration(notification.expire_timeout));
+        // with no clock, it would keep whatever waits behind it
+        // waiting, so after a toast's usual time it steps aside
+        if duration.is_none() && !self.toast_queue.is_empty() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(DEFAULT_EXPIRE).await;
+                let _ = this.update(cx, |this, cx| this.make_way(id, cx));
+            })
+            .detach();
+        }
         let state = cx.entity();
         // toasts hang just off the bar's inner face, whichever edge
         // the bar hangs from
@@ -532,8 +654,13 @@ impl NotificationState {
                         paused_at: None,
                         paused_total: Duration::ZERO,
                         height: crate::notifications_view::TOAST_HEIGHT,
+                        resize_tries: 0,
+                        measured: false,
                     };
-                    crate::notifications_view::ToastView::start_ticker(cx);
+                    // one that stays has no clock, so nothing to tick for
+                    if duration.is_some() {
+                        crate::notifications_view::ToastView::start_ticker(cx);
+                    }
                     view
                 })
             },
@@ -547,6 +674,9 @@ impl NotificationState {
     /// any that left the history while waiting, and re-checking the
     /// DND gate (quiet hours may have started while it waited).
     fn advance_toast(&mut self, cx: &mut Context<Self>) {
+        if self.panels > 0 {
+            return;
+        }
         while let Some(next) = self.toast_queue.pop_front() {
             let urgency = self
                 .notifications
@@ -561,6 +691,48 @@ impl NotificationState {
                 }
                 Some(_) => self.retire_queued(next, cx),
             }
+        }
+        // nothing is passing through: the first one held that DND lets
+        // show takes the stage, and the others keep waiting
+        let next = self.held.iter().copied().find(|&held| {
+            self.notifications
+                .iter()
+                .any(|n| n.id == held && n.stays() && self.toast_allowed(n.urgency, cx))
+        });
+        if let Some(next) = next {
+            self.held.retain(|&held| held != next);
+            self.open_toast(next, cx);
+        }
+    }
+
+    /// DND may have let go of a held prompt: show it if nothing is up.
+    fn fill_stage(&mut self, cx: &mut Context<Self>) {
+        if self.toast.is_none() {
+            self.advance_toast(cx);
+        }
+    }
+
+    fn toast_hovered(&self, cx: &Context<Self>) -> bool {
+        self.toast.as_ref().is_some_and(|(_, handle)| {
+            handle
+                .read(cx)
+                .is_ok_and(|view| view.paused_at.is_some())
+        })
+    }
+
+    /// A toast that stays steps aside for whatever queued behind it:
+    /// when its turn is up, or when the pointer that held it in place
+    /// leaves.
+    pub fn make_way(&mut self, id: u32, cx: &mut Context<Self>) {
+        let visible = self.toast.as_ref().is_some_and(|(toast, _)| *toast == id);
+        if visible
+            && !self.toast_queue.is_empty()
+            && self.stays(id)
+            && !self.toast_hovered(cx)
+        {
+            hold(&mut self.held, id, true);
+            self.close_toast(cx);
+            self.advance_toast(cx);
         }
     }
 
@@ -583,10 +755,13 @@ impl NotificationState {
     /// same as a queued eviction.
     fn retire_evicted(&mut self, evicted: Notification, cx: &mut Context<Self>) {
         self.toast_queue.retain(|&queued| queued != evicted.id);
-        Self::drop_icon(&evicted.icon, cx);
+        self.held.retain(|&held| held != evicted.id);
+        self.drop_images(&evicted, cx);
         if !evicted.closed {
             let _ = self.signals.try_send(SignalOut::Closed(evicted.id, 1));
         }
+        // a prompt's toast has no clock to take it down
+        self.close_toast_if(evicted.id, cx);
     }
 
     /// Close whatever toast is on screen.
@@ -603,14 +778,14 @@ impl NotificationState {
         }
     }
 
-    /// Free an icon's atlas tiles. The `img` element never drops the
-    /// tile it paints, so a notification's icon would otherwise pin its
-    /// slot in the polychrome atlas forever: the atlas grows a new page
-    /// once full, and on a real session those pages are what the
-    /// suspend cycle swaps out.
-    fn drop_icon(icon: &Option<IconImage>, cx: &mut Context<Self>) {
-        if let Some(IconImage::Raster(image)) = icon {
-            cx.drop_image(image.clone(), None);
+    /// Free the atlas tiles of an entry that left the history. The `img`
+    /// element never drops the tile it paints, so its images would
+    /// otherwise pin their slots in the polychrome atlas forever: the
+    /// atlas grows a new page once full, and on a real session those
+    /// pages are what the suspend cycle swaps out.
+    fn drop_images(&self, gone: &Notification, cx: &mut Context<Self>) {
+        for image in unused_images(gone, &self.notifications) {
+            cx.drop_image(image, None);
         }
     }
 
@@ -642,24 +817,51 @@ fn insert_notification(
 
 /// Queue one id, bounded: a repeat id is a no-op (a replaced
 /// notification keeps its queue slot), and overflowing the cap evicts
-/// the oldest waiting, returned for the caller to retire.
-fn enqueue_capped(queue: &mut VecDeque<u32>, id: u32, cap: usize) -> Option<u32> {
+/// the oldest waiting that `keep` does not protect, returned for the
+/// caller to retire.
+fn enqueue_capped(
+    queue: &mut VecDeque<u32>,
+    id: u32,
+    cap: usize,
+    keep: impl Fn(u32) -> bool,
+) -> Option<u32> {
     if !queue.contains(&id) {
         queue.push_back(id);
     }
-    if queue.len() > cap {
-        queue.pop_front()
+    if queue.len() <= cap {
+        return None;
+    }
+    let oldest = queue.iter().position(|&queued| !keep(queued))?;
+    queue.remove(oldest)
+}
+
+/// Hold a toast off stage, once: behind the others, or ahead of them
+/// when it was already showing and only stepped aside.
+fn hold(line: &mut VecDeque<u32>, id: u32, first: bool) {
+    line.retain(|&held| held != id);
+    if first {
+        line.push_front(id);
     } else {
-        None
+        line.push_back(id);
     }
 }
 
-/// Whether two icon slots hold the same decoded image.
-fn same_raster(a: &Option<IconImage>, b: &Option<IconImage>) -> bool {
-    match (a, b) {
-        (Some(IconImage::Raster(a)), Some(IconImage::Raster(b))) => Arc::ptr_eq(a, b),
-        _ => false,
+/// The images of an entry that left the list which nothing in it still
+/// shows: an app's notifications share its icon, and a toast that is not
+/// redrawing would keep painting the freed tile.
+fn unused_images(gone: &Notification, list: &[Notification]) -> Vec<Arc<gpui::RenderImage>> {
+    fn rasters(notification: &Notification) -> impl Iterator<Item = &Arc<gpui::RenderImage>> {
+        [&notification.icon, &notification.picture]
+            .into_iter()
+            .filter_map(|image| match image {
+                Some(IconImage::Raster(image)) => Some(image),
+                _ => None,
+            })
     }
+    rasters(gone)
+        .filter(|image| !list.iter().flat_map(rasters).any(|shown| Arc::ptr_eq(shown, image)))
+        .cloned()
+        .collect()
 }
 
 /// "now", "3m", "2h", "1d" (the list's timestamps).
@@ -775,6 +977,7 @@ mod tests {
             id,
             app_name: "test".into(),
             icon: None,
+            picture: None,
             summary: "summary".into(),
             body: String::new(),
             actions: Vec::new(),
@@ -863,7 +1066,7 @@ mod tests {
         // fifo, bounded: the cap holds and overflow evicts the oldest
         for id in 1..=4u32 {
             assert_eq!(
-                enqueue_capped(&mut queue, id, 3),
+                enqueue_capped(&mut queue, id, 3, |_| false),
                 if id == 4 { Some(1) } else { None },
                 "the fourth enqueue evicts the first"
             );
@@ -872,26 +1075,104 @@ mod tests {
 
         // a repeat id is a no-op: a replaced notification keeps its
         // place, nothing evicts
-        assert_eq!(enqueue_capped(&mut queue, 3, 3), None);
+        assert_eq!(enqueue_capped(&mut queue, 3, 3, |_| false), None);
         assert_eq!(queue.make_contiguous(), &[2, 3, 4]);
+
+        // a full line drops the oldest it may, never a protected one
+        let urgent = |id: u32| id == 2;
+        assert_eq!(enqueue_capped(&mut queue, 5, 3, urgent), Some(3));
+        assert_eq!(queue.make_contiguous(), &[2, 4, 5]);
+        assert_eq!(enqueue_capped(&mut queue, 6, 3, |_| true), None);
+        assert_eq!(queue.make_contiguous(), &[2, 4, 5, 6]);
     }
 
     #[test]
-    fn same_raster_compares_by_pointer() {
-        fn render_image() -> std::sync::Arc<gpui::RenderImage> {
-            std::sync::Arc::new(gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(
+    fn urgent_notifications_and_prompts_stay() {
+        let mut urgent = notification(1);
+        assert!(!urgent.stays());
+        urgent.urgency = Urgency::Critical;
+        assert!(urgent.stays() && !urgent.is_prompt());
+        // a timeout the client asked for does not take it down
+        urgent.expire_timeout = 2000;
+        assert!(urgent.stays());
+        urgent.closed = true;
+        assert!(!urgent.stays());
+
+        let mut prompt = notification(2);
+        prompt.expire_timeout = 0;
+        prompt.actions = vec![("accept".into(), "Accept".into())];
+        assert!(prompt.stays());
+    }
+
+    #[test]
+    fn only_a_lasting_question_is_a_prompt() {
+        let ask = |expire_timeout: i32, keys: &[&str], closed: bool| Notification {
+            id: 1,
+            app_name: "blueman".into(),
+            icon: None,
+            picture: None,
+            summary: "Bluetooth Authentication".into(),
+            body: String::new(),
+            actions: keys.iter().map(|key| (key.to_string(), key.to_string())).collect(),
+            urgency: Urgency::Normal,
+            received_at: Local::now(),
+            expire_timeout,
+            closed,
+        };
+        // Blueman's AuthorizeService request
+        assert!(ask(0, &["always", "accept", "deny"], false).is_prompt());
+        // no buttons, or only the body's click: nothing to wait for
+        assert!(!ask(0, &[], false).is_prompt());
+        assert!(!ask(0, &["default"], false).is_prompt());
+        assert!(ask(0, &["default", "reply"], false).is_prompt());
+        // the client did not ask for it to stay
+        assert!(!ask(-1, &["accept"], false).is_prompt());
+        assert!(!ask(600_000, &["accept"], false).is_prompt());
+        // its client already heard Closed: no answer is expected
+        assert!(!ask(0, &["accept"], true).is_prompt());
+    }
+
+    #[test]
+    fn held_prompts_keep_their_order_and_never_repeat() {
+        let mut prompts = VecDeque::new();
+        hold(&mut prompts, 1, false);
+        hold(&mut prompts, 2, false);
+        assert_eq!(prompts.make_contiguous(), &[1, 2]);
+        // one that stepped aside comes back first
+        hold(&mut prompts, 3, true);
+        assert_eq!(prompts.make_contiguous(), &[3, 1, 2]);
+        // holding it again moves it, never doubles it
+        hold(&mut prompts, 1, true);
+        assert_eq!(prompts.make_contiguous(), &[1, 3, 2]);
+        hold(&mut prompts, 1, false);
+        assert_eq!(prompts.make_contiguous(), &[3, 2, 1]);
+    }
+
+    #[test]
+    fn an_image_is_freed_when_nothing_else_shows_it() {
+        fn raster() -> Arc<gpui::RenderImage> {
+            Arc::new(gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(
                 image::RgbaImage::new(1, 1)
             )]))
         }
-        let image = render_image();
-        let raster = Some(IconImage::Raster(image.clone()));
-        // the same Arc is the same image, clones included
-        assert!(same_raster(&raster, &Some(IconImage::Raster(image.clone()))));
-        // a distinct image is not
-        let other = Some(IconImage::Raster(render_image()));
-        assert!(!same_raster(&raster, &other));
-        // nothing matches nothing
-        assert!(!same_raster(&None, &None));
+        let (icon, photo) = (raster(), raster());
+        let mut gone = notification(1);
+        assert!(unused_images(&gone, &[]).is_empty());
+        gone.icon = Some(IconImage::Raster(icon.clone()));
+        gone.picture = Some(IconImage::Raster(photo.clone()));
+        let freed = |list: &[Notification]| {
+            unused_images(&gone, list).iter().map(|image| image.id).collect::<Vec<_>>()
+        };
+        assert_eq!(freed(&[]), [icon.id, photo.id]);
+        assert_eq!(freed(&[notification(2)]), [icon.id, photo.id]);
+        // another one from the app, or the replacement: the icon stays
+        let mut other = notification(2);
+        other.icon = Some(IconImage::Raster(icon.clone()));
+        other.picture = Some(IconImage::Raster(raster()));
+        assert_eq!(freed(&[notification(3), other.clone()]), [photo.id]);
+        // shown as either one
+        other.picture = Some(IconImage::Raster(photo.clone()));
+        assert!(freed(&[other]).is_empty());
     }
 
     #[test]
@@ -901,21 +1182,5 @@ mod tests {
         assert_eq!(time_ago(now - chrono::Duration::minutes(3)), "3m");
         assert_eq!(time_ago(now - chrono::Duration::hours(2)), "2h");
         assert_eq!(time_ago(now - chrono::Duration::days(1)), "1d");
-    }
-
-    #[test]
-    fn icon_spec_prefers_app_icon_then_hint() {
-        let mut hints = HashMap::new();
-        assert_eq!(icon_spec_from("", &hints), "");
-
-        // the image-path hint, either spelling
-        hints.insert(
-            "image-path".to_string(),
-            OwnedValue::from(Str::from("/usr/share/icons/x.png")),
-        );
-        assert_eq!(icon_spec_from("", &hints), "/usr/share/icons/x.png");
-
-        // app_icon wins over the hint
-        assert_eq!(icon_spec_from("firefox", &hints), "firefox");
     }
 }

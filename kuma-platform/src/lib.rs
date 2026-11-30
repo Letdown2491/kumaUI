@@ -34,6 +34,7 @@ pub mod activation;
 pub mod app;
 pub mod color;
 pub mod config;
+pub mod design;
 pub mod desktop;
 pub mod files;
 pub mod format;

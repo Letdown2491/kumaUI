@@ -59,6 +59,16 @@ pub struct SessionWindow {
     pub is_focused: bool,
     #[serde(default)]
     pub is_urgent: bool,
+    /// When it last had focus, where the compositor says (niri): what
+    /// a fresh mirror's order starts from.
+    #[serde(default)]
+    pub focus_timestamp: Option<FocusTime>,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
+pub struct FocusTime {
+    pub secs: u64,
+    pub nanos: u32,
 }
 
 /// A screencast the compositor knows is running: a portal screen
@@ -126,6 +136,8 @@ pub enum SessionEvent {
     WindowOpenedOrChanged(SessionWindow),
     WindowClosed(u64),
     WindowFocusChanged(Option<u64>),
+    WindowUrgencyChanged { id: u64, urgent: bool },
+    WorkspaceUrgencyChanged { id: u64, urgent: bool },
     Casts(Vec<Cast>),
     CastStartedOrChanged(Cast),
     CastStopped(u64),
@@ -153,6 +165,10 @@ pub struct SessionState {
     workspaces: Vec<Workspace>,
     windows: HashMap<u64, SessionWindow>,
     focused_window: Option<u64>,
+    /// Each window's place in the order they last had focus: higher is
+    /// more recent. Kept here, so it works on every compositor.
+    focus_order: HashMap<u64, u64>,
+    focus_count: u64,
     casts: HashMap<u64, Cast>,
     keyboard_layouts: Option<KeyboardLayouts>,
 }
@@ -178,6 +194,40 @@ impl SessionState {
     pub fn focused_window(&self) -> Option<&SessionWindow> {
         let id = self.focused_window?;
         self.windows.get(&id)
+    }
+
+    /// The focused window, or the last one used on this workspace. niri
+    /// reports no focused window while a panel has the keyboard, and
+    /// the window is still the one in use. None on an empty workspace,
+    /// where sway still reports the window it left.
+    pub fn current_window(&self) -> Option<&SessionWindow> {
+        let workspace = self.workspaces.iter().find(|workspace| workspace.is_focused)?.id;
+        let here = |window: &&SessionWindow| window.workspace_id == Some(workspace);
+        self.focused_window()
+            .filter(|window| window.workspace_id.is_none() || here(window))
+            .or_else(|| {
+                self.windows
+                    .values()
+                    .filter(here)
+                    .filter(|window| self.focus_rank(window.id) > 0)
+                    .max_by_key(|window| self.focus_rank(window.id))
+            })
+    }
+
+    /// How recently a window had focus: higher is more recent, and 0
+    /// is never, as far as the mirror knows.
+    pub fn focus_rank(&self, id: u64) -> u64 {
+        self.focus_order.get(&id).copied().unwrap_or(0)
+    }
+
+    fn focus_moved(&mut self, id: Option<u64>) {
+        if let Some(id) = id
+            && self.focused_window != Some(id)
+        {
+            self.focus_count += 1;
+            self.focus_order.insert(id, self.focus_count);
+        }
+        self.focused_window = id;
     }
 
     /// All windows in a stable order (by id); the dock iterates them.
@@ -225,25 +275,59 @@ impl SessionState {
             }
             SessionEvent::Windows(windows) => {
                 self.windows = windows;
-                self.focused_window = self
+                self.focus_order.retain(|id, _| self.windows.contains_key(id));
+                // the compositor's own order, where it has one: it goes
+                // back further than this mirror does
+                let mut timed: Vec<(FocusTime, u64)> = self
+                    .windows
+                    .values()
+                    .filter_map(|window| Some((window.focus_timestamp?, window.id)))
+                    .collect();
+                timed.sort();
+                for (_, id) in timed {
+                    self.focus_count += 1;
+                    self.focus_order.insert(id, self.focus_count);
+                }
+                let focused = self
                     .windows
                     .values()
                     .find(|window| window.is_focused)
                     .map(|window| window.id);
+                // the order above may have put another window last
+                self.focused_window = None;
+                self.focus_moved(focused);
             }
-            SessionEvent::WindowOpenedOrChanged(window) => {
+            SessionEvent::WindowOpenedOrChanged(mut window) => {
                 if window.is_focused {
-                    self.focused_window = Some(window.id);
+                    self.focus_moved(Some(window.id));
+                }
+                // sway's window events do not say where the window is
+                if window.workspace_id.is_none() {
+                    window.workspace_id =
+                        self.windows.get(&window.id).and_then(|known| known.workspace_id);
                 }
                 self.windows.insert(window.id, window);
             }
             SessionEvent::WindowClosed(id) => {
                 self.windows.remove(&id);
+                self.focus_order.remove(&id);
                 if self.focused_window == Some(id) {
                     self.focused_window = None;
                 }
             }
-            SessionEvent::WindowFocusChanged(id) => self.focused_window = id,
+            SessionEvent::WindowFocusChanged(id) => self.focus_moved(id),
+            SessionEvent::WindowUrgencyChanged { id, urgent } => {
+                if let Some(window) = self.windows.get_mut(&id) {
+                    window.is_urgent = urgent;
+                }
+            }
+            SessionEvent::WorkspaceUrgencyChanged { id, urgent } => {
+                for workspace in &mut self.workspaces {
+                    if workspace.id == id {
+                        workspace.is_urgent = urgent;
+                    }
+                }
+            }
             SessionEvent::Casts(casts) => {
                 self.casts = casts
                     .into_iter()
@@ -441,6 +525,14 @@ pub fn focus_window(id: u64) -> Result<()> {
     )
 }
 
+/// Ask one window to close, as its own close button would.
+pub fn close_window(id: u64) -> Result<()> {
+    with_adapter(
+        || crate::niri::close_window(id),
+        || crate::sway::close_window(id),
+    )
+}
+
 /// Power the monitors off: the idle watcher's ScreenOff clause. Each
 /// adapter speaks its own blank (niri's action, sway's DPMS power
 /// off); a compositor with neither socket fails here, and the
@@ -508,6 +600,7 @@ mod tests {
             workspace_id: Some(workspace_id),
             is_focused: focused,
             is_urgent: false,
+            focus_timestamp: None,
         }
     }
 
@@ -521,6 +614,87 @@ mod tests {
             },
             is_active: true,
         }
+    }
+
+    #[test]
+    fn a_panel_with_the_keyboard_leaves_the_current_window() {
+        let mut state = SessionState::default();
+        let id = |state: &SessionState| state.current_window().map(|window| window.id);
+        let both = |first| {
+            vec![
+                workspace(5, 1, "eDP-1", first, first),
+                workspace(6, 2, "eDP-1", !first, !first),
+            ]
+        };
+        state.apply(SessionEvent::Workspaces(both(true)));
+        let windows = [window(1, 5, false), window(2, 5, false), window(3, 6, false)];
+        state.apply(SessionEvent::Windows(windows.map(|w| (w.id, w)).into()));
+        // none has been used yet
+        assert_eq!(id(&state), None);
+        for focus in [3, 1, 2, 3, 1] {
+            state.apply(SessionEvent::WindowFocusChanged(Some(focus)));
+        }
+        assert_eq!(id(&state), Some(1));
+        // what niri sends when a panel opens
+        state.apply(SessionEvent::WindowFocusChanged(None));
+        assert_eq!(id(&state), Some(1));
+        // another workspace has its own, and an empty one has none
+        state.apply(SessionEvent::Workspaces(both(false)));
+        assert_eq!(id(&state), Some(3));
+        state.apply(SessionEvent::WindowClosed(3));
+        assert_eq!(id(&state), None);
+        // even if one elsewhere is said to be focused, as sway does
+        state.apply(SessionEvent::WindowFocusChanged(Some(1)));
+        assert_eq!(id(&state), None);
+    }
+
+    #[test]
+    fn windows_rank_by_when_they_last_had_focus() {
+        let timed = |id, secs| SessionWindow {
+            focus_timestamp: Some(FocusTime { secs, nanos: 0 }),
+            ..window(id, 1, false)
+        };
+        let mut state = SessionState::default();
+        // niri's own order, except that the focused window is first
+        let mut focused = timed(1, 10);
+        focused.is_focused = true;
+        let windows = [focused, timed(2, 30), timed(3, 20), window(4, 1, false)];
+        state.apply(SessionEvent::Windows(windows.map(|w| (w.id, w)).into()));
+        let order = |state: &SessionState| {
+            let mut ids = vec![1, 2, 3, 4];
+            ids.sort_by_key(|&id| std::cmp::Reverse(state.focus_rank(id)));
+            ids
+        };
+        assert_eq!(order(&state), [1, 2, 3, 4]);
+        assert_eq!(state.focus_rank(4), 0);
+
+        state.apply(SessionEvent::WindowFocusChanged(Some(3)));
+        assert_eq!(order(&state), [3, 1, 2, 4]);
+        // a new title is not a new focus, and nothing focused is no change
+        let mut again = window(3, 1, true);
+        again.title = Some("new".into());
+        let rank = state.focus_rank(3);
+        state.apply(SessionEvent::WindowOpenedOrChanged(again));
+        state.apply(SessionEvent::WindowFocusChanged(None));
+        assert_eq!(state.focus_rank(3), rank);
+
+        state.apply(SessionEvent::WindowClosed(3));
+        assert_eq!(state.focus_rank(3), 0);
+    }
+
+    #[test]
+    fn urgency_changes_on_its_own() {
+        let mut state = SessionState::default();
+        state.apply(SessionEvent::Windows([(1, window(1, 1, false))].into()));
+        state.apply(SessionEvent::Workspaces(vec![workspace(5, 1, "eDP-1", true, true)]));
+        state.apply(SessionEvent::WindowUrgencyChanged { id: 1, urgent: true });
+        state.apply(SessionEvent::WorkspaceUrgencyChanged { id: 5, urgent: true });
+        assert!(state.windows()[0].is_urgent);
+        assert!(state.workspaces_on("eDP-1")[0].is_urgent);
+        // one that is already gone is ignored
+        state.apply(SessionEvent::WindowUrgencyChanged { id: 9, urgent: true });
+        state.apply(SessionEvent::WindowUrgencyChanged { id: 1, urgent: false });
+        assert!(!state.windows()[0].is_urgent);
     }
 
     #[test]

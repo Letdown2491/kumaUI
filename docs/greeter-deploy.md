@@ -1,20 +1,18 @@
-# Greeter deployment
+# Login screen setup
 
-What kumaOS needs from kumaUI's greeter, and what the greeter needs
-from kumaOS. The rehearsal that validated this lives at the bottom.
+How kumaOS installs and starts `kuma-greeter`, kumaUI's login screen. It
+also explains how to test the login screen without changing the one you
+use.
 
-## Pieces
+## What to install
 
 - `/usr/bin/kuma-greeter`: built from `kuma-shell/src/bin/kuma-greeter.rs`
-  (same crate as the Shell, same gpui). Bake it into the image next to
-  `/usr/bin/kuma-shell`; the build produces both binaries from one
-  `cargo build --release`. `/usr/bin` files get the `bin_t` label, so
-  SELinux needs nothing special for it.
+  and built together with `kuma-shell`. Install both in `/usr/bin`, where
+  SELinux labels them correctly (`bin_t`).
 - `/usr/share/kumaos/greeter-niri.kdl`: the greeter compositor's niri
-  config (`greeter-niri.kdl` in this repo). Minimal on purpose: one
-  layer-shell window, no keybinds, and `hotkey-overlay` with
-  `skip-at-startup` so the Important Hotkeys popup never covers the
-  login fields.
+  config (`greeter-niri.kdl` in this repo). It has no keyboard shortcuts
+  of its own, hides niri's list of shortcuts so that it cannot cover the
+  login fields, and uses the same background color as the desktop.
 - `/etc/greetd/config.toml`:
 
   ```toml
@@ -22,8 +20,8 @@ from kumaOS. The rehearsal that validated this lives at the bottom.
   vt = 1
 
   [default_session]
-  # kuma-greeter: keep the tuigreet line as a commented fallback,
-  # reverting is a comment swap from a TTY
+  # if kuma-greeter fails, sign in on a text console (such as
+  # Ctrl+Alt+F3) and switch to the tuigreet lines below
   command = "niri -c /usr/share/kumaos/greeter-niri.kdl -- /usr/bin/kuma-greeter"
   user = "greetd"
   # command = "tuigreet --time --remember --greeting 'Welcome to kumaOS' --cmd niri-session"
@@ -32,76 +30,83 @@ from kumaOS. The rehearsal that validated this lives at the bottom.
 
 ## How it works
 
-greetd launches niri on VT1 as the `greetd` user with `GREETD_SOCK`
-in its environment; niri launches kuma-greeter as its startup
-command, and the socket flows down to it. The greeter renders one
-layer-shell surface (the lock screen's shape: overlay layer, all
-four anchors, exclusive keyboard), shows the default wallpaper and
-theme from the settings fallbacks, and speaks greetd's IPC:
-create_session, answers for every auth message, start_session. A
-password attempt answers PAM's question and start_session rides the
-reply; Enter on an empty password field is a fingerprint attempt
-instead (the finger's exchange targets the typed username, and the
-reader's prompts show under the field as status). On success the
-greeter exits and greetd starts the session.
+greetd starts niri on VT1 as the `greetd` user, and niri starts
+`kuma-greeter`. They pass along `GREETD_SOCK`, which the login screen uses
+to talk to greetd. It uses the shell's default wallpaper and theme.
 
-`kuma-greeter --version` prints the version line the other apps
-print (build version and git hash) and exits, so the image's upgrade
-path can pin the greeter's build like the rest of the family without
-starting a greeter.
+To sign in, type a username, then either:
 
-## SELinux notes
+- type a password and press Enter
+- leave the password empty and press Enter to use a fingerprint, if there
+  is a reader
 
-The greeter runs in the `xdm_t` context (inherited from greetd).
-Two denials surfaced during rehearsal on a developer's home
-directory (fonts labeled `user_home_t`, fontconfig cache files):
-neither applies to the shipped configuration, because the `greetd`
-user's home is not a user home and the wallpaper and fonts it
-reads are image paths (`usr_t`). Still, the pre-ship gate is one
-rehearsal as the actual `greetd` user (below); if fontconfig's
-cache writes are denied, give the greeter its own cache directory:
+The login screen shows PAM's messages under the password. If PAM asks for a
+finger before it checks a typed password, the screen says so and waits
+for the reader to finish. After sign-in, it closes and greetd starts the
+desktop.
+
+`kuma-greeter --version` prints its version and commit, like the other
+apps, without opening the login screen. kumaOS can use it to check that it
+has the right build.
+
+## SELinux
+
+The login screen runs as `xdm_t`, like greetd. Testing it from a user's
+home directory caused two denials: one for fonts labeled `user_home_t`, and
+one for fontconfig's cache. The fonts and wallpaper in kumaOS are system
+files, so these should not happen there.
+
+**Before releasing it, test it as the `greetd` user.** If fontconfig still
+cannot write its cache, give the login screen its own cache directory:
 
 ```
 # /usr/lib/tmpfiles.d/kuma-greeter.conf
 d /var/cache/kuma-greeter 0700 greetd greetd -
 ```
 
-plus `XDG_CACHE_HOME=/var/cache/kuma-greeter` in the greeter's
-environment (a wrapper script or the greetd command's `sh -c`).
+Then set `XDG_CACHE_HOME=/var/cache/kuma-greeter` for `kuma-greeter`, for
+example with `env` in greetd's command.
 
-## Resilience
+## If it fails
 
-- greetd.service restart policy: if the greeter dies, greetd exits
-  with it. A drop-in with `Restart=on-failure` and
-  `RestartSec=2` keeps a broken greeter from stranding a boot;
-  TTY logins (getty) remain the always-there escape hatch.
-- The greeter never panics on a failed window: it logs and exits
-  nonzero, so the journal stays readable.
+- If the login screen stops, greetd stops too. Add a drop-in for
+  `greetd.service` with `Restart=on-failure` and `RestartSec=2`, so that it
+  starts again. You can also sign in on a text console, if one is enabled.
+- If its window cannot open, `kuma-greeter` writes the reason to its log
+  and exits with an error.
 
-## The rehearsal (validated 2026-10-03)
+## Test it safely
 
-From inside a running session, a second greetd on VT2, touching
-nothing in `/etc/greetd/config.toml`:
+You can run a second greetd on VT2 without changing
+`/etc/greetd/config.toml`. Keep your work saved, because signing in starts
+a second desktop beside the one you are using.
 
-```
-sudo systemd-run greetd --config /path/to/greetd-test.toml
-```
+1. Copy `greetd-test.toml` and edit the copy. Change the paths and the user
+   to match your system. **It is set up for the developer's laptop, so it
+   will not work as it is.**
+2. Start the test:
 
-with `greetd-test.toml` setting `vt = 2` and the greeter command.
-Log in for real: greetd starts a second niri session next to the
-running one. Escape hatches: Ctrl+Alt+F1 back, then
-`sudo pkill -f greetd-test.toml`.
+   ```
+   sudo systemd-run --unit=kuma-greeter-test greetd --config /path/to/your-copy.toml
+   ```
 
-Issues found and fixed by the rehearsal, all in kumaUI (shipped):
+3. Press Ctrl+Alt+F2 if the login screen does not appear, then sign in.
+4. Press Ctrl+Alt+F1 to go back. The desktop may be on a different VT.
+5. Stop the test:
 
-- a plain toplevel dies on niri with a `wp_viewport` protocol
-  error, so the greeter window rides the lock screen's layer-shell
-  shape
-- a scale event landing before the layer configure sent
-  `set_destination(0, 0)`, which viewporter forbids; vendored gpui
-  now skips zero destinations (the panel is 162 DPI and niri's
-  default scale there is 2, which exposed the latent bug)
-- the hotkey overlay covered the fields; `skip-at-startup` in the
-  greeter compositor config
-- the greeter shows the settings wallpaper and theme, dimmed,
-  like the lock screen
+   ```
+   sudo systemctl stop kuma-greeter-test
+   ```
+
+Do not use `pkill greetd`, as it also stops the greetd for your own
+desktop. This test shows that sign-in works, but running it as your own
+user does not test the `greetd` user's SELinux setup.
+
+The first test, on 2026-10-03, found these problems, which are now fixed:
+
+- An ordinary window stopped with a Wayland error on niri, so the login
+  screen uses layer-shell, like the bar.
+- On a high-resolution screen, gpui could set a window's size to zero. niri
+  closes the app when that happens. VENDORED.md describes the fix.
+- niri's list of shortcuts covered the login fields, so it is now hidden.
+- The login screen did not use the shell's wallpaper and theme.

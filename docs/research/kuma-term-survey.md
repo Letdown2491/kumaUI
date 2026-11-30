@@ -1,5 +1,8 @@
 # Terminal emulator feature survey for kuma-term
 
+> **Historical:** these are research notes from when this work was done. They are not
+> kept up to date, so check the code before relying on them.
+
 2026-10-07
 
 Primary-source feature survey of popular Linux terminal emulators, written to inform

@@ -87,13 +87,16 @@ pub const INSET: u32 = 0x11111B;
 pub const DIVIDER: u32 = 0x45475A;
 pub const DIVIDER_SOFT: u32 = 0x45475A66;
 pub const TEXT: u32 = 0xCDD6F4;
-pub const TEXT_DIM: u32 = 0x6C7086;
+pub const TEXT_DIM: u32 = 0xA6ADC8;
 pub const ACCENT: u32 = 0x89B4FA;
 pub const ACCENT_TEXT: u32 = 0x11111B;
 pub const URGENT: u32 = 0xF38BA8;
 // the sharing indicator's amber: a screencast is attention, not the
 // recording dot's alarm, and both can run at once
 pub const SHARING: u32 = 0xFAB387;
+// a system reading over its limit: the same amber, for the same kind
+// of attention
+pub const WARNING: u32 = SHARING;
 
 pub const TEXT_SIZE: f32 = 12.;
 pub const TEXT_SIZE_SMALL: f32 = 11.;

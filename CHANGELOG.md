@@ -1,17 +1,157 @@
 # Changelog
 
-Entries land with the change they describe; the next tag takes this section as its release notes. Say what changed and what a reader has to do differently. Why it changed belongs in the commit that made it. Bullets land under Added, Changed, or Fixed; `scripts/release.sh` reads those headings to infer the bump (any Added or Removed: minor; only Changed and Fixed: patch). The version lines under a release heading name each binary's version in that release: an app whose line did not move rides unchanged. Every bullet is a single line: GitHub renders newlines inside a bullet as hard breaks, so a wrapped bullet pins its text to a narrow column everywhere it is pasted.
+What changed in each release of kumaUI. Each release lists the version of every app in it. If an app's version is the same as in the release before, it had no changes of its own.
+
+To add an entry, put it under Unreleased in the same commit as the change. Say what changed for the reader, and anything they need to do. The reason for the change belongs in the commit message. Use Added, Changed, Fixed, or Removed, as `scripts/release.sh` uses those headings to choose the next version number. Keep each entry on one line, because GitHub keeps line breaks in release notes.
 
 ## Unreleased
 
 ### Added
 
-- The tray speaks DBusMenu (#136): an item's real menu opens as a panel now instead of every click firing Activate. Separators, checkmark and radio toggles, submenus (entered in place, a Back row returns), entry icons, and disabled entries render; ItemIsMenu applets open the menu on left click, any menu on right click, and menuless items keep the classic Activate/SecondaryActivate pair. The tree refetches on the item's AboutToShow and LayoutUpdated, so toggles repaint and silent menu changes land. Menu tooltips still show on hover.
+- Scroll over the Workspaces widget to switch workspaces. It stops at the first and last, and a touchpad swipe moves one. A workspace that wants attention has a red dot as well as a red number.
+- The dock's menu lists the app's open windows, its own shortcuts (such as New Private Window), New window, and Close window or Close all windows. Windows that match no app have a menu too.
+- Right-click an app in the launcher to open it, or to pin it to the dock or unpin it.
+- Drag an app into a gap between the dock's pins to pin or move it there, with a line showing where it will land. Drag a pinned app off the dock to unpin it.
+- Dock size, on the Dock page in Settings: small, medium (the default, today's size), or large.
+- Auto-hide for the dock, on the Dock page in Settings. Windows use its space, and it shows when the pointer reaches its screen edge. It stays while its menu is open or you drag an app.
+- The Dock page also sets which screens the dock is on, whether it shows windows from every workspace or only the current one, and whether it has the launcher button. If none of the chosen screens is connected, the dock is on all of them.
+- Pinned apps, on the Dock page: drag to reorder them, or remove them, including ones that are not installed.
+- Dock settings, in the menu for the dock's launcher button or an empty part of the dock, opens the Dock page.
+- `kuma-shell msg settings <page>` opens Settings on a page, for keyboard shortcuts: `bar`, `widgets`, `dock`, `displays`, `idle`, `wallpapers`, or `about`. If Settings is open on another page, it switches to that one, and if it is already there, it closes. `kuma-shell msg settings` works as before.
+- In the dock, middle-click opens a new window, scrolling switches between an app's windows, and a red dot marks an app that wants attention.
+- A System widget that combines CPU, memory, temperature, and disk. It is one icon until something needs attention, then says what, such as "Memory 93%". CPU, memory, and disk warn after 10 seconds at 90% or more, and clear at 85% or less. The CPU temperature warns a little below the limit its sensor names, or at 90°C when it names none, and clears 5°C lower. Choose Icon and numbers on the Widgets page to always show the CPU and memory numbers. A click opens one panel for all four, with any problem at the top and a button for the system monitor when it is installed. Add it on the Widgets page: existing bars do not change, and the separate widgets stay.
+- The quick settings button at the end of the bar can be turned off, on the Bar page in Settings. It stays on until you turn it off. Without it, `kuma-shell msg quick-settings` opens the panel.
+- Attach panels to bar and dock, on the Bar page in Settings. It is on by default, which keeps today's look. Off, the dock, panels, and dock menus are cards with four rounded corners and a small gap around them.
+- A 12-hour or 24-hour choice under the calendar (click the clock). The bar, the lock screen, quiet hours, the night light schedule, and the Nostr activity times all follow it. It starts on 24-hour, so the night light schedule no longer shows AM and PM until you choose 12-hour. The login screen stays on 24-hour.
+- A Status widget that combines the network, volume, and battery in one button, which opens quick settings and replaces the quick settings button while it is on the bar. It shows when you are offline, when sound is muted, and when the battery is low. Scrolling over its volume icon changes the volume. The battery number always shows, and Icon and numbers adds the volume's. Add it on the Widgets page: existing bars do not change, and the separate widgets stay.
+- A quick settings panel, which the button at the end of the bar now opens instead of Settings. That button is now a sliders icon: a gear always means Settings. One click turns Wi-Fi, Bluetooth, Do Not Disturb, or the night light on or off, and the arrow beside each opens its list or options in the same panel. Below are the volume, brightness, and microphone sliders (the volume and microphone icons mute), the power profile, the battery, an All settings button, and the power options. Open it from a shortcut with `kuma-shell msg quick-settings`.
+- Use quick settings and Settings from the keyboard. Tab and the arrow keys move, with a clear outline, Enter or Space chooses, and Left and Right move a slider. In Settings, Right goes from the menu into the page. Reordering widgets and pins still needs the mouse.
+- The power options include Lock.
+- Choose which speakers, headphones, or microphone to use, from the arrow beside its slider in quick settings. The arrow shows when there is more than one.
+- A media panel: album art, a progress bar that seeks with a click, play/pause, next, and previous, and with several players open, a list to pick from (#137). A pick lasts until that player closes or a different one starts playing. Web album art loads over https only, while the panel is open, and is kept only in memory.
+- The Bluetooth panel shows when a connected device is untrusted (before, only a disconnected one said so) and offers a Trust button on paired, untrusted devices. A trusted device can reconnect without a permission prompt. Devices that are already paired are never trusted without that press.
+- Tray apps' own menus open as panels, with submenus, checkmarks, and icons (#136). Right-click an app's icon to open its menu. A left click opens the app, or the menu if the app has only a menu. Apps without a menu work as before.
+
+### Changed
+
+- Koguma previews and plays a set list of common video and sound formats, named in the README. Others show their icon or no preview, and a video whose sound is not on the list plays without it.
+- The shell does less in the background: the night light no longer wakes twice a second, and weather is only fetched while its widget is on the bar. Adding the widget back fetches it at once.
+- The shell and the other apps start faster and use less memory on GPUs that work with Vulkan, as they no longer load the OpenGL driver too. On an AMD laptop GPU, the shell used about 19 MB less. Without a working Vulkan GPU, they choose a driver as before, OpenGL included.
+- The Nostr panel opens on Requests when any are waiting, and on Pair when none are. Opening a pairing link still goes to Pair.
+- The lock screen has a new look: a bigger clock, your name, an unlock button, and a lighter wallpaper that darkens only as much as its text needs. Messages no longer move anything.
+- Password prompts have a clear title, Cancel and Continue buttons, and a list to choose an account from. They also say when Caps Lock is on.
+- Settings is wider, with each page's name beside its icon, and short pages fit their contents. There are 7 pages instead of 11.
+- The Widgets and Ordering pages are one Widgets page, which shows what is on the bar in order. Add a widget to the section you choose, drag widgets to reorder or move them, or remove one with its ×. Displays are named, such as Icon and text.
+- Settings uses clearer words, such as Gap from the screen edge instead of Offset, and four corner buttons replace TL, TR, BL, and BR. Reload the settings file is on the About page instead of Wallpapers.
+- On a crowded bar, the least important text goes before anything is cut off. Window and song titles shorten first, then the System, CPU, memory, temperature, and disk numbers become icons, then other text, with the battery, weather, and date last. Warnings and counts stay.
+- The Kuma Updates and Nostr Signer panels fit their contents.
+- The dock's tooltips show beside it, centered on their icon, instead of over the next icons.
+- A panel wider than its bar opens as a separate card, instead of joining edges the bar does not have.
+- Weather is set from its own widget, which shows a cloud until you choose a location. A search lists the matching places with their region and country, and the pencil button changes the location or units. Wind is in mph with °F. The Weather page is gone from Settings.
+- The night light's options are behind its arrow in quick settings, with a slider for the color temperature. Its page is gone from Settings.
+- Quiet hours and Allow urgent notifications are behind the Do Not Disturb arrow in quick settings and in the notifications panel, whether or not Do Not Disturb is on.
+- Urgent notifications stay until you dismiss them. They step aside for a few seconds when others arrive, then come back. Do Not Disturb still decides whether they show.
+- Nothing pops up while the notifications panel is open, since new ones show in its list. Urgent notifications and ones that wait for an answer pop up when it closes.
+- The notifications panel shows an app's name once for its group, and fits its contents.
+- Notifications have a new look: one soft card for each app with its icon, and a red Urgent label on urgent ones. A picture sent as a file, such as a contact's photo, shows on the right instead of replacing the app's icon. Pop-ups match. Apps that send no icon get the one from their menu entry, or a bell if there is none. Pictures sent as raw image data still do not show.
+- The launcher always shows its search box. It used to appear only after you typed.
+- A message says when an app can't open from the launcher, the dock, or the System panel, even during Do Not Disturb. It used to be only in the log.
+- The Widgets page says when a widget shows, for those that can be on the bar but hidden: Keyboard layout, Kuma Updates, Media, System tray, VPN, and Window title.
+- Everything you can click on the bar responds across the bar's full height, so with no offset, clicks at the very edge of the screen count. It also shows a highlight under the pointer, except the workspace you are on. Nothing on the bar moves.
+- Notifications, Nostr Signer, and Kuma Updates always show a count when something is waiting, so they no longer offer an icon-only display. One set to icon only now shows its count.
+- The Notifications icon is a crossed-out bell while Do Not Disturb is on, even with unread notifications.
+- Kuma Updates shows a restart icon once updates are ready and only a restart is left.
+- Keyboard layout always shows a short code, such as EN, with the full name in its tooltip. Layouts that share a code are numbered, such as EN1 and EN2. It no longer offers an icon-only display.
+- The VPN widget is only a dim icon while the VPN is off, and the dim color follows the theme.
+- The Window title widget shows nothing on an empty workspace, instead of "kuma". With a panel open, it keeps the title of the last window you used there.
+- A tray app with no icon at all shows its first letter instead of a dot.
+- The Weather tooltip adds the conditions and what it feels like. The clock no longer has an extra space before a one-digit day.
+- The bar and the dock no longer share an edge. The Dock page does not offer the bar's edge, and a dock on it moves to the opposite edge, such as when you move the bar there. The bar stays where you put it.
+- The Backgrounds page in Settings is now called Wallpapers. Your settings stay the same.
+- The dock has no border, rounds only the corners away from the screen edge, and has a line between pinned and running apps. Clicks at the very edge of the screen reach its apps.
+- A dock with too many apps for its edge uses smaller icons, and then scrolls. While it scrolls, the wheel moves the dock instead of switching windows.
+- The dock's menu fits its contents. One too long to join the dock opens as a separate card. It used to stick out past the end of a small dock.
+- Clicking an app in the dock goes to the window you used last, and each further click to its next one. It used to start from the oldest. A dot shows for each open window, up to three, and a bar marks the app in use.
+- Until you change the dock's pins, it shows the first installed terminal (Higuma first), the first installed browser (Zen first), and Koguma, and follows what is installed. It used to choose once, could not choose Higuma or Zen, and kept an empty list if it found nothing. Pins you already have stay as they are.
+- The dock shows an app as soon as it is installed. It used to look only when an open window matched no app it knew.
+- Apps opened from the dock count toward the launcher's Frequent list.
+- The calendar panel shows the time and the full date, and stays the same height from month to month.
+- The Quick Settings page is gone from Settings. Its controls are in the quick settings panel, including quiet hours, where you now pick each hour from a list. Mod+S (the kumaOS shortcut) and `kuma-shell msg settings` still open Settings, which now starts on the Bar page.
+- Log out, Restart, and Shut down ask before they act, with separate buttons to cancel and confirm. Confirming used to be a second click on the same button, so a double click could end the session. Logging out no longer asks for Enter as well.
+- The other panels, notifications, and tooltips match the new look: slightly larger text in a few set sizes, and rounder corners. Tooltips follow the shell's colors instead of always being near black. The lock screen and password prompts have not changed yet.
+- The bar has more room between widgets and at its ends, and slightly larger text, at the same height. The clock is bolder, and the media widget's button has a background. Less fits on a crowded bar.
+- The media panel is larger, with bigger art, title, and buttons, a thicker progress bar, and rounder corners.
+- The on-screen messages for the volume and the laptop's own brightness are one line: an icon, the level, and the number. The others keep their names, and a monitor's brightness keeps its level on a line below.
+- Dim text is easier to read. Its contrast with the panel behind it was about 3.6:1 in the default colors, and now it is at least 4.5:1 on panels, insets, and surfaces, in the default colors and in the ones made from a wallpaper. Apps that follow the shell's colors get the new dim text too.
+- The media widget has a play/pause button, and shows the title first with the artist dimmed after it. The text is at most 240px wide, and scrolls through once, if it is longer, when the track changes or the pointer arrives. A click on the rest of the widget opens the media panel, and a middle click plays or pauses.
+- The media widget and the media keys talk to players over D-Bus instead of running `playerctl`. With the widget on the bar, changes show as players announce them instead of at a check every 2 seconds.
+- With several players open, the media keys and the widget use the one that is playing (the one that started last, if several are), or else the one that last played, paused, or stopped. After kuma-shell starts, it picks a paused player before a stopped one until a player is used. They used to leave the choice to `playerctl`.
+- With the battery as the only system widget on the bar, kuma-shell reads just the battery every 2 seconds, and repaints for it only when it changes. It used to read the CPU, memory, temperature, and disk too, and the changing uptime and load repainted the bar nearly every time.
+- The recording indicator looks only at your own processes, which costs less than half as much per check (0.13% to 0.06% of a core on one laptop). A recorder another user runs no longer shows the dot.
+- The power profile no longer needs `powerprofilesctl`, which ran every 5 seconds while the power profile was in use. A change made outside the shell shows right away, with its on-screen message, even without the widget on the bar.
+- Device rows in the Bluetooth panel put the name on its own line, with the state and battery under it, so buttons no longer squeeze the name down to a few letters. About seven rows show before the list scrolls, instead of ten.
+- The shell follows volume and microphone changes instead of checking for them twice a second, which started two programs each time. It still checks every 30 seconds in case it missed one, or every 5 seconds if there is no speaker or microphone to read. If it cannot follow changes, it checks twice a second as before.
+- Bluetooth connections, batteries, and on/off changes show as they happen, without running `bluetoothctl` every few seconds. The shell still uses `bluetoothctl` to make changes, such as connecting or pairing.
+- The recording indicator looks for a recorder every 2 seconds instead of every half second, so the dot can appear up to 2 seconds after a recording starts; while one runs, its timer still counts seconds.
 
 ### Fixed
 
-- Measured panels could open with no card behind them: MeasureHeight applied the measured height (and its notify) during prepaint, which dropped the drawer silhouette's sprite upload for that frame, leaving the panel's rows floating on the desktop with no background until some later repaint happened to refill the atlas. The tray menu made it obvious (its menu rows are transparent, unlike every other panel's opaque content). The height now applies after the frame completes.
-- The system tray widget showed no icons at all: the per-item watcher task was cancelled the moment it was spawned (a dropped zbus task handle cancels its future, and the handle was discarded), so no item ever published. Icons appear now, the moment an item registers; live updates (icon, tooltip, status) ride its signals again.
+- Koguma shows the last frames of a video, so very short clips are not left without a picture. Jumping around in an AVI file no longer resets its time to zero.
+- Koguma no longer keeps retrying a thumbnail that can't be made. It tries again when the file changes or you open the folder again.
+- Koguma plays more unusual videos and sound correctly.
+- Koguma opens quickly on folders with thousands of files in list view. It used to build a row for every file before showing anything, which could take many seconds and gigabytes of memory.
+- The bar and wallpaper no longer sometimes appear 2 seconds late after signing in.
+- The dock opens once at startup, instead of opening, closing, and opening again. A new account no longer logs an error about its missing settings file.
+- Password prompts and the lock screen now wait for the fingerprint reader if kumaUI is still using it for an earlier check. A prompt opened soon after you unlocked with a password could send an empty password, and then stop trying the reader.
+- The lock screen can use a separate PAM service for fingerprints, `kuma-lock-touch`, if the system has one. Otherwise it uses `fingerprint-auth`, as before.
+- If the system cannot check a fingerprint, the lock screen no longer tries again every 5 seconds. It waits longer each time, up to a minute.
+- Password prompts no longer keep sending empty passwords when the system cannot check a fingerprint, or asks for a password after it. They stop trying the reader for that request, and you can still type your password.
+- Password prompts no longer give up on a typed password when the system checks for a fingerprint first.
+- The login screen shows your username as you type it. It used to show dots, like the password.
+- Updated four more libraries that had known memory-safety problems, or a version that was withdrawn for one.
+- Updated three libraries with known security problems: two that Koguma uses to preview EPUB and Markdown files, and one that every app uses for web addresses. Koguma did not use the parts of its two with the problems.
+- The login screen no longer gives up on a typed password when the system checks for a fingerprint first. It now says that it is waiting for a touch, and how long until it uses the password.
+- On the login screen, Enter with an empty password now tries the fingerprint reader. It used to look for the login screen's own fingerprints instead of yours, so it never could. A fingerprint that fails is no longer called a wrong password.
+- Backspace works in password prompts.
+- With a fingerprint reader, password prompts no longer say "checking…" while they wait for a touch, and changing the account changes whose fingerprint they check.
+- Pressing Enter in an empty password prompt without a fingerprint reader no longer sends an empty password over and over.
+- Password prompts no longer freeze the shell while they wait for a touch, on systems without polkit's helper socket.
+- Password prompts show the system's own reason for refusing a password, such as a locked account, instead of replacing it.
+- The lock screen is a real session lock, held by the compositor. It stays locked if kuma-shell crashes or restarts, and the lock screen comes back when kuma-shell does. A display connected while locked is covered too, and compositor shortcuts stop unless they are allowed while locked. Before, a crash removed the lock. Notifications and the volume and brightness messages no longer show while locked.
+- Lock and unlock requests that arrive together keep their order, so a lock right after an unlock is no longer lost.
+- Panels no longer open while the screen is locked. The launcher used to open over the lock screen, where it could start an app without a password.
+- Wi-Fi passwords and launcher searches accept capitals, symbols that need Shift, and accented letters. Only pasting them worked before.
+- The session's locked state (`LockedHint`) is right however the screen is locked or unlocked. An idle lock never set it, and a password or fingerprint never cleared it.
+- Escape closes a panel as soon as it opens, such as quick settings. Some panels needed a click first.
+- Changing the weather location no longer shows the old place's weather under the new name.
+- The Do Not Disturb button in quick settings follows quiet hours: it shows when they are on, and a click turns Do Not Disturb off until they end.
+- A long window title no longer pushes other widgets off the right side of the bar. It shortens first, and anything that still does not fit is cut off at the end.
+- Bar tooltips go away when the pointer leaves the bar, and no longer cover it. The keyboard layout's stays up to date while it shows.
+- A window title too long for the bar ends in "…" instead of partway through a letter.
+- Icons that were blank now show: Keyboard layout, the arrow on an open group of notifications, and the Nostr backup buttons.
+- The Keyboard layout widget works on sway. kumaUI asked sway for the wrong information, so the widget never showed.
+- The bar always takes the screen edge, with the dock inside it. At startup the dock came first, so with both at the top, panels covered the bar, and beside a side dock, the bar did not run the full width.
+- The dock's menu opens in the right place when the bar is on the same edge or the dock is on a side. A side dock's menu no longer has its text too high, and tooltips no longer cover the menu.
+- The shell notices right away when a window or workspace wants attention, or no longer does, on niri. It used to wait until something else about it changed.
+- Dock pins stay when an app moves to another folder, its file changes between upper and lower case, or another copy of it is used more. Pins are saved by app ID instead of by path, and existing ones are converted. An app that is not installed stays pinned, dimmed, with Remove from dock in its menu. It used to disappear.
+- A dock on the side no longer runs past the space under the bar.
+- The dock's highlight and tooltip go away when the pointer leaves it.
+- Moving a dock pin one place to the right, or to the end, works. Dropping an app on one that is not pinned no longer pins it.
+- The dock matches windows to apps that name their window class (`StartupWMClass`).
+- Tray apps that send their icon as an image, rather than by name, show it instead of a dot. One that sends no image, or only a block of color, shows its app's icon when there is one. Tooltips that tray apps send show too.
+- The dock's menu joins the dock. It used to open 8px away, with its curves touching nothing.
+- Bar widgets with nothing to write beside their icon no longer leave a gap after it: Nostr Signer and Notifications without a count, Bluetooth with nothing connected, and Internet without a Wi-Fi name. The space on both sides of the icon is even now.
+- Notifications no longer cut a line of their message in half, and one waiting for an answer shows all five lines it has room for. The height limits assumed a smaller line height than the text had, so the fifth line was hidden.
+- Nostr profile picture downloads no longer follow a redirect away from https. The picture's own address already had to be https.
+- Scrolling on the bar with a touchpad or a high-resolution wheel no longer takes a step for every small movement. One swipe could skip 20 tracks or move the volume or brightness all the way. A swipe on the media widget now skips one track, one on the volume or brightness moves it 5% for about every 30px, and a wheel still takes one step per notch. Sideways scrolling, which counted as down, does nothing.
+- Pairing from the Bluetooth panel says when the device could not be trusted: that step's failure was only logged, or dropped entirely when the command could not run, and the pairing looked complete.
+- The Unpair button in the Bluetooth panel no longer also clicks its row, which connected or disconnected the device along with it.
+- The shell gives back more memory after a busy panel closes. In a test that opened the Wallpapers page five times with twenty 4K wallpapers, memory peaked at 219 MB instead of 432 MB, and fell to 87 MB instead of 374 MB. To change the limit behind this, set `MALLOC_ARENA_MAX`.
+- Notifications that wait for an answer stay until you give one. They used to disappear after 5 seconds, so a Bluetooth request could go unanswered. They now step aside when others arrive and then come back, stay put while the pointer is on them, and wait for Do Not Disturb to end. Clicking the text of one that has no action of its own only moves it to the notifications panel, where its buttons still work.
+- Toasts no longer cut off their buttons under a longer message: the toast's surface kept its first height (88px) whatever its content needed, and now grows to fit, up to 220px. Toasts that wait for an answer also show up to five lines of text instead of two.
+- Battery warnings no longer start more and more `udevadm monitor` programs. Every power change started another, and one laptop had ten running. The shell now follows power changes itself. It also checks every 5 minutes, or every minute if it cannot follow them.
+- Some panels, such as tray menus, no longer open without their background.
+- The system tray shows its icons again, and keeps them up to date. It used to show none.
 
 ## v0.11.0 (2026-11-23)
 

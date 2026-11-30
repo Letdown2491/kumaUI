@@ -45,6 +45,22 @@ use crate::tray::TrayState;
 /// survey is a display count plus a few probes, nothing at all when
 /// everything is alive.
 const WATCH_TICK: Duration = Duration::from_secs(2);
+/// At startup the display list is empty until the compositor has
+/// described its outputs. An event that arrives before then finds
+/// nothing to open, and there may not be another: without these quicker
+/// checks, the bar then waited for a whole tick.
+const STARTUP_TICK: Duration = Duration::from_millis(25);
+const STARTUP_FOR: Duration = Duration::from_secs(5);
+
+/// How long until the next check. Only an empty list is worth checking
+/// often, as a surface that fails to open would be tried each time.
+fn next_tick(seen_displays: bool, watching_for: Duration) -> Duration {
+    if !seen_displays && watching_for < STARTUP_FOR {
+        STARTUP_TICK
+    } else {
+        WATCH_TICK
+    }
+}
 
 /// The entities the persistent surfaces render from, held so the watch
 /// can rebuild any of them long after startup ran.
@@ -78,6 +94,8 @@ struct SurfaceHost {
     /// permanent failure (a compositor without layer-shell support,
     /// say) must log once per distinct error, not once per watch tick.
     last_error: Option<String>,
+    /// When the process started, until the first bar is up.
+    started: Option<std::time::Instant>,
 }
 
 impl Global for SurfaceHost {}
@@ -89,6 +107,18 @@ impl SurfaceHost {
     fn deps(cx: &App) -> SurfaceDeps {
         cx.global::<SurfaceHost>().deps.clone()
     }
+}
+
+/// Whether the session is locked. False before the surfaces exist.
+pub fn locked(cx: &App) -> bool {
+    cx.try_global::<SurfaceHost>()
+        .is_some_and(|host| host.deps.lock.read(cx).is_locked())
+}
+
+/// Whether the output's bar is open. False before the surfaces exist.
+pub fn has_bar(output: &str, cx: &App) -> bool {
+    cx.try_global::<SurfaceHost>()
+        .is_some_and(|host| host.bar.contains_key(output))
 }
 
 /// The map key for a display: the compositor's own output name when
@@ -104,7 +134,7 @@ pub(crate) fn display_key(display: &Rc<dyn PlatformDisplay>) -> String {
 /// Take ownership of the persistent surfaces. Nothing opens here: the
 /// shell's first `ensure` does, so startup and every recovery run the
 /// same code.
-pub fn init(deps: SurfaceDeps, cx: &mut App) {
+pub fn init(deps: SurfaceDeps, started: std::time::Instant, cx: &mut App) {
     let settings = deps.settings.clone();
     let niri = deps.niri.clone();
     cx.set_global(SurfaceHost {
@@ -113,6 +143,7 @@ pub fn init(deps: SurfaceDeps, cx: &mut App) {
         bar: HashMap::new(),
         bar_position: None,
         last_error: None,
+        started: Some(started),
     });
     // A bar position change cannot apply by re-render: the surfaces'
     // anchors are fixed at creation. Drop every bar so the ensure pass
@@ -227,6 +258,7 @@ pub fn ensure(cx: &mut App) {
             Err(err) => surface_error(&err.to_string(), cx),
         }
     }
+    let mut new_bars = Vec::new();
     for (name, display_id) in missing_bars {
         let SurfaceDeps {
             niri,
@@ -253,9 +285,13 @@ pub fn ensure(cx: &mut App) {
             Ok(handle) => {
                 let host = cx.global_mut::<SurfaceHost>();
                 host.bar.insert(name.clone(), *handle);
+                new_bars.push(name.clone());
                 host.bar_position = Some(config.position);
                 host.last_error = None;
                 log::info!("surfaces: bar opened on {name}");
+                if let Some(started) = host.started.take() {
+                    log::info!("boot: first bar up, {}ms", started.elapsed().as_millis());
+                }
             }
             Err(err) => surface_error(&err.to_string(), cx),
         }
@@ -269,7 +305,7 @@ pub fn ensure(cx: &mut App) {
         let deps = SurfaceHost::deps(cx);
         (deps.niri, deps.settings)
     };
-    crate::dock::ensure(&niri, &settings, cx);
+    crate::dock::ensure(&niri, &settings, &new_bars, cx);
 }
 
 /// Run the watch: heartbeat the survey every tick, recreating whatever
@@ -279,10 +315,14 @@ pub fn ensure(cx: &mut App) {
 pub fn watch(cx: &mut App) {
     cx.spawn(async move |cx| {
         let mut last_displays: Option<usize> = None;
+        let mut seen_displays = false;
+        let started = std::time::Instant::now();
         loop {
-            cx.background_executor().timer(WATCH_TICK).await;
+            let tick = next_tick(seen_displays, started.elapsed());
+            cx.background_executor().timer(tick).await;
             cx.update(|cx| {
                 let displays = cx.displays().len();
+                seen_displays |= displays > 0;
                 if last_displays != Some(displays) {
                     log::info!("surfaces: displays now {displays}");
                     last_displays = Some(displays);
@@ -406,4 +446,19 @@ fn bar_window_options(config: &BarConfig, display_id: DisplayId) -> WindowOption
         display_id: Some(display_id),
         ..Default::default()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn checks_are_quick_only_until_the_first_display() {
+        let (start, late) = (Duration::ZERO, STARTUP_FOR);
+        assert_eq!(next_tick(false, start), STARTUP_TICK);
+        assert_eq!(next_tick(true, start), WATCH_TICK);
+        // no displays at all must not keep the shell awake
+        assert_eq!(next_tick(false, late), WATCH_TICK);
+        assert_eq!(next_tick(true, late), WATCH_TICK);
+    }
 }

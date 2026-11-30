@@ -165,9 +165,8 @@ struct GreeterState {
     sessions: Vec<greeter::Session>,
     session_index: usize,
     session_open: bool,
-    /// Whether a fingerprint reader with enrolled prints serves this
-    /// user: an empty password field plus enter becomes a fingerprint
-    /// attempt instead of a no-op.
+    /// Whether there is a fingerprint reader: an empty password field
+    /// plus enter becomes a fingerprint attempt instead of a no-op.
     fingerprint_ready: bool,
     /// The clock, redrawn on a tick.
     clock: String,
@@ -220,24 +219,18 @@ impl GreeterState {
         })
         .detach();
 
-        // fingerprint availability, off the UI thread: the username
-        // field starts empty, so the probe runs for the greeter user's
-        // own enrollment (the reader is machine-wide; prints are per
-        // user, and the login target is typed before the attempt, so a
-        // wrong-user mismatch fails honestly in the exchange)
-        let user = kuma_shell::fingerprint::current_user();
-        if !user.is_empty() {
-            cx.spawn(async move |this, cx| {
-                let ready = cx
-                    .background_spawn(async move { kuma_shell::fingerprint::available(&user) })
-                    .await;
-                let _ = this.update(cx, |this, cx| {
-                    this.fingerprint_ready = ready;
-                    cx.notify();
-                });
-            })
-            .detach();
-        }
+        // whether there is a reader, off the UI thread. Not whether this
+        // user has prints: the greeter may only ask about its own user
+        cx.spawn(async move |this, cx| {
+            let ready = cx
+                .background_spawn(async { kuma_shell::fingerprint::reader_present() })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.fingerprint_ready = ready;
+                cx.notify();
+            });
+        })
+        .detach();
 
         Self {
             wallpaper: None,
@@ -329,8 +322,8 @@ impl GreeterState {
             return;
         }
         // an empty field is a fingerprint attempt when the hardware can
-        // carry one (a reader, prints enrolled): the greetd service's
-        // stack asks pam_fprintd first and the touch answers. Without
+        // carry one (a reader; PAM knows about the prints): the greetd
+        // service's stack asks pam_fprintd and the touch answers. Without
         // the hardware the gate stays, so enter on an empty field does
         // nothing, as before.
         if self.password.is_empty() && !self.fingerprint_ready {
@@ -350,6 +343,7 @@ impl GreeterState {
         let cmd: Vec<String> = exec.split_whitespace().map(String::from).collect();
 
         let password = std::mem::take(&mut self.password);
+        let by_finger = password.is_empty();
         self.busy = true;
         self.message = None;
         cx.notify();
@@ -400,7 +394,7 @@ impl GreeterState {
                     // out of the journal, where a failed-login diagnosis
                     // needs it
                     log::info!("greeter: auth failed: {}", description.trim());
-                    this.message = Some(AuthNote::Failure(short_auth_failure(&description).into()));
+                    this.message = Some(AuthNote::Failure(failure_text(&description, by_finger).into()));
                     cx.notify();
                 }
                 Err(err) => {
@@ -414,6 +408,8 @@ impl GreeterState {
         .detach();
     }
 }
+
+const WRONG_CREDENTIALS: &str = "wrong username or password";
 
 /// greetd's failure text is raw pam output, and a wrong username
 /// reads like a system fault (the mzrtin login of 2026-10-23: one
@@ -444,9 +440,20 @@ fn short_auth_failure(description: &str) -> String {
         || description.contains("user unknown")
         || description.contains("user information");
     if credential {
-        "wrong username or password".to_string()
+        WRONG_CREDENTIALS.to_string()
     } else {
         "sign-in failed".to_string()
+    }
+}
+
+/// What the card says. Nobody typed a password to get wrong when it was a
+/// fingerprint attempt.
+fn failure_text(description: &str, by_finger: bool) -> String {
+    let text = short_auth_failure(description);
+    if by_finger && text == WRONG_CREDENTIALS {
+        "fingerprint sign-in failed; try again, or type your password".to_string()
+    } else {
+        text
     }
 }
 
@@ -473,10 +480,11 @@ impl GreeterView {
         placeholder: &'static str,
         focused: bool,
         busy: bool,
-    ) -> gpui::Stateful<gpui::Div> {        let shown: gpui::SharedString = if value.is_empty() {
+    ) -> gpui::Stateful<gpui::Div> {
+        let shown: gpui::SharedString = if value.is_empty() {
             placeholder.into()
         } else {
-            "•".repeat(value.chars().count()).into()
+            value.to_string().into()
         };
         div()
             .id(placeholder)
@@ -500,10 +508,11 @@ impl GreeterView {
                 theme::current().text
             }))
             .when(busy, |el| el.text_color(rgb(theme::current().text_dim)))
-            .child(shown)
+            // a long name stays in its box
+            .child(div().min_w_0().flex_1().truncate().child(shown))
     }
 
-    /// Same field, fed a count instead of the password itself: the
+    /// Same field, fed dots for a count instead of the password itself: the
     /// render never clones secret text onto the heap (the lock
     /// screen's rule), so a keystroke's repaint adds no fresh copies
     /// of a half-typed password.
@@ -675,7 +684,8 @@ impl Render for GreeterView {
                                 .child("or press enter alone to try the fingerprint reader"),
                         )
                     })
-                    .when(busy, |el| {
+                    // the reader's line says what it is waiting for
+                    .when(busy && !has_message, |el| {
                         el.child(
                             div()
                                 .text_size(px(11.))
@@ -712,6 +722,14 @@ mod tests {
             "niri-session".to_string(),
             "-V".to_string(),
         ]));
+    }
+
+    #[test]
+    fn a_failed_touch_is_not_called_a_wrong_password() {
+        assert_eq!(failure_text("AUTH_ERR", false), WRONG_CREDENTIALS);
+        assert!(failure_text("AUTH_ERR", true).starts_with("fingerprint sign-in failed"));
+        // a lockout is one either way
+        assert!(failure_text("account is locked", true).contains("locked"));
     }
 
     #[test]

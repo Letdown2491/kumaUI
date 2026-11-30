@@ -16,7 +16,9 @@ use gpui::{
 use crate::surfaces::display_key;
 
 pub const COVE: f32 = 16.;
-pub const CORNER_RADIUS: f32 = 12.;
+pub const CORNER_RADIUS: f32 = kuma_platform::design::RADIUS_SURFACE;
+/// A detached panel's distance from its owner and the screen edges.
+const DETACHED_GAP: f32 = kuma_platform::design::SPACE_SM;
 
 /// Which edge the drawer hangs from: the coves flare out toward the
 /// owner surface (bar or dock) on that edge, and the convex rounded
@@ -189,6 +191,8 @@ pub enum PanelPlacement {
         y: f32,
         dock: crate::settings::DockPosition,
         offset: f32,
+        /// Where the dock starts along its edge, and its length.
+        span: (f32, f32),
     },
 }
 
@@ -315,6 +319,7 @@ pub struct BarGeometry {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PanelKind {
     Settings,
+    QuickSettings,
     Launcher,
     Calendar,
     Notifications,
@@ -322,6 +327,8 @@ pub enum PanelKind {
     Brightness,
     Mic,
     PowerProfile,
+    Media,
+    System,
     Cpu,
     Ram,
     Temp,
@@ -340,26 +347,33 @@ impl PanelKind {
     /// The single table of panel dimensions and keyboard modes.
     fn geometry(self) -> (f32, f32, KeyboardInteractivity) {
         match self {
-            PanelKind::Settings => (560., 640., KeyboardInteractivity::OnDemand),
+            PanelKind::Settings => (752., 672., KeyboardInteractivity::OnDemand),
+            // 392 between the curves; measured height refines this
+            PanelKind::QuickSettings => (424., 480., KeyboardInteractivity::OnDemand),
             PanelKind::Launcher => (560., 640., KeyboardInteractivity::Exclusive),
-            PanelKind::Calendar => (400., 330., KeyboardInteractivity::OnDemand),
+            // measured height refines this
+            PanelKind::Calendar => (400., 455., KeyboardInteractivity::OnDemand),
             PanelKind::Notifications => (560., 520., KeyboardInteractivity::OnDemand),
             PanelKind::Volume => (360., 150., KeyboardInteractivity::OnDemand),
             PanelKind::Brightness => (360., 150., KeyboardInteractivity::OnDemand),
             PanelKind::Mic => (360., 150., KeyboardInteractivity::OnDemand),
-            PanelKind::PowerProfile => (280., 170., KeyboardInteractivity::OnDemand),
+            PanelKind::PowerProfile => (280., 182., KeyboardInteractivity::OnDemand),
+            // measured height refines this: the player list sets it
+            PanelKind::Media => (392., 274., KeyboardInteractivity::OnDemand),
+            // measured height refines this
+            PanelKind::System => (392., 440., KeyboardInteractivity::OnDemand),
             PanelKind::Cpu => (320., 220., KeyboardInteractivity::OnDemand),
             PanelKind::Ram | PanelKind::Temp | PanelKind::Disk => {
                 (320., 220., KeyboardInteractivity::OnDemand)
             }
             PanelKind::Battery => (320., 220., KeyboardInteractivity::OnDemand),
-            PanelKind::DockMenu => (180., 96., KeyboardInteractivity::OnDemand),
+            PanelKind::DockMenu => (180., 102., KeyboardInteractivity::OnDemand),
             // the tray menu's height is measured content: the bound is
             // the scroll cap for a long menu
             PanelKind::TrayMenu => (280., 480., KeyboardInteractivity::OnDemand),
             PanelKind::Nostr => (560., 520., KeyboardInteractivity::OnDemand),
             // measured height refines this: the forecast strip sets it
-            PanelKind::Weather => (320., 240., KeyboardInteractivity::OnDemand),
+            PanelKind::Weather => (424., 240., KeyboardInteractivity::OnDemand),
             PanelKind::Wifi => (360., 320., KeyboardInteractivity::OnDemand),
             PanelKind::Bluetooth => (360., 320., KeyboardInteractivity::OnDemand),
             PanelKind::Updates => (560., 520., KeyboardInteractivity::OnDemand),
@@ -369,6 +383,7 @@ impl PanelKind {
     pub fn namespace(self) -> &'static str {
         match self {
             PanelKind::Settings => "settings",
+            PanelKind::QuickSettings => "quick-settings",
             PanelKind::Launcher => "launcher",
             PanelKind::Calendar => "calendar",
             PanelKind::Notifications => "notifications",
@@ -376,6 +391,8 @@ impl PanelKind {
             PanelKind::Brightness => "brightness",
             PanelKind::Mic => "mic",
             PanelKind::PowerProfile => "power-profile",
+            PanelKind::Media => "media",
+            PanelKind::System => "system",
             PanelKind::Cpu => "cpu",
             PanelKind::Ram => "ram",
             PanelKind::Temp => "temp",
@@ -415,17 +432,28 @@ impl PanelKind {
             PanelKind::Settings => cx
                 .new(|cx| {
                     crate::settings_view::SettingsView::new(
-                        settings, sysmon, widgets, window, cx, geometry,
+                        settings, widgets, window, cx, geometry,
+                    )
+                })
+                .into(),
+            PanelKind::QuickSettings => cx
+                .new(|cx| {
+                    crate::quick_panel::QuickPanelView::new(
+                        settings,
+                        sysmon,
+                        notifications,
+                        cx,
+                        geometry,
                     )
                 })
                 .into(),
             PanelKind::Launcher => cx
                 .new(|cx| {
-                    crate::launcher::LauncherView::new(window, cx, geometry)
+                    crate::launcher::LauncherView::new(settings, window, cx, geometry)
                 })
                 .into(),
             PanelKind::Calendar => cx
-                .new(|cx| crate::calendar::CalendarView::new(window, cx, geometry))
+                .new(|cx| crate::calendar::CalendarView::new(settings, cx, geometry))
                 .into(),
             PanelKind::Notifications => cx
                 .new(|cx| {
@@ -473,6 +501,12 @@ impl PanelKind {
                 .into(),
             PanelKind::PowerProfile => cx
                 .new(|cx| crate::power_panel::PowerProfileView::new(sysmon, window, cx, geometry))
+                .into(),
+            PanelKind::Media => cx
+                .new(|cx| crate::media_panel::MediaPanelView::new(sysmon, window, cx, geometry))
+                .into(),
+            PanelKind::System => cx
+                .new(|cx| crate::system_panel::SystemPanelView::new(sysmon, cx, geometry))
                 .into(),
             PanelKind::Cpu => cx
                 .new(|cx| {
@@ -531,7 +565,10 @@ impl PanelKind {
                 .into(),
             PanelKind::DockMenu => {
                 let context = cx.global::<PanelHost>().dock_menu();
-                cx.new(|cx| crate::dock::DockMenuView::new(context, settings, window, cx, geometry))
+                let session = cx.global::<PanelHost>().niri.clone();
+                cx.new(|cx| {
+                    crate::dock::DockMenuView::new(context, settings, session, cx, geometry)
+                })
                     .into()
             }
             PanelKind::TrayMenu => {
@@ -564,7 +601,7 @@ impl PanelKind {
 }
 
 /// The seam every panel consumer talks to. Lives as a gpui Global so views in
-/// any window (scrim clicks, escape keys, the bar's gear) reach the same host.
+/// any window (scrim clicks, escape keys, the bar's buttons) reach the same host.
 /// Borrowing rule: the global is only held in short blocks, never across a
 /// call that also needs `cx`.
 pub struct PanelHost {
@@ -757,6 +794,21 @@ pub fn toggle_panel(kind: PanelKind, cx: &mut App) {
     open_panel(kind, target, cx);
 }
 
+/// The clock setting, for the panels that do not hold the settings.
+pub fn twelve_hour(cx: &App) -> bool {
+    cx.global::<PanelHost>().settings.read(cx).clock.twelve_hour
+}
+
+/// Swaps the open panel for another on the same output.
+pub fn switch_panel(kind: PanelKind, cx: &mut App) {
+    let target = {
+        let host = cx.global_mut::<PanelHost>();
+        host.placement = PanelPlacement::Bar;
+        host.target.clone()
+    };
+    open_panel(kind, target, cx);
+}
+
 /// Toggle a panel open/closed on one output's bar, centered on its
 /// content: the bar fixture clicks' flavor.
 pub fn toggle_panel_on(output: &str, kind: PanelKind, cx: &mut App) {
@@ -774,7 +826,7 @@ pub fn toggle_panel_anchored_on(output: &str, kind: PanelKind, anchor_x: f32, cx
 
 /// Toggle a panel open/closed beside the dock at the pointer: the dock's
 /// context menu placement. `offset` is the distance from the dock's edge
-/// (its strip plus a gap). The menu opens on the dock's own output.
+/// to its outer face (its strip). The menu opens on the dock's own output.
 pub fn toggle_panel_at(
     output: &str,
     kind: PanelKind,
@@ -782,13 +834,21 @@ pub fn toggle_panel_at(
     y: f32,
     dock: crate::settings::DockPosition,
     offset: f32,
+    span: (f32, f32),
     cx: &mut App,
 ) {
-    cx.global_mut::<PanelHost>().placement = PanelPlacement::At { x, y, dock, offset };
+    cx.global_mut::<PanelHost>().placement = PanelPlacement::At { x, y, dock, offset, span };
     open_panel(kind, Some(output.to_owned()), cx);
 }
 
 fn open_panel(kind: PanelKind, target: Option<String>, cx: &mut App) {
+    // a panel would open over a window lock, where the launcher could
+    // start an app with no password, or wait under a session lock. Every
+    // way to open one comes through here
+    if crate::surfaces::locked(cx) {
+        log::info!("the session is locked: not opening {kind:?}");
+        return;
+    }
     // a session whose surfaces the compositor closed (its output went
     // away) reads as closed: running the stale close would only log
     // "window not found", and the toggle would eat its own press
@@ -1055,7 +1115,7 @@ fn drawer_origin(
                 .min((content_right - width).max(0.));
             (x, bar_y)
         }
-        PanelPlacement::At { x, y, dock, offset } => match dock {
+        PanelPlacement::At { x, y, dock, offset, .. } => match dock {
             // horizontal dock: menu above/below it, centered on the cell
             crate::settings::DockPosition::Bottom => {
                 ((x - width / 2.).max(0.).min(on_screen_right), hang_above(offset))
@@ -1075,8 +1135,89 @@ fn drawer_origin(
     }
 }
 
+/// A dock menu's placement in screen coordinates. The dock sits inside
+/// the space the bar takes: past it on the same edge, and for a side
+/// dock, starting below a top bar.
+fn past_the_bar(placement: PanelPlacement, bar: BarGeometry) -> PanelPlacement {
+    use crate::settings::{BarPosition, DockPosition};
+    let PanelPlacement::At { x, mut y, dock, mut offset, mut span } = placement else {
+        return placement;
+    };
+    match (dock, bar.position) {
+        (DockPosition::Top, BarPosition::Top) | (DockPosition::Bottom, BarPosition::Bottom) => {
+            offset += bar.bar_edge;
+        }
+        (DockPosition::Left | DockPosition::Right, BarPosition::Top) => {
+            y += bar.bar_edge;
+            span.0 += bar.bar_edge;
+        }
+        _ => {}
+    }
+    PanelPlacement::At { x, y, dock, offset, span }
+}
+
+/// Where a panel can join its bar or dock. A dock menu moves, if it has
+/// to, so both coves meet the dock's straight edge. None when it is too
+/// long for that, or wider than its bar (zero is a bar not drawn yet).
+fn joined(
+    placement: PanelPlacement,
+    bar: BarGeometry,
+    width: f32,
+    height: f32,
+) -> Option<PanelPlacement> {
+    let PanelPlacement::At { mut x, mut y, dock, offset, span } = placement else {
+        let fits = bar.content_width <= 0. || width <= bar.content_width;
+        return fits.then_some(placement);
+    };
+    let (center, length) = if dock.is_horizontal() {
+        (&mut x, width)
+    } else {
+        (&mut y, height)
+    };
+    let first = span.0 + CORNER_RADIUS + length / 2.;
+    let last = span.0 + span.1 - CORNER_RADIUS - length / 2.;
+    if first > last {
+        return None;
+    }
+    *center = center.clamp(first, last);
+    Some(PanelPlacement::At { x, y, dock, offset, span })
+}
+
+/// The body inside a drawer's rect: what is left between the coves,
+/// which run along the attachment edge. Width and height in, the
+/// body's inset from the rect's corner and its size out.
+fn drawer_body(width: f32, height: f32, cove: f32, side: CoveSide) -> (f32, f32, f32, f32) {
+    match side {
+        CoveSide::Top | CoveSide::Bottom => (cove, 0., width - 2. * cove, height),
+        CoveSide::Left | CoveSide::Right => (0., cove, width, height - 2. * cove),
+    }
+}
+
+/// `drawer_origin` for a detached panel. The body with the gap around
+/// it is placed like a drawer, which keeps the gap on every side; the
+/// rect around the body comes back, so content lays out the same
+/// attached or not.
+fn detached_origin(
+    placement: PanelPlacement,
+    bar: BarGeometry,
+    viewport: Size<Pixels>,
+    geometry: PanelGeometry,
+) -> (f32, f32) {
+    let side = cove_side_for(placement, bar.position);
+    let (inset_x, inset_y, body_w, body_h) =
+        drawer_body(geometry.width, geometry.height, geometry.cove, side);
+    let (x, y) = drawer_origin(
+        placement,
+        bar,
+        viewport,
+        body_w + 2. * DETACHED_GAP,
+        body_h + 2. * DETACHED_GAP,
+    );
+    (x + DETACHED_GAP - inset_x, y + DETACHED_GAP - inset_y)
+}
+
 /// The host-owned wrapper every Panel wears (ADR-0004): paints the drawer
-/// silhouette, maps the input region to the body rect (cove corners stay
+/// silhouette (or, detached, a rounded card over the body rect), maps the input region to the body rect (cove corners stay
 /// click-through), insets the content by the cove, and dismisses on Esc.
 /// Panel views render content only.
 ///
@@ -1093,12 +1234,18 @@ pub fn chrome(
         height,
         cove,
     } = geometry;
-    let (drawer_left, drawer_top, cove_side) = {
+    let (drawer_left, drawer_top, cove_side, attached) = {
         let host = cx.global::<PanelHost>();
         let bar = host.bar();
-        let (left, top) =
-            drawer_origin(host.placement, bar, window.viewport_size(), width, height);
-        (left, top, cove_side_for(host.placement, bar.position))
+        let viewport = window.viewport_size();
+        let placement = past_the_bar(host.placement, bar);
+        let joined = joined(placement, bar, width, height)
+            .filter(|_| host.settings.read(cx).bar.attach_panels);
+        let (left, top) = match joined {
+            Some(placement) => drawer_origin(placement, bar, viewport, width, height),
+            None => detached_origin(placement, bar, viewport, geometry),
+        };
+        (left, top, cove_side_for(placement, bar.position), joined.is_some())
     };
     // map the input region to the body rect: the cove slivers at the
     // attachment edge stay click-through, so the exclusion runs along
@@ -1106,54 +1253,67 @@ pub fn chrome(
     // work the compositor notices; only re-issue it when the rect
     // actually moves (per window: every panel open builds a new
     // surface, and a fresh window must make its own first request).
-    let input_region = match cove_side {
-        CoveSide::Top | CoveSide::Bottom => Bounds {
-            origin: point(px(drawer_left + cove), px(drawer_top)),
-            size: size(px(width - 2. * cove), px(height)),
-        },
-        CoveSide::Left | CoveSide::Right => Bounds {
-            origin: point(px(drawer_left), px(drawer_top + cove)),
-            size: size(px(width), px(height - 2. * cove)),
-        },
+    let (inset_x, inset_y, body_w, body_h) = drawer_body(width, height, cove, cove_side);
+    let body = Bounds {
+        origin: point(px(drawer_left + inset_x), px(drawer_top + inset_y)),
+        size: size(px(body_w), px(body_h)),
     };
-    let region_key = (
-        window.window_handle().window_id().as_u64(),
-        drawer_left,
-        drawer_top,
-        width,
-        height,
-        cove,
-        cove_side,
-    );
+    let region_key = (window.window_handle().window_id().as_u64(), body);
     {
-        static LAST: Mutex<Option<(u64, f32, f32, f32, f32, f32, CoveSide)>> = Mutex::new(None);
+        static LAST: Mutex<Option<(u64, Bounds<Pixels>)>> = Mutex::new(None);
         let mut last = LAST.lock().expect("panel input region key");
         if *last != Some(region_key) {
-            window.set_input_region(Some(&[input_region]));
+            window.set_input_region(Some(&[body]));
             *last = Some(region_key);
         }
     }
+    let focus = crate::keys::panel_focus(window, cx);
     div()
         .id("panel-chrome")
+        .track_focus(&focus)
+        // only when nothing else has it: a click beside a text field
+        // leaves the field its typing
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
         .size_full()
         .relative()
-        .on_key_down(|event: &KeyDownEvent, _, cx| {
+        .on_key_down(|event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
                 close_panels(cx);
+            } else if is_open(&PanelKind::Settings, cx)
+                || is_open(&PanelKind::QuickSettings, cx)
+            {
+                // the rest have keys of their own, or text to type
+                crate::keys::navigate(event, window, cx);
             }
         })
-        .child(
-            svg()
-                .data(&cached_drawer_silhouette(
-                    width, height, cove, CORNER_RADIUS, cove_side,
-                ))
-                .absolute()
-                .top(px(drawer_top))
-                .left(px(drawer_left))
-                .w(px(width))
-                .h(px(height))
-                .text_color(rgba(crate::theme::current().panel_bg)),
-        )
+        .map(|el| {
+            let color = rgba(crate::theme::current().panel_bg);
+            if attached {
+                el.child(
+                    svg()
+                        .data(&cached_drawer_silhouette(
+                            width, height, cove, CORNER_RADIUS, cove_side,
+                        ))
+                        .absolute()
+                        .top(px(drawer_top))
+                        .left(px(drawer_left))
+                        .w(px(width))
+                        .h(px(height))
+                        .text_color(color),
+                )
+            } else {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(body.origin.y)
+                        .left(body.origin.x)
+                        .w(body.size.width)
+                        .h(body.size.height)
+                        .rounded(px(CORNER_RADIUS))
+                        .bg(color),
+                )
+            }
+        })
         .child(
             div()
                 .absolute()
@@ -1161,7 +1321,9 @@ pub fn chrome(
                 .left(px(drawer_left))
                 .w(px(width))
                 .h(px(height))
-                .px(px(cove))
+                // the coves run along the attachment edge
+                .px(px(inset_x))
+                .py(px(inset_y))
                 .child(content),
         )
 }
@@ -1240,6 +1402,51 @@ mod tests {
     }
 
     #[test]
+    fn dock_menus_allow_for_the_bar() {
+        use crate::settings::{BarPosition, DockPosition};
+        let at = |dock| PanelPlacement::At { x: 500., y: 300., dock, offset: 64., span: (200., 400.) };
+        let moved = |dock, position| {
+            let bar = BarGeometry { bar_edge: 40., position, ..BarGeometry::default() };
+            let PanelPlacement::At { y, offset, span, .. } = past_the_bar(at(dock), bar) else {
+                unreachable!();
+            };
+            (y, offset, span.0)
+        };
+        assert_eq!(moved(DockPosition::Top, BarPosition::Top), (300., 104., 200.));
+        assert_eq!(moved(DockPosition::Bottom, BarPosition::Bottom), (300., 104., 200.));
+        assert_eq!(moved(DockPosition::Bottom, BarPosition::Top), (300., 64., 200.));
+        assert_eq!(moved(DockPosition::Left, BarPosition::Top), (340., 64., 240.));
+        assert_eq!(moved(DockPosition::Right, BarPosition::Bottom), (300., 64., 200.));
+    }
+
+    #[test]
+    fn a_dock_menu_joins_only_a_dock_it_fits() {
+        use crate::settings::DockPosition;
+        let join = |x, y, dock, length| {
+            let at = PanelPlacement::At { x, y, dock, offset: 64., span: (500., length) };
+            joined(at, BarGeometry::default(), 212., 150.).map(|placement| match placement {
+                PanelPlacement::At { x, y, .. } => (x, y),
+                _ => unreachable!(),
+            })
+        };
+        // in the middle it stays, and near an end it moves in
+        assert_eq!(join(650., 9., DockPosition::Bottom, 300.), Some((650., 9.)));
+        assert_eq!(join(510., 9., DockPosition::Top, 300.), Some((622., 9.)));
+        assert_eq!(join(790., 9., DockPosition::Bottom, 300.), Some((678., 9.)));
+        // 212 and two corners is the shortest dock it joins
+        assert_eq!(join(600., 9., DockPosition::Bottom, 244.), Some((622., 9.)));
+        assert_eq!(join(600., 9., DockPosition::Bottom, 243.), None);
+        // a side dock goes by height
+        assert_eq!(join(9., 510., DockPosition::Left, 200.), Some((9., 591.)));
+        assert_eq!(join(9., 510., DockPosition::Right, 181.), None);
+        // a bar's panel joins it unless it is the wider one
+        let bar = BarGeometry { content_width: 640., ..Default::default() };
+        let on_bar = |width| joined(PanelPlacement::Bar, bar, width, 9e9);
+        assert_eq!(on_bar(640.), Some(PanelPlacement::Bar));
+        assert_eq!(on_bar(752.), None);
+    }
+
+    #[test]
     fn panel_surfaces_are_full_output_overlays() {
         // the surface carries no placement at all: all four edges, no
         // margins, and the client never resizes it (a size on an
@@ -1252,7 +1459,7 @@ mod tests {
                 x: 500.,
                 y: 20.,
                 dock: crate::settings::DockPosition::Bottom,
-                offset: 72.,
+                offset: 72., span: (0., 4000.)
             },
         ] {
             let _ = &placement;
@@ -1284,6 +1491,51 @@ mod tests {
             origin(PanelPlacement::Bar, bar, (1000., 800.), 400., 300.),
             (300., 40.)
         );
+    }
+
+    /// A detached panel's body: left, top, right, bottom.
+    fn detached_body(placement: PanelPlacement, bar: BarGeometry) -> (f32, f32, f32, f32) {
+        let geometry = PanelGeometry { width: 400., height: 300., cove: COVE };
+        let (x, y) = detached_origin(placement, bar, size(px(1280.), px(720.)), geometry);
+        let side = cove_side_for(placement, bar.position);
+        let (dx, dy, w, h) = drawer_body(400., 300., COVE, side);
+        (x + dx, y + dy, x + dx + w, y + dy + h)
+    }
+
+    #[test]
+    fn a_detached_panel_keeps_its_gap_from_the_bar_and_the_screen() {
+        use crate::settings::BarPosition;
+        let bar = |position| BarGeometry {
+            content_x: 0.,
+            content_width: 1280.,
+            bar_edge: 36.,
+            position,
+        };
+        // centered where the drawer would be, clear of the bar
+        let (left, top, right, _) = detached_body(PanelPlacement::Bar, bar(BarPosition::Top));
+        assert_eq!((left + right, top), (1280., 44.));
+        let (_, _, _, bottom) = detached_body(PanelPlacement::Bar, bar(BarPosition::Bottom));
+        assert_eq!(bottom, 720. - 44.);
+        // a widget at either end of the bar
+        let at = |x| detached_body(PanelPlacement::Widget { x }, bar(BarPosition::Top));
+        assert_eq!(at(0.).0, 8.);
+        assert_eq!(at(1280.).2, 1280. - 8.);
+    }
+
+    #[test]
+    fn a_detached_dock_menu_keeps_its_gap_on_every_side_of_the_screen() {
+        use crate::settings::DockPosition;
+        let body = |dock, x, y| {
+            let placement = PanelPlacement::At { x, y, dock, offset: 64. , span: (0., 4000.)};
+            detached_body(placement, BarGeometry::default())
+        };
+        assert_eq!(body(DockPosition::Bottom, 640., 10.).3, 720. - 72.);
+        assert_eq!(body(DockPosition::Top, 640., 10.).1, 72.);
+        assert_eq!(body(DockPosition::Left, 10., 360.).0, 72.);
+        assert_eq!(body(DockPosition::Right, 10., 360.).2, 1280. - 72.);
+        // beside the first and last icons of a side dock
+        assert_eq!(body(DockPosition::Left, 10., 0.).1, 8.);
+        assert_eq!(body(DockPosition::Left, 10., 720.).3, 720. - 8.);
     }
 
     #[test]
@@ -1339,7 +1591,7 @@ mod tests {
             x: 0.,
             y: 0.,
             dock,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         // a top bar: bar panels cove up, but a bottom dock's menu must
         // cove down toward the dock
@@ -1540,7 +1792,7 @@ mod tests {
             x: 500.,
             y: 20.,
             dock: crate::settings::DockPosition::Bottom,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         assert_eq!(
             origin(placement, BarGeometry::default(), (1000., 800.), 180., 96.),
@@ -1552,7 +1804,7 @@ mod tests {
             x: 500.,
             y: 20.,
             dock: crate::settings::DockPosition::Top,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         assert_eq!(
             origin(placement, BarGeometry::default(), (1000., 800.), 180., 96.),
@@ -1564,7 +1816,7 @@ mod tests {
             x: 20.,
             y: 600.,
             dock: crate::settings::DockPosition::Left,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         assert_eq!(
             origin(placement, BarGeometry::default(), (1000., 1080.), 180., 96.),
@@ -1576,7 +1828,7 @@ mod tests {
             x: 20.,
             y: 600.,
             dock: crate::settings::DockPosition::Right,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         assert_eq!(
             origin(placement, BarGeometry::default(), (1000., 1080.), 180., 96.),
@@ -1592,7 +1844,7 @@ mod tests {
             x: 990.,
             y: 20.,
             dock: crate::settings::DockPosition::Bottom,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         assert_eq!(
             origin(placement, BarGeometry::default(), (1000., 800.), 180., 96.),
@@ -1605,7 +1857,7 @@ mod tests {
             x: 20.,
             y: 1050.,
             dock: crate::settings::DockPosition::Left,
-            offset: 72.,
+            offset: 72., span: (0., 4000.)
         };
         assert_eq!(
             origin(placement, BarGeometry::default(), (1000., 1080.), 180., 96.),
@@ -1617,11 +1869,14 @@ mod tests {
     fn every_panel_kind_has_a_complete_row() {
         for kind in [
             PanelKind::Settings,
+            PanelKind::QuickSettings,
+            PanelKind::System,
             PanelKind::Launcher,
             PanelKind::Calendar,
             PanelKind::Notifications,
             PanelKind::Volume,
             PanelKind::Brightness,
+            PanelKind::Media,
             PanelKind::DockMenu,
             PanelKind::Nostr,
             PanelKind::Weather,

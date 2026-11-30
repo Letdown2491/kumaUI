@@ -64,7 +64,7 @@ impl Default for Palette {
             divider: 0x45475a,
             divider_soft: 0x45475a,
             text: 0xcdd6f4,
-            text_dim: 0x6c7086,
+            text_dim: 0xa6adc8,
             accent: 0x89b4fa,
             accent_text: 0x11111b,
         }

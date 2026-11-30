@@ -22,21 +22,26 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton,
-    Render, SharedString, Window, WindowHandle,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
+    Render, SharedString, Task, Window, WindowHandle,
     WindowOptions, div,
     layer_shell::KeyboardInteractivity,
     prelude::*,
     px, rgb, rgba,
 };
+use kuma_platform::design::{
+    RADIUS_CONTROL, RADIUS_INNER, RADIUS_SURFACE, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XL, SPACE_XS,
+    TEXT_BODY, TEXT_HEADING, TEXT_TITLE,
+};
 use smol::channel::{Sender, bounded, unbounded};
 use zbus::zvariant::{OwnedValue, Value};
 use zeroize::Zeroize;
 
+use crate::auth_ui::{self, icon};
 use crate::fingerprint;
 use crate::lock::{AuthNote, LockState};
 
@@ -63,6 +68,7 @@ pub fn run(lock: &Entity<LockState>, cx: &mut App) {
         lock: lock.clone(),
         prompt: None,
         window: None,
+        generation: 0,
     });
 
     let (tx, rx) = unbounded::<AgentEvent>();
@@ -138,6 +144,8 @@ struct Prompt {
     message: String,
     candidates: Vec<Candidate>,
     chosen: usize,
+    /// the list of accounts is open
+    choosing: bool,
     password: String,
     /// set while a helper exchange is in flight
     busy: bool,
@@ -147,6 +155,11 @@ struct Prompt {
     /// the availability probe came back positive: the card opened the
     /// listener and the hint line says so
     finger_ready: bool,
+    /// touch is over for this request, whichever account is chosen: an
+    /// attempt failed in a way that trying again could repeat forever
+    touch_stopped: bool,
+    /// waits for the reader, to start a touch attempt
+    touch_wait: Option<Task<()>>,
     /// how to kill the in-flight exchange (socket shutdown, or the
     /// setuid child): a typed password supersedes the listener
     cancel: Option<HelperCancel>,
@@ -163,6 +176,30 @@ struct Prompt {
     /// final status
     finished: Option<u64>,
     reply: Sender<Outcome>,
+}
+
+impl Prompt {
+    /// Whether a password is being checked. The fingerprint listener is
+    /// busy too, but leaves the field free for typing.
+    fn checking(&self) -> bool {
+        self.busy && !self.finger
+    }
+
+    /// Whether Enter has something to send: a password, or a touch.
+    fn can_attempt(&self) -> bool {
+        !self.password.is_empty() || self.finger_ready
+    }
+
+    /// The probe's answer, unless touch is over for this request.
+    fn set_ready(&mut self, ready: bool) {
+        self.finger_ready = ready && !self.touch_stopped;
+    }
+
+    fn stop_touch(&mut self) {
+        self.touch_stopped = true;
+        self.finger_ready = false;
+        self.touch_wait = None;
+    }
 }
 
 impl Drop for Prompt {
@@ -184,6 +221,9 @@ pub struct PolkitState {
     lock: Entity<LockState>,
     prompt: Option<Prompt>,
     window: Option<WindowHandle<PromptView>>,
+    /// the last exchange's number. They are never reused, so a late end
+    /// from one request cannot be taken for the next one's
+    generation: u64,
 }
 
 impl PolkitState {
@@ -232,10 +272,13 @@ impl PolkitState {
             message: request.message,
             candidates,
             chosen: 0,
+            choosing: false,
             password: String::new(),
             busy: false,
             finger: false,
             finger_ready: false,
+            touch_stopped: false,
+            touch_wait: None,
             cancel: None,
             cancel_requested: false,
             cancelled: None,
@@ -245,27 +288,45 @@ impl PolkitState {
             reply: request.reply,
         });
         cx.notify();
-        // the fingerprint listener starts with the card: a touch should
-        // be enough, no enter first (GNOME's convention). Started only
-        // when the hardware can carry one, probed off the UI thread.
-        let user = self.prompt.as_ref().unwrap().candidates[0].name.clone();
+        self.listen(cx);
+        true
+    }
+
+    /// Start the fingerprint listener for the chosen account: a touch
+    /// should be enough, no enter first (GNOME's convention). Started only
+    /// when the hardware can carry one, probed off the UI thread.
+    fn listen(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.prompt.as_mut() else {
+            return;
+        };
+        prompt.finger_ready = false;
+        prompt.touch_wait = None;
+        if prompt.touch_stopped {
+            return;
+        }
+        let cookie = prompt.cookie.clone();
+        let user = prompt.candidates[prompt.chosen].name.clone();
+        let probed = user.clone();
         cx.spawn(async move |this, cx| {
             let ready = cx
-                .background_spawn(async move { fingerprint::available(&user) })
+                .background_spawn(async move { fingerprint::available(&probed) })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let Some(prompt) = this.prompt.as_mut() else {
                     return;
                 };
-                prompt.finger_ready = ready;
+                // another request, or another account, by now
+                if prompt.cookie != cookie || prompt.candidates[prompt.chosen].name != user {
+                    return;
+                }
+                prompt.set_ready(ready);
                 let still_fresh = !prompt.busy && prompt.password.is_empty();
-                if ready && still_fresh {
-                    this.start_exchange(cx);
+                if prompt.finger_ready && still_fresh {
+                    this.start_touch(cx);
                 }
             });
         })
         .detach();
-        true
     }
 
     /// `CancelAuthentication` from polkitd: the caller went away.
@@ -313,70 +374,66 @@ impl PolkitState {
     }
 
     /// Key routing from the prompt surface (the lock field's shape, plus
-    /// escape to dismiss and arrows to cycle the identity).
+    /// escape to dismiss and arrows to change the account).
     fn handle_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        let Some(prompt) = self.prompt.as_mut() else {
+            return;
+        };
         match keystroke.key.as_str() {
+            "escape" | "enter" if prompt.choosing => self.toggle_accounts(cx),
             "escape" => self.dismiss(cx),
             "enter" => self.attempt(cx),
-            "left" => self.cycle(-1, cx),
-            "right" => self.cycle(1, cx),
+            "left" | "up" => self.cycle(-1, cx),
+            "right" | "down" => self.cycle(1, cx),
             "tab" => {}
-            // paste: a long credential is typed once, by the password
-            // manager (the lock field's shape includes its paste arm)
-            "v" if keystroke.modifiers.control || keystroke.modifiers.platform => {
-                if let Some(text) = crate::paste::pasted_text(cx) {
-                    self.supersede_finger(cx);
-                    if let Some(prompt) = self.prompt.as_mut() {
-                        prompt.password.push_str(&text);
-                        prompt.note = None;
-                        cx.notify();
-                    }
-                }
-            }
-            // kill line: a fat-fingered paste starts over
-            "u" if keystroke.modifiers.control || keystroke.modifiers.platform => {
-                if let Some(prompt) = self.prompt.as_mut()
-                    && !prompt.password.is_empty()
-                {
-                    prompt.password.clear();
+            // a password is being checked
+            _ if prompt.checking() => {}
+            _ => {
+                if crate::typing::edit(&mut prompt.password, keystroke, cx) {
                     prompt.note = None;
+                    let typed = !prompt.password.is_empty();
+                    // typing supersedes the fingerprint listener: the
+                    // reader stops, the password path takes over
+                    if typed {
+                        prompt.touch_wait = None;
+                        self.supersede_finger(cx);
+                    }
                     cx.notify();
                 }
             }
-            // Insert the typed character, not the key name (ADR-0007, as
-            // on the lock screen): shift+a reports key "a" with key_char
-            // "A"; with modifiers held the key is a shortcut, not input.
-            _ if !keystroke.modifiers.control
-                && !keystroke.modifiers.alt
-                && !keystroke.modifiers.platform
-                && !keystroke.modifiers.function =>
-            {
-                if let Some(character) = keystroke.key_char.as_deref() {
-                    // typing supersedes the fingerprint listener: the
-                    // reader stops, the password path takes over
-                    self.supersede_finger(cx);
-                    if let Some(prompt) = self.prompt.as_mut() {
-                        prompt.password.push_str(character);
-                        prompt.note = None;
-                        cx.notify();
-                    }
-                }
-            }
-            _ => {}
+        }
+    }
+
+    fn toggle_accounts(&mut self, cx: &mut Context<Self>) {
+        if let Some(prompt) = self.prompt.as_mut() {
+            prompt.choosing = !prompt.choosing;
+            cx.notify();
         }
     }
 
     fn cycle(&mut self, delta: i32, cx: &mut Context<Self>) {
+        let Some(prompt) = self.prompt.as_ref() else {
+            return;
+        };
+        let n = prompt.candidates.len() as i32;
+        self.choose(((prompt.chosen as i32 + delta + n) % n) as usize, cx);
+    }
+
+    /// Change the account. The listener is for one account, so it starts
+    /// again for the one shown.
+    fn choose(&mut self, chosen: usize, cx: &mut Context<Self>) {
         let Some(prompt) = self.prompt.as_mut() else {
             return;
         };
-        if prompt.candidates.len() > 1 {
-            let n = prompt.candidates.len() as i32;
-            prompt.chosen = ((prompt.chosen as i32 + delta + n) % n) as usize;
-            prompt.note = None;
-            cx.notify();
+        if prompt.chosen == chosen || prompt.checking() {
+            return;
         }
+        prompt.chosen = chosen;
+        prompt.note = None;
+        self.supersede_finger(cx);
+        self.listen(cx);
+        cx.notify();
     }
 
     /// Enter pressed. The empty field is the fingerprint attempt: the
@@ -392,6 +449,11 @@ impl PolkitState {
             return;
         };
         let empty = prompt.password.is_empty();
+        if !prompt.can_attempt() {
+            // no reader, or touch is over: this would only send an empty
+            // password
+            return;
+        }
         if prompt.busy {
             if empty || !prompt.finger {
                 // the listener (or a password exchange) already runs;
@@ -401,7 +463,54 @@ impl PolkitState {
             // typed over the fingerprint attempt: kill it, then submit
             self.supersede_finger(cx);
         }
-        self.start_exchange(cx);
+        if empty {
+            self.start_touch(cx);
+        } else {
+            self.start_exchange(fingerprint::ReaderUse::start(), cx);
+        }
+    }
+
+    /// Start a touch attempt, once the reader is free. Started while it
+    /// is busy, PAM would skip it and ask for a password, and the empty
+    /// answer would end touch for this request.
+    fn start_touch(&mut self, cx: &mut Context<Self>) {
+        if !self.touch_waits(cx) {
+            return;
+        }
+        let Some(prompt) = self.prompt.as_mut() else {
+            return;
+        };
+        if prompt.note.is_none() {
+            prompt.note = Some(AuthNote::Status(READER_BUSY.into()));
+            cx.notify();
+        }
+        // replacing or dropping it ends the wait
+        prompt.touch_wait = Some(cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(fingerprint::READER_POLL).await;
+                if !this.update(cx, |this, cx| this.touch_waits(cx)).unwrap_or(false) {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Start the touch attempt if the reader is free. True if it is still
+    /// wanted, but the reader is busy.
+    fn touch_waits(&mut self, cx: &mut Context<Self>) -> bool {
+        let wanted = self.prompt.as_ref().is_some_and(|prompt| {
+            prompt.finger_ready && !prompt.busy && prompt.password.is_empty()
+        });
+        if !wanted {
+            return false;
+        }
+        match fingerprint::ReaderUse::try_start() {
+            Some(reader) => {
+                self.start_exchange(reader, cx);
+                false
+            }
+            None => true,
+        }
     }
 
     /// Kill the in-flight fingerprint exchange: the helper dies now, the
@@ -428,7 +537,9 @@ impl PolkitState {
     /// fingerprint attempt, anything typed is the password one. The
     /// helper connection is made on the worker, and its cancel handle
     /// rides back so the card can supersede the exchange mid-flight.
-    fn start_exchange(&mut self, cx: &mut Context<Self>) {
+    /// `reader` is its use of the reader: even a typed password's PAM
+    /// stack may start with it.
+    fn start_exchange(&mut self, reader: fingerprint::ReaderUse, cx: &mut Context<Self>) {
         let Some(prompt) = self.prompt.as_mut() else {
             return;
         };
@@ -441,8 +552,9 @@ impl PolkitState {
         prompt.finished = None;
         prompt.cancel_requested = false;
         prompt.cancel = None;
-        prompt.generation += 1;
-        let generation = prompt.generation;
+        self.generation += 1;
+        let generation = self.generation;
+        prompt.generation = generation;
         let cookie = prompt.cookie.clone();
         cx.notify();
 
@@ -450,16 +562,16 @@ impl PolkitState {
         let (cancel_tx, cancel_rx) = unbounded::<HelperCancel>();
         cx.spawn(async move |this, cx| {
             while let Ok(cancel) = cancel_rx.recv().await {
-                let _ = this.update(cx, |this, _| {
-                    let Some(prompt) = this.prompt.as_mut() else {
-                        return;
-                    };
-                    if prompt.generation == generation {
+                let _ = this.update(cx, |this, _| match this.prompt.as_mut() {
+                    Some(prompt) if prompt.generation == generation => {
                         prompt.cancel = Some(cancel.clone());
                         if prompt.cancel_requested {
                             cancel.cancel();
                         }
                     }
+                    // its card closed, or a newer exchange took over,
+                    // before this one could be cancelled
+                    _ => cancel.cancel(),
                 });
             }
         })
@@ -475,7 +587,7 @@ impl PolkitState {
         .detach();
 
         cx.spawn(async move |this, cx| {
-            let end = cx
+            let (end, asked) = cx
                 .background_spawn(async move {
                     // run_pump is the password's last consumer: scrub
                     // the heap copy before the String frees (the lock
@@ -483,12 +595,18 @@ impl PolkitState {
                     // several failed attempts, each otherwise a
                     // residue copy)
                     let mut password = password;
-                    let end = run_pump(&cookie, &candidate.name, &password, &note_tx, &cancel_tx);
+                    let started = Instant::now();
+                    let (end, asked) =
+                        run_pump(&cookie, &candidate.name, &password, &note_tx, &cancel_tx);
                     password.zeroize();
-                    end
+                    match cut_off_at(&end, asked, started) {
+                        Some(last_used) => reader.cut_off(last_used),
+                        None => drop(reader),
+                    }
+                    (end, asked)
                 })
                 .await;
-            let _ = this.update(cx, |state, cx| state.pump_finished(generation, end, cx));
+            let _ = this.update(cx, |state, cx| state.pump_finished(generation, end, asked, cx));
         })
         .detach();
     }
@@ -500,6 +618,12 @@ impl PolkitState {
         };
         if prompt.generation == generation && prompt.finished != Some(generation) {
             let is_error = note.is_error;
+            if prompt.finger && !is_error && fingerprint::waiting(&note.text) {
+                // the card says this itself
+                prompt.note = None;
+                cx.notify();
+                return;
+            }
             let text = note_text(note);
             prompt.note = Some(if is_error {
                 AuthNote::Failure(text)
@@ -513,12 +637,23 @@ impl PolkitState {
     /// The helper exchange ended: success means the helper reported to
     /// polkitd and was accepted, so the method reply goes out; failure
     /// just re-arms the card for another try.
-    fn pump_finished(&mut self, generation: u64, end: PumpEnd, cx: &mut Context<Self>) {
+    fn pump_finished(
+        &mut self,
+        generation: u64,
+        end: PumpEnd,
+        asked: Asked,
+        cx: &mut Context<Self>,
+    ) {
         let Some(prompt) = self.prompt.as_mut() else {
             return;
         };
         if prompt.generation != generation {
             return;
+        }
+        let next = after_touch(&end, asked, prompt.cancelled == Some(generation));
+        if prompt.finger && next == AfterTouch::Stop {
+            log::info!("polkit: no more touch attempts for this request ({asked:?})");
+            prompt.stop_touch();
         }
         match end {
             PumpEnd::Success => {
@@ -537,9 +672,9 @@ impl PolkitState {
                 if prompt.finger {
                     // a no-touch timeout is not a failed password: the
                     // module's last relayed line ("Verification timed
-                    // out") already says what happened, and the listener
-                    // re-arms so the card stays live
-                    let rearm = prompt.password.is_empty() && prompt.cancelled != Some(generation);
+                    // out") already says what happened. The listener
+                    // re-arms only if that cannot repeat forever
+                    let rearm = prompt.password.is_empty() && next == AfterTouch::Retry;
                     if rearm {
                         cx.spawn(async move |this, cx| {
                             cx.background_executor()
@@ -551,19 +686,22 @@ impl PolkitState {
                                 };
                                 // same exchange: still empty, still
                                 // unanswered, not superseded meanwhile
+                                // and not another account, unprobed
                                 if prompt.generation == generation
+                                    && prompt.finger_ready
                                     && !prompt.busy
                                     && prompt.password.is_empty()
                                     && prompt.cancelled != Some(generation)
                                 {
-                                    this.start_exchange(cx);
+                                    this.start_touch(cx);
                                 }
                             });
                         })
                         .detach();
                     }
-                } else {
-                    prompt.note = Some(AuthNote::Failure("authentication failed".into()));
+                } else if !matches!(prompt.note, Some(AuthNote::Failure(_))) {
+                    // PAM's own reason, such as a locked account, says more
+                    prompt.note = Some(AuthNote::Failure("Wrong password. Try again.".into()));
                 }
                 cx.notify();
             }
@@ -578,7 +716,7 @@ impl PolkitState {
                 if was_cancelled {
                     prompt.note = None;
                 } else if !prompt.finger {
-                    prompt.note = Some(AuthNote::Failure("the authentication helper failed".into()));
+                    prompt.note = Some(AuthNote::Failure("The password could not be checked.".into()));
                 }
                 cx.notify();
             }
@@ -590,7 +728,7 @@ impl PolkitState {
 /// exclusive, so the field needs no focus widget: the surface's key
 /// listener routes everything (lock-screen style). Clicks outside are
 /// deliberately ignored (GNOME behaves the same): dismissal is escape or
-/// the cancel row, never a stray click.
+/// Cancel, never a stray click.
 pub struct PromptView {
     state: Entity<PolkitState>,
     focus_handle: FocusHandle,
@@ -614,50 +752,165 @@ impl Focusable for PromptView {
     }
 }
 
-impl Render for PromptView {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl PromptView {
+    /// The account, as a list to choose from if there is more than one.
+    fn accounts(&self, prompt: &Prompt) -> gpui::AnyElement {
         let theme = crate::theme::current();
-        let (message, busy, note, candidates, chosen, password_len, finger_ready) = self
-            .state
-            .read(cx)
-            .prompt
-            .as_ref()
-            .map(|prompt| {
-                (
-                    prompt.message.clone(),
-                    prompt.busy,
-                    prompt.note.clone(),
-                    prompt.candidates.clone(),
-                    prompt.chosen,
-                    prompt.password.chars().count(),
-                    prompt.finger_ready,
-                )
-            })
-            .unwrap_or((String::new(), false, None, Vec::new(), 0, 0, false));
-        // the red border means the exchange failed: status text from
-        // the fingerprint reader never wears it
-        let failed = matches!(note, Some(AuthNote::Failure(_)));
-
-        let field: SharedString = if busy {
-            "checking…".into()
-        } else if password_len == 0 {
-            "type your password".into()
-        } else {
-            "•".repeat(password_len).into()
-        };
-
-        let picking = candidates.len() > 1;
-        let picker = |id: &'static str, delta: i32| {
-            let state = self.state.clone();
+        let name = prompt.candidates[prompt.chosen].name.clone();
+        if prompt.candidates.len() == 1 {
+            return div()
+                .flex()
+                .gap_1()
+                .child(div().text_color(rgb(theme.text_dim)).child("Account:"))
+                .child(name)
+                .into_any_element();
+        }
+        let state = self.state.clone();
+        let row = |id: gpui::ElementId, height: f32| {
             div()
                 .id(id)
-                .px_2()
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    state.update(cx, |state, cx| state.cycle(delta, cx));
-                })
-                .text_color(rgb(theme.text_dim))
-                .child(if delta < 0 { "<" } else { ">" })
+                .h(px(height))
+                .flex_none()
+                .px(px(SPACE_MD))
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .hover(|style| style.bg(rgb(theme.surface_hover)))
         };
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(SPACE_SM))
+            .child(
+                row("polkit-account".into(), 44.)
+                    .rounded(px(RADIUS_INNER))
+                    .bg(rgb(theme.surface))
+                    .on_click(move |_, _, cx| {
+                        state.update(cx, |state, cx| state.toggle_accounts(cx));
+                    })
+                    .child(format!("Account: {name}"))
+                    .child(icon("icons/chevron-down.svg", 16., theme.text)),
+            )
+            .when(prompt.choosing, |el| {
+                el.child(
+                    div()
+                        .id("polkit-accounts")
+                        .max_h(px(208.))
+                        .overflow_y_scroll()
+                        .p_1()
+                        .flex()
+                        .flex_col()
+                        .rounded(px(RADIUS_INNER))
+                        .bg(rgb(theme.inset))
+                        .children(prompt.candidates.iter().enumerate().map(|(ix, candidate)| {
+                            let chosen = ix == prompt.chosen;
+                            let state = self.state.clone();
+                            row(("polkit-account", ix).into(), 40.)
+                                .rounded(px(RADIUS_CONTROL))
+                                .when(chosen, |row| row.bg(rgb(theme.surface)))
+                                .on_click(move |_, _, cx| {
+                                    state.update(cx, |state, cx| {
+                                        state.choose(ix, cx);
+                                        state.toggle_accounts(cx);
+                                    });
+                                })
+                                .child(candidate.name.clone())
+                                .when(chosen, |row| {
+                                    row.child(icon("icons/check.svg", 16., theme.accent))
+                                })
+                        })),
+                )
+            })
+            .into_any_element()
+    }
+}
+
+impl Render for PromptView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = crate::theme::current();
+        let caps_on = window.capslock().on;
+        let card = self.state.read(cx).prompt.as_ref().map(|prompt| {
+            let typed = prompt.password.chars().count();
+            let checking = prompt.checking();
+            let ready = typed > 0 && !checking;
+            let reader_waiting = prompt.finger_ready && prompt.busy && prompt.finger;
+            // red means the exchange failed: status text from the
+            // fingerprint reader never wears it
+            let failed = matches!(prompt.note, Some(AuthNote::Failure(_)));
+            let status = auth_ui::status(prompt.note.as_ref(), caps_on, reader_waiting);
+            let button = |id: &'static str, label: &'static str, bg: u32, text: u32| {
+                div()
+                    .id(id)
+                    .h(px(44.))
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(RADIUS_INNER))
+                    .bg(rgb(bg))
+                    .text_color(rgb(text))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(label)
+            };
+            let (bg, text) = if ready {
+                (theme.accent, theme.accent_text)
+            } else {
+                (theme.surface, theme.text_dim)
+            };
+            let cancel = self.state.clone();
+            let submit = self.state.clone();
+            div()
+                .w(px(CARD_WIDTH))
+                .p(px(SPACE_XL))
+                .flex()
+                .flex_col()
+                .gap(px(SPACE_LG))
+                .rounded(px(RADIUS_SURFACE))
+                .bg(rgba(theme.panel_bg))
+                .text_size(px(TEXT_BODY))
+                .text_color(rgb(theme.text))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(SPACE_XS))
+                        .child(
+                            div()
+                                .text_size(px(TEXT_TITLE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child("Password needed"),
+                        )
+                        .child(div().text_size(px(TEXT_HEADING)).child(prompt.message.clone())),
+                )
+                .child(self.accounts(prompt))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(SPACE_SM))
+                        .child(auth_ui::password_field(typed, checking, failed))
+                        .child(auth_ui::status_line(status)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(SPACE_SM))
+                        .child(
+                            button("polkit-cancel", "Cancel", theme.surface, theme.text)
+                                .cursor_pointer()
+                                .hover(|style| style.bg(rgb(theme.surface_hover)))
+                                .on_click(move |_, _, cx| {
+                                    cancel.update(cx, |state, cx| state.dismiss(cx));
+                                }),
+                        )
+                        .child(button("polkit-continue", "Continue", bg, text).when(ready, |el| {
+                            el.cursor_pointer().on_click(move |_, _, cx| {
+                                submit.update(cx, |state, cx| state.attempt(cx));
+                            })
+                        })),
+                )
+        });
 
         div()
             .id("polkit")
@@ -670,114 +923,11 @@ impl Render for PromptView {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.state
                     .update(cx, |state, cx| state.handle_key(event, cx));
+                // for the caps-lock line, as on the lock screen
+                cx.notify();
             }))
-            .child(
-                div()
-                    .w(px(CARD_WIDTH))
-                    .px_5()
-                    .py_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .rounded_xl()
-                    .bg(rgba(theme.panel_bg))
-                    .border_1()
-                    .border_color(rgb(theme.divider))
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .text_color(rgb(theme.text))
-                            .child(message.clone()),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap_2()
-                            .text_size(px(12.))
-                            .text_color(rgb(theme.text_dim))
-                            .when(picking, |row| {
-                                let name = candidates
-                                    .get(chosen)
-                                    .map(|candidate| candidate.name.clone())
-                                    .unwrap_or_default();
-                                row.child(picker("picker-prev", -1))
-                                    .child(
-                                        div()
-                                            .text_color(rgb(theme.text))
-                                            .child(SharedString::from(format!(
-                                                "authenticate as {name}"
-                                            ))),
-                                    )
-                                    .child(picker("picker-next", 1))
-                            })
-                            .when(!picking && !candidates.is_empty(), |row| {
-                                row.child(SharedString::from(format!(
-                                    "authenticating as {}",
-                                    candidates[0].name
-                                )))
-                            }),
-                    )
-                    .child(
-                        div()
-                            .id("polkit-password")
-                            .flex()
-                            .items_center()
-                            .w_full()
-                            .px_4()
-                            .py_2()
-                            .rounded_xl()
-                            .bg(rgba(theme.inset))
-                            .border_1()
-                            .border_color(rgb(if failed {
-                                crate::theme::URGENT
-                            } else {
-                                theme.divider
-                            }))
-                            .text_size(px(13.))
-                            .text_color(rgb(if busy || password_len == 0 {
-                                theme.text_dim
-                            } else {
-                                theme.text
-                            }))
-                            .child(field),
-                    )
-                    .when(note.is_none() && finger_ready, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(theme.text_dim))
-                                .child(if busy {
-                                    "listening to the fingerprint reader; type a password to use that instead"
-                                } else {
-                                    "the fingerprint reader is listening, or type a password"
-                                }),
-                        )
-                    })
-                    .when_some(note, |el, note| {
-                        let text = match &note {
-                            AuthNote::Status(text) | AuthNote::Failure(text) => text.clone(),
-                        };
-                        el.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(theme.text_dim))
-                                .child(text),
-                        )
-                    })
-                    .child({
-                        let state = self.state.clone();
-                        div()
-                            .id("polkit-cancel")
-                            .text_size(px(11.))
-                            .text_color(rgb(theme.text_dim))
-                            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                                state.update(cx, |state, cx| state.dismiss(cx));
-                            })
-                            .child("cancel (esc)")
-                    }),
-            )
+            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
+            .children(card)
     }
 }
 
@@ -1051,6 +1201,58 @@ enum PumpEnd {
     Broke(String),
 }
 
+/// What PAM asked for during an exchange.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Asked {
+    /// a finger
+    finger: bool,
+    /// when it last did
+    finger_at: Option<Instant>,
+    /// something else, after a finger: the reader is done, and the stack
+    /// wants a password
+    other_after_finger: bool,
+}
+
+/// What follows a touch attempt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum AfterTouch {
+    Retry,
+    /// no more touch for this request
+    Stop,
+    /// it worked, or a password took over
+    Nothing,
+}
+
+/// Only an attempt that used the reader and nothing else is retried. Any
+/// other may have sent an empty password, or will on its next try, and
+/// PAM may count each one toward a lockout.
+fn after_touch(end: &PumpEnd, asked: Asked, cancelled: bool) -> AfterTouch {
+    match end {
+        PumpEnd::Success => AfterTouch::Nothing,
+        _ if asked.other_after_finger => AfterTouch::Stop,
+        // cut short, so what it had not asked yet says nothing
+        _ if cancelled => AfterTouch::Nothing,
+        PumpEnd::Failure if asked.finger => AfterTouch::Retry,
+        _ => AfterTouch::Stop,
+    }
+}
+
+/// When an exchange last used the reader, if it ended without PAM
+/// finishing. The helper does not notice, and keeps the reader until its
+/// check times out. Once PAM asks for something else after a finger, or
+/// answers, the reader is free.
+fn cut_off_at(end: &PumpEnd, asked: Asked, started: Instant) -> Option<Instant> {
+    match end {
+        PumpEnd::Broke(_) if !asked.other_after_finger => {
+            Some(asked.finger_at.unwrap_or(started))
+        }
+        _ => None,
+    }
+}
+
+/// What the card says while it waits to use the reader.
+const READER_BUSY: &str = "Fingerprint reader busy. Type your password.";
+
 /// Where distros put the setuid helper (Fedora ships the first).
 const HELPER_BINARIES: [&str; 2] = [
     "/usr/lib/polkit-1/polkit-agent-helper-1",
@@ -1058,7 +1260,7 @@ const HELPER_BINARIES: [&str; 2] = [
 ];
 
 /// How long one helper exchange may take before the wrapper ends it.
-const HELPER_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
+const HELPER_EXCHANGE_TIMEOUT: std::time::Duration = fingerprint::EXCHANGE_TIMEOUT;
 
 /// How to kill an in-flight helper exchange. The pump thread blocks on
 /// its read; both arms end that read from outside it: the socket's
@@ -1090,18 +1292,19 @@ impl HelperCancel {
     /// Reap the setuid child after a natural end (its stdout closed, or
     /// the timeout wrapper fired): no zombie. The socket arm has
     /// nothing to reap.
+    ///
+    /// Only the worker may call this, as it waits for the helper. It was
+    /// once done on drop too, so the card's copy made the whole shell
+    /// wait for a touch.
     fn reap(&self) {
-        if let HelperCancel::Child(slot) = self
-            && let Some(mut child) = slot.lock().unwrap().take()
-        {
+        let HelperCancel::Child(slot) = self else {
+            return;
+        };
+        // not held during the wait, or cancelling would wait too
+        let child = slot.lock().unwrap().take();
+        if let Some(mut child) = child {
             let _ = child.wait();
         }
-    }
-}
-
-impl Drop for HelperCancel {
-    fn drop(&mut self) {
-        self.reap();
     }
 }
 
@@ -1199,34 +1402,53 @@ fn run_pump(
     password: &str,
     notes: &Sender<PumpNote>,
     cancel_tx: &Sender<HelperCancel>,
-) -> PumpEnd {
+) -> (PumpEnd, Asked) {
     let mut session = match helper_session(user, cookie) {
         Ok(session) => session,
-        Err(reason) => return PumpEnd::Broke(reason),
+        Err(reason) => return (PumpEnd::Broke(reason), Asked::default()),
     };
     // the card can supersede the exchange from here on
     let _ = cancel_tx.try_send(session.cancel.clone());
     let identify: Vec<&str> = session.identify.iter().map(String::as_str).collect();
-    let end = pump_conversation(
+    let (end, asked) = pump_conversation(
         BufReader::new(session.reader),
         &mut session.writer,
         &identify,
         password,
         notes,
     );
+    if password.is_empty() && end != PumpEnd::Success {
+        // a touch attempt can end with the helper still waiting for an
+        // answer, and the card's handle would keep its socket open
+        session.cancel.cancel();
+    }
     // the setuid helper ends at EOF; reap it so nothing lingers
     session.cancel.reap();
-    end
+    (end, asked)
 }
 
 /// The line protocol over an established helper connection: write the
 /// identify lines, then answer prompt lines with the pre-typed password.
+/// An empty one makes it a touch attempt. Also reports what PAM asked for.
 fn pump_conversation<R: std::io::Read, W: std::io::Write>(
     mut reader: BufReader<R>,
     writer: &mut W,
     identify: &[&str],
     password: &str,
     notes: &Sender<PumpNote>,
+) -> (PumpEnd, Asked) {
+    let mut asked = Asked::default();
+    let end = pump_lines(&mut reader, writer, identify, password, notes, &mut asked);
+    (end, asked)
+}
+
+fn pump_lines<R: std::io::Read, W: std::io::Write>(
+    reader: &mut BufReader<R>,
+    writer: &mut W,
+    identify: &[&str],
+    password: &str,
+    notes: &Sender<PumpNote>,
+    asked: &mut Asked,
 ) -> PumpEnd {
     for line in identify {
         if let Err(err) = write_line(writer, line) {
@@ -1241,6 +1463,12 @@ fn pump_conversation<R: std::io::Read, W: std::io::Write>(
     // prompt behind it. A re-ask (second factor, forced rotation) and a
     // plain-text (echo) prompt have no pre-typed answer: an empty line
     // goes out and PAM fails honestly.
+    //
+    // A touch attempt gives one empty answer, before any finger prompt:
+    // a stack that asks for the password first takes that as choosing
+    // touch. Anything else it is asked ends it, unanswered, as another
+    // empty password could count toward a lockout.
+    let touch = password.is_empty();
     let mut answered = false;
     loop {
         let mut line = String::new();
@@ -1253,7 +1481,17 @@ fn pump_conversation<R: std::io::Read, W: std::io::Write>(
         // the token: the separator space is real, the value was escaped
         match parse_helper_line(&unescape_line(line.trim_end_matches('\n'))) {
             HelperLine::Prompt { text, echo } => {
-                let answer: &str = if fingerprint::finger_prompt(&text) {
+                let finger = fingerprint::finger_prompt(&text);
+                if finger {
+                    asked.finger = true;
+                    asked.finger_at = Some(Instant::now());
+                } else if asked.finger {
+                    asked.other_after_finger = true;
+                }
+                if touch && !finger && (asked.finger || answered || echo) {
+                    return PumpEnd::Failure;
+                }
+                let answer: &str = if finger {
                     let _ = notes.try_send(PumpNote {
                         text: text.clone(),
                         is_error: false,
@@ -1622,7 +1860,7 @@ mod tests {
         });
         let (notes_tx, notes_rx) = unbounded();
         let mut writer = ours.try_clone().unwrap();
-        let end = pump_conversation(
+        let (end, _) = pump_conversation(
             BufReader::new(ours),
             &mut writer,
             &["martin", "cookie-1"],
@@ -1637,6 +1875,147 @@ mod tests {
         assert!(!note.is_error);
         // and nothing else followed it
         assert!(notes_rx.recv_blocking().is_err());
+    }
+
+    const FINGER: &str = "Place your finger on the fingerprint reader";
+
+    /// Run a touch attempt against a helper that asks `prompts` (a `?`
+    /// in front shows what is typed) and then fails. Returns the answers
+    /// it got, and what follows.
+    fn touch(prompts: &[&str]) -> (Vec<String>, AfterTouch) {
+        let (ours, theirs) = UnixStream::pair().unwrap();
+        let prompts: Vec<String> = prompts.iter().map(|prompt| prompt.to_string()).collect();
+        let helper = std::thread::spawn(move || {
+            let mut writer = theirs.try_clone().unwrap();
+            let mut reader = BufReader::new(theirs);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut answers = Vec::new();
+            for prompt in prompts {
+                let sent = match prompt.strip_prefix('?') {
+                    Some(text) => writeln!(writer, "PAM_PROMPT_ECHO_ON {text}"),
+                    None => writeln!(writer, "PAM_PROMPT_ECHO_OFF {prompt}"),
+                };
+                let mut line = String::new();
+                if sent.is_err() || reader.read_line(&mut line).unwrap_or(0) == 0 {
+                    return answers;
+                }
+                answers.push(line);
+            }
+            let _ = writeln!(writer, "FAILURE");
+            answers
+        });
+        let (notes, _notes_rx) = unbounded();
+        let mut writer = ours.try_clone().unwrap();
+        let (end, asked) =
+            pump_conversation(BufReader::new(ours), &mut writer, &["cookie-1"], "", &notes);
+        drop(writer);
+        (helper.join().unwrap(), after_touch(&end, asked, false))
+    }
+
+    #[test]
+    fn touch_is_retried_only_after_the_reader_alone() {
+        use AfterTouch::{Retry, Stop};
+        let empty = |n: usize| vec!["\n".to_string(); n];
+        assert_eq!(touch(&["Password: "]), (empty(1), Stop));
+        assert_eq!(touch(&[FINGER]), (empty(1), Retry));
+        assert_eq!(touch(&[FINGER, "Verification timed out"]), (empty(2), Retry));
+        assert_eq!(touch(&["Password: ", FINGER]), (empty(2), Retry));
+        // the password prompt is left unanswered
+        assert_eq!(touch(&[FINGER, "Password: "]), (empty(1), Stop));
+        assert_eq!(touch(&["Password: ", FINGER, "Password: "]), (empty(2), Stop));
+        assert_eq!(touch(&["Password: ", "Code: "]), (empty(1), Stop));
+        assert_eq!(touch(&["?Code: "]), (empty(0), Stop));
+        assert_eq!(touch(&[FINGER, "?Code: "]), (empty(1), Stop));
+        assert_eq!(touch(&[]), (empty(0), Stop));
+    }
+
+    #[test]
+    fn a_translated_finger_prompt_is_never_retried() {
+        // pam_fprintd's own translations, which finger_prompt misses
+        let french = "Placez votre doigt sur le lecteur d’empreintes";
+        let japanese = "指紋読取装置に指を置いてください";
+        for prompt in [french, japanese] {
+            assert!(!fingerprint::finger_prompt(prompt));
+            assert_eq!(touch(&[prompt]).1, AfterTouch::Stop);
+            assert_eq!(touch(&[prompt, "Mot de passe : "]).1, AfterTouch::Stop);
+        }
+        // German names the finger, but not the timeout
+        let german = "Legen Sie Ihren Finger auf den Fingerabdruckleser";
+        assert!(fingerprint::finger_prompt(german));
+        let timed_out = "Zeitüberschreitung bei der Verifizierung";
+        assert_eq!(touch(&[german, timed_out]).1, AfterTouch::Stop);
+    }
+
+    #[test]
+    fn a_cancelled_touch_does_not_stop_the_next_one() {
+        let broke = PumpEnd::Broke("the helper closed the connection".into());
+        let reader = Asked { finger: true, ..Asked::default() };
+        let both = Asked { finger: true, other_after_finger: true, ..Asked::default() };
+        for asked in [Asked::default(), reader] {
+            assert_eq!(after_touch(&broke, asked, true), AfterTouch::Nothing);
+            assert_eq!(after_touch(&broke, asked, false), AfterTouch::Stop);
+        }
+        // unless it had already reached the password
+        assert_eq!(after_touch(&PumpEnd::Failure, both, true), AfterTouch::Stop);
+        assert_eq!(after_touch(&PumpEnd::Success, both, false), AfterTouch::Nothing);
+    }
+
+    #[test]
+    fn stopped_touch_stays_stopped_and_passwords_still_work() {
+        let (reply, _replies) = unbounded();
+        let mut prompt = Prompt {
+            cookie: "cookie-1".into(),
+            message: String::new(),
+            candidates: Vec::new(),
+            chosen: 0,
+            choosing: false,
+            password: String::new(),
+            busy: false,
+            finger: false,
+            finger_ready: false,
+            touch_stopped: false,
+            touch_wait: None,
+            cancel: None,
+            cancel_requested: false,
+            cancelled: None,
+            note: None,
+            generation: 0,
+            finished: None,
+            reply,
+        };
+        prompt.set_ready(true);
+        assert!(prompt.can_attempt());
+        prompt.stop_touch();
+        assert!(!prompt.can_attempt(), "Enter on an empty field");
+        // another account's probe, and the first one's again
+        for _ in 0..2 {
+            prompt.set_ready(true);
+            assert!(!prompt.can_attempt());
+        }
+        prompt.password.push_str("opensesame");
+        assert!(prompt.can_attempt());
+    }
+
+    #[test]
+    fn only_a_cut_off_check_keeps_the_reader() {
+        let started = Instant::now();
+        let asked_at = started + Duration::from_secs(3);
+        let broke = PumpEnd::Broke("the helper closed the connection".into());
+        let reader = Asked { finger: true, finger_at: Some(asked_at), ..Asked::default() };
+        // cut off before it asked: it may be about to
+        assert_eq!(cut_off_at(&broke, Asked::default(), started), Some(started));
+        assert_eq!(cut_off_at(&broke, reader, started), Some(asked_at));
+        // PAM is past the reader, or done
+        let past = Asked { other_after_finger: true, ..reader };
+        assert_eq!(cut_off_at(&broke, past, started), None);
+        assert_eq!(cut_off_at(&PumpEnd::Failure, reader, started), None);
+        assert_eq!(cut_off_at(&PumpEnd::Success, reader, started), None);
+    }
+
+    #[test]
+    fn the_helper_may_take_longer_than_the_reader() {
+        assert!(HELPER_EXCHANGE_TIMEOUT.as_secs() >= 60);
     }
 
     #[test]
@@ -1663,8 +2042,21 @@ mod tests {
         let started = std::time::Instant::now();
         cancel.cancel();
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
-        // a second cancel (or a drop) on a reaped slot is a no-op
+        // a second cancel on a reaped slot is a no-op
         cancel.cancel();
+    }
+
+    #[test]
+    fn dropping_a_cancel_handle_leaves_the_helper_running() {
+        // the card's copies are dropped on the UI thread, which must not
+        // wait for a helper that is waiting for a touch
+        let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let slot = Arc::new(Mutex::new(Some(child)));
+        let started = std::time::Instant::now();
+        drop(HelperCancel::Child(slot.clone()));
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert!(slot.lock().unwrap().is_some());
+        HelperCancel::Child(slot).cancel();
     }
 
     #[test]
@@ -1687,7 +2079,7 @@ mod tests {
         });
         let (notes_tx, notes_rx) = unbounded();
         let mut writer = ours.try_clone().unwrap();
-        let end = pump_conversation(
+        let (end, _) = pump_conversation(
             BufReader::new(ours),
             &mut writer,
             &["martin", "cookie-1"],
@@ -1715,7 +2107,7 @@ mod tests {
         });
         let (notes_tx, notes_rx) = unbounded();
         let mut writer = ours.try_clone().unwrap();
-        let end = pump_conversation(
+        let (end, _) = pump_conversation(
             BufReader::new(ours),
             &mut writer,
             &["martin", "cookie-1"],
@@ -1744,7 +2136,7 @@ mod tests {
         let mut writer = child.stdin.take().unwrap();
         let reader = BufReader::new(child.stdout.take().unwrap());
         let (notes_tx, _notes_rx) = unbounded();
-        let end = pump_conversation(reader, &mut writer, &["cookie-1"], "opensesame", &notes_tx);
+        let (end, _) = pump_conversation(reader, &mut writer, &["cookie-1"], "opensesame", &notes_tx);
         drop(writer);
         assert_eq!(end, PumpEnd::Success);
         child.wait().unwrap();
@@ -1757,7 +2149,7 @@ mod tests {
         drop(theirs);
         let (notes_tx, _notes_rx) = unbounded();
         let mut writer = ours.try_clone().unwrap();
-        let end = pump_conversation(
+        let (end, _) = pump_conversation(
             BufReader::new(ours),
             &mut writer,
             &["martin", "cookie-1"],

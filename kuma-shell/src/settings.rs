@@ -1,5 +1,6 @@
 use std::{fs, path::PathBuf};
 
+use crate::launcher::AppEntry;
 use gpui::Context;
 use log::error;
 use serde::{Deserialize, Serialize};
@@ -11,6 +12,16 @@ pub enum Section {
     Right,
 }
 
+impl Section {
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Left => "Left",
+            Section::Center => "Center",
+            Section::Right => "Right",
+        }
+    }
+}
+
 pub const SECTIONS: [Section; 3] = [Section::Left, Section::Center, Section::Right];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +30,12 @@ pub enum WidgetKind {
     Workspaces,
     WindowTitle,
     Apps,
+    /// CPU, memory, temperature and disk in one: quiet until one of
+    /// them needs attention.
+    System,
+    /// The network, volume and battery in one button, which opens
+    /// quick settings and stands in for its button.
+    Status,
     Cpu,
     Ram,
     Temp,
@@ -58,6 +75,8 @@ pub const MODES_DATA: &[WidgetMode] =
 /// Count-bearing chips: the icon is the subject and the count is its
 /// shadow; the text alone ("5", "connected") is cryptic.
 pub const MODES_CHIP: &[WidgetMode] = &[WidgetMode::Icon, WidgetMode::IconText];
+/// Chips whose text is there only when it matters: nothing to choose.
+pub const MODES_COUNT: &[WidgetMode] = &[WidgetMode::IconText];
 /// The clock's dial: what it says, never how.
 pub const MODES_CLOCK: &[WidgetMode] =
     &[WidgetMode::DateTime, WidgetMode::Time, WidgetMode::Date];
@@ -92,6 +111,22 @@ pub const WIDGETS: &[WidgetSpec] = &[
         label: "Apps",
         icon: Some(WidgetIconSpec::Path("icons/apps.svg")),
         modes: &[WidgetMode::Icon],
+    },
+    WidgetSpec {
+        kind: WidgetKind::System,
+        label: "System",
+        icon: Some(WidgetIconSpec::Path("icons/system.svg")),
+        // the icon alone still shows warnings; with text, the numbers
+        // are always there
+        modes: MODES_CHIP,
+    },
+    WidgetSpec {
+        kind: WidgetKind::Status,
+        label: "Status",
+        icon: Some(WidgetIconSpec::Path("icons/sliders.svg")),
+        // the battery always has its number; with text, so does the
+        // volume
+        modes: MODES_CHIP,
     },
     WidgetSpec {
         kind: WidgetKind::Cpu,
@@ -181,13 +216,13 @@ pub const WIDGETS: &[WidgetSpec] = &[
         kind: WidgetKind::KeyboardLayout,
         label: "Keyboard layout",
         icon: Some(WidgetIconSpec::Path("icons/keyboard.svg")),
-        modes: MODES_CHIP,
+        modes: MODES_COUNT,
     },
     WidgetSpec {
         kind: WidgetKind::Notifications,
         label: "Notifications",
         icon: Some(WidgetIconSpec::Path("icons/bell.svg")),
-        modes: MODES_CHIP,
+        modes: MODES_COUNT,
     },
     WidgetSpec {
         kind: WidgetKind::Tray,
@@ -199,7 +234,7 @@ pub const WIDGETS: &[WidgetSpec] = &[
         kind: WidgetKind::Nostr,
         label: "Nostr Signer",
         icon: Some(WidgetIconSpec::Path("icons/shield-lock.svg")),
-        modes: MODES_CHIP,
+        modes: MODES_COUNT,
     },
     WidgetSpec {
         kind: WidgetKind::Weather,
@@ -211,7 +246,7 @@ pub const WIDGETS: &[WidgetSpec] = &[
         kind: WidgetKind::Updates,
         label: "Kuma Updates",
         icon: Some(WidgetIconSpec::Path("icons/updates.svg")),
-        modes: MODES_CHIP,
+        modes: MODES_COUNT,
     },
 ];
 
@@ -240,9 +275,39 @@ impl WidgetKind {
     pub fn default_mode(self) -> WidgetMode {
         match self {
             WidgetKind::Clock => WidgetMode::DateTime,
-            WidgetKind::Apps => WidgetMode::Icon,
+            WidgetKind::Apps | WidgetKind::System | WidgetKind::Status => WidgetMode::Icon,
             WidgetKind::WindowTitle => WidgetMode::Text,
             _ => WidgetMode::default(),
+        }
+    }
+
+    /// When a widget that is on still shows nothing, for the Widgets
+    /// page: without this, turning one on can look broken.
+    pub fn shows_when(self) -> Option<&'static str> {
+        match self {
+            WidgetKind::WindowTitle => Some("Shows when a window is open"),
+            WidgetKind::Media => Some("Shows when a media player is open"),
+            WidgetKind::Vpn => Some("Shows when a VPN is set up"),
+            WidgetKind::KeyboardLayout => Some("Shows with two or more keyboard layouts"),
+            WidgetKind::Tray => Some("Shows when an app uses it"),
+            WidgetKind::Updates => Some("Shows when there are updates"),
+            _ => None,
+        }
+    }
+
+    /// Its icon in Settings. Some draw their own on the bar, or have
+    /// none there.
+    pub fn list_icon(self) -> &'static str {
+        match self {
+            WidgetKind::Workspaces => "icons/workspaces.svg",
+            WidgetKind::WindowTitle => "icons/title.svg",
+            WidgetKind::Tray => "icons/tray.svg",
+            WidgetKind::Battery => "icons/battery.svg",
+            WidgetKind::Weather => "icons/cloud.svg",
+            _ => match self.icon_spec() {
+                Some(WidgetIconSpec::Path(path)) => path,
+                _ => "icons/puzzle.svg",
+            },
         }
     }
 
@@ -271,25 +336,12 @@ pub enum WidgetMode {
 impl WidgetMode {
     pub fn label(self) -> &'static str {
         match self {
-            WidgetMode::Icon => "icon",
-            WidgetMode::IconText => "icon+text",
-            WidgetMode::Text => "text",
-            WidgetMode::DateTime => "date+time",
-            WidgetMode::Time => "time",
-            WidgetMode::Date => "date",
-        }
-    }
-
-    /// The glyph a pill wears when the mode is not the icon grammar.
-    /// The clock's faces are text arrangements, not icon arrangements,
-    /// so its pills carry marks of their own: the Aa stands for the
-    /// fuller face, the clock for the time alone, the calendar for
-    /// the date alone. Every other text pill keeps the Aa.
-    pub fn pill_icon(self) -> Option<&'static str> {
-        match self {
-            WidgetMode::Time => Some("icons/clock.svg"),
-            WidgetMode::Date => Some("icons/calendar.svg"),
-            _ => None,
+            WidgetMode::Icon => "Icon",
+            WidgetMode::IconText => "Icon and text",
+            WidgetMode::Text => "Text",
+            WidgetMode::DateTime => "Both",
+            WidgetMode::Time => "Time",
+            WidgetMode::Date => "Date",
         }
     }
 }
@@ -365,10 +417,10 @@ pub enum BarWidth {
 impl BarWidth {
     pub fn label(self) -> &'static str {
         match self {
-            BarWidth::Full => "full",
+            BarWidth::Full => "Full",
             BarWidth::ThreeQuarter => "3/4",
             BarWidth::TwoThirds => "2/3",
-            BarWidth::Half => "half",
+            BarWidth::Half => "Half",
         }
     }
 
@@ -394,9 +446,9 @@ pub enum BarAlign {
 impl BarAlign {
     pub fn label(self) -> &'static str {
         match self {
-            BarAlign::Left => "left",
-            BarAlign::Center => "center",
-            BarAlign::Right => "right",
+            BarAlign::Left => "Left",
+            BarAlign::Center => "Center",
+            BarAlign::Right => "Right",
         }
     }
 }
@@ -414,8 +466,8 @@ pub enum BarPosition {
 impl BarPosition {
     pub fn label(self) -> &'static str {
         match self {
-            BarPosition::Top => "top",
-            BarPosition::Bottom => "bottom",
+            BarPosition::Top => "Top",
+            BarPosition::Bottom => "Bottom",
         }
     }
 }
@@ -434,11 +486,11 @@ pub enum BarRadius {
 impl BarRadius {
     pub fn label(self) -> &'static str {
         match self {
-            BarRadius::None => "none",
-            BarRadius::Sm => "sm",
-            BarRadius::Md => "md",
-            BarRadius::Lg => "lg",
-            BarRadius::Xl => "xl",
+            BarRadius::None => "None",
+            BarRadius::Sm => "S",
+            BarRadius::Md => "M",
+            BarRadius::Lg => "L",
+            BarRadius::Xl => "XL",
         }
     }
 }
@@ -476,6 +528,12 @@ impl Default for CornerRounding {
 pub struct BarConfig {
     pub height: f32,
     pub offset_top: f32,
+    /// Whether the quick settings button ends the bar. Without it,
+    /// `kuma-shell msg quick-settings` still opens the panel.
+    pub quick_settings: bool,
+    /// Whether panels join the bar, and dock menus the dock. Off, they
+    /// are rounded cards a small gap away.
+    pub attach_panels: bool,
     pub width: BarWidth,
     pub align: BarAlign,
     pub position: BarPosition,
@@ -491,6 +549,8 @@ impl Default for BarConfig {
         Self {
             height: 36.0,
             offset_top: 0.0,
+            quick_settings: true,
+            attach_panels: true,
             width: BarWidth::default(),
             align: BarAlign::default(),
             position: BarPosition::default(),
@@ -638,43 +698,20 @@ pub fn parse_hhmm(text: &str) -> Option<(u32, u32)> {
     Some((hour, minute))
 }
 
-/// The dropdown trio's hour choices (12-hour clock).
-pub const HOUR_CHOICES: [&str; 12] = [
+/// A time the way the clock setting shows it: "15:05" or "3:05 PM".
+pub fn format_time(hour: u32, minute: u32, twelve_hour: bool) -> String {
+    if !twelve_hour {
+        return format!("{hour:02}:{minute:02}");
+    }
+    let half = MERIDIEM_CHOICES[usize::from(hour >= 12)];
+    format!("{}:{minute:02} {half}", HOUR_CHOICES[(hour % 12) as usize])
+}
+
+/// The 12-hour clock's hours, by the 24-hour clock's hour modulo 12.
+const HOUR_CHOICES: [&str; 12] = [
     "12", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11",
 ];
-/// The dropdown trio's minute choices.
-pub const MINUTE_CHOICES: [&str; 4] = ["00", "15", "30", "45"];
-/// The dropdown trio's half-day choices.
-pub const MERIDIEM_CHOICES: [&str; 2] = ["AM", "PM"];
-
-/// "HH:MM" 24-hour to (hour choice index, minute choice index,
-/// meridiem choice index) for the dropdown trio. An absent or
-/// unparsable value lands on 12:00 AM by index.
-pub fn to_12h(text: Option<&str>) -> (usize, usize, usize) {
-    let Some((hour, minute)) = text.and_then(parse_hhmm) else {
-        return (0, 0, 0);
-    };
-    let pm = hour >= 12;
-    let hour12 = match hour % 12 {
-        0 => 0,
-        h => h,
-    };
-    (hour12 as usize, (minute / 15) as usize, usize::from(pm))
-}
-
-/// The dropdown trio's indices back to "HH:MM" 24-hour.
-pub fn from_12h(hour: usize, minute: usize, meridiem: usize) -> String {
-    let mut hour24 = match hour {
-        0 => 0, // "12" AM
-        h => h, // 1..=11 stay
-    };
-    if hour == 0 && meridiem == 1 {
-        hour24 = 12; // "12" PM is noon
-    } else if meridiem == 1 {
-        hour24 += 12;
-    }
-    format!("{hour24:02}:{}", MINUTE_CHOICES[minute.min(3)])
-}
+const MERIDIEM_CHOICES: [&str; 2] = ["AM", "PM"];
 
 /// The pinned schedule rule: `start == end` means the whole day,
 /// `start > end` spans midnight.
@@ -813,9 +850,18 @@ pub struct Settings {
     #[serde(default)]
     pub idle: IdleSettings,
     #[serde(default)]
+    pub clock: ClockSettings,
+    #[serde(default)]
     pub sysinfo: SysInfoSettings,
     #[serde(default)]
     pub weather: WeatherConfig,
+}
+
+/// How the shell shows times. They are always stored in 24-hour form.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClockSettings {
+    pub twelve_hour: bool,
 }
 
 /// The sysinfo widgets' knobs: which mount the disk widget watches.
@@ -938,10 +984,27 @@ pub enum DockPosition {
 impl DockPosition {
     pub fn label(self) -> &'static str {
         match self {
-            DockPosition::Bottom => "bottom",
-            DockPosition::Top => "top",
-            DockPosition::Left => "left",
-            DockPosition::Right => "right",
+            DockPosition::Bottom => "Bottom",
+            DockPosition::Top => "Top",
+            DockPosition::Left => "Left",
+            DockPosition::Right => "Right",
+        }
+    }
+
+    /// Whether the bar is on this edge. The two never share one.
+    pub fn is_bars(self, bar: BarPosition) -> bool {
+        matches!(
+            (self, bar),
+            (DockPosition::Top, BarPosition::Top) | (DockPosition::Bottom, BarPosition::Bottom)
+        )
+    }
+
+    fn opposite(self) -> DockPosition {
+        match self {
+            DockPosition::Bottom => DockPosition::Top,
+            DockPosition::Top => DockPosition::Bottom,
+            DockPosition::Left => DockPosition::Right,
+            DockPosition::Right => DockPosition::Left,
         }
     }
 
@@ -951,65 +1014,205 @@ impl DockPosition {
     }
 }
 
+/// How large the dock and its icons are. A crowded dock drops to a
+/// smaller size by itself, as far as it needs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl DockSize {
+    pub fn label(self) -> &'static str {
+        match self {
+            DockSize::Small => "Small",
+            DockSize::Medium => "Medium",
+            DockSize::Large => "Large",
+        }
+    }
+
+    /// An item's size. Its icon is 16 less.
+    pub fn cell(self) -> f32 {
+        match self {
+            DockSize::Small => 40.,
+            DockSize::Medium => 48.,
+            DockSize::Large => 60.,
+        }
+    }
+
+    pub fn icon(self) -> f32 {
+        self.cell() - 16.
+    }
+
+    pub fn smaller(self) -> Option<DockSize> {
+        match self {
+            DockSize::Small => None,
+            DockSize::Medium => Some(DockSize::Small),
+            DockSize::Large => Some(DockSize::Medium),
+        }
+    }
+}
+
 /// The app dock: pinned favorites plus running windows, its own surface at
-/// a screen edge. `pinned` keys are desktop-file paths, the same keys usage
-/// counts use.
+/// a screen edge.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct DockSettings {
     pub enabled: bool,
     pub position: DockPosition,
-    pub pinned: Vec<String>,
+    pub size: DockSize,
+    /// Out of the way until the pointer reaches its edge.
+    pub auto_hide: bool,
+    /// Only the windows on its screen's current workspace.
+    pub this_workspace: bool,
+    /// The screens it shows on, by the compositor's names, or None for
+    /// all of them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub screens: Option<Vec<String>>,
+    /// Whether it starts with the launcher button.
+    pub launcher: bool,
+    /// Desktop IDs in order, or None until the first edit: until then
+    /// the dock shows the default pins, whatever of them is installed.
+    /// A missing app keeps its place until it is removed: it may come
+    /// back. A new key, so an emptied list is never taken for an old
+    /// one that found nothing to pin.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pins: Option<Vec<String>>,
+    /// The old key, which held file paths: read, never written.
+    #[serde(rename = "pinned", skip_serializing)]
+    old_pins: Option<Vec<String>>,
+}
+
+impl DockSettings {
+    /// The pins the dock shows, given the installed apps.
+    pub fn shown_pins(&self, apps: &[AppEntry]) -> Vec<String> {
+        self.shown_pins_with(|id| apps.iter().any(|app| app.id.eq_ignore_ascii_case(id)))
+    }
+
+    /// The same, for a caller without the whole list.
+    pub fn shown_pins_with(&self, installed: impl Fn(&str) -> bool) -> Vec<String> {
+        self.pins.clone().unwrap_or_else(|| default_pins(installed))
+    }
+
+    /// Edit the pins. The first edit starts from the ones on show.
+    /// False when nothing changed, so a drop that moves nothing leaves
+    /// the defaults automatic.
+    fn edit_pins(&mut self, shown: &[String], edit: impl FnOnce(&mut Vec<String>)) -> bool {
+        let before = self.pins.clone().unwrap_or_else(|| shown.to_vec());
+        let mut pins = before.clone();
+        edit(&mut pins);
+        let changed = pins != before;
+        if changed {
+            self.pins = Some(pins);
+        }
+        changed
+    }
+
+    /// Whether it shows on a screen. With none of the chosen ones
+    /// connected, it shows on them all: unplugging a screen should
+    /// never take the dock with it.
+    pub fn shows_on(&self, screen: &str, connected: &[String]) -> bool {
+        self.screens.as_ref().is_none_or(|chosen| {
+            chosen.iter().any(|name| name == screen)
+                || !chosen.iter().any(|name| connected.contains(name))
+        })
+    }
+
+    /// Choose a screen, or stop choosing it. The last connected one
+    /// stays. False when nothing changed.
+    fn toggle_screen(&mut self, screen: &str, connected: &[String]) -> bool {
+        let mut chosen = self.screens.clone().unwrap_or_else(|| connected.to_vec());
+        if chosen.iter().any(|name| name == screen) {
+            chosen.retain(|name| name != screen);
+            let is_connected = connected.iter().any(|name| name == screen);
+            if is_connected && !chosen.iter().any(|name| connected.contains(name)) {
+                return false;
+            }
+        } else {
+            chosen.push(screen.to_string());
+        }
+        self.screens = (!chosen.is_empty()).then_some(chosen);
+        true
+    }
+
+    /// Carry the old list over. An empty one with the dock off is taken
+    /// as never chosen: the old defaults found nothing on many systems.
+    fn adopt_old_pins(&mut self) {
+        if let Some(old) = self.old_pins.take()
+            && self.pins.is_none()
+            && (self.enabled || !old.is_empty())
+        {
+            self.pins = Some(paths_to_ids(&old));
+        }
+    }
+}
+
+/// Where an app is pinned. Case never matters: an app's file can change
+/// case and stay the same app.
+pub fn pin_index(pins: &[String], id: &str) -> Option<usize> {
+    pins.iter().position(|pin| pin.eq_ignore_ascii_case(id))
+}
+
+/// `place` is the gap the app lands in, counted as the pins stand now:
+/// 0 is before the first, the pin count is after the last.
+fn place_pin(pins: &mut Vec<String>, id: &str, place: usize) {
+    let place = place.min(pins.len());
+    match pin_index(pins, id) {
+        Some(from) => {
+            let pin = pins.remove(from);
+            pins.insert(if from < place { place - 1 } else { place }, pin);
+        }
+        None => pins.insert(place, id.to_string()),
+    }
 }
 
 impl Default for DockSettings {
     fn default() -> Self {
         Self {
             // the dock ships off: the bar already carries everything a
-            // new user needs, and enabling it here is one setting away,
-            // starting from the first-run pins below
+            // new user needs, and enabling it here is one setting away
             enabled: false,
             position: DockPosition::default(),
-            pinned: default_pins(),
+            size: DockSize::default(),
+            auto_hide: false,
+            this_workspace: false,
+            screens: None,
+            launcher: true,
+            pins: None,
+            old_pins: None,
         }
     }
 }
 
-/// First-run pins: a terminal and a browser, so a freshly enabled dock
-/// isn't an empty strip. Resolved from the standard applications dirs;
-/// machines without them start empty. These apply only until the user
-/// commits any dock setting, after which the persisted list is the truth.
-fn default_pins() -> Vec<String> {
-    let mut dirs: Vec<std::path::PathBuf> = Vec::new();
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(std::path::PathBuf::from(&home).join(".local/share/applications"));
-        dirs.push(
-            std::path::PathBuf::from(&home).join(".local/share/flatpak/exports/share/applications"),
-        );
+/// Each path becomes its file's ID in the same place; a repeat drops
+/// out.
+fn paths_to_ids(paths: &[String]) -> Vec<String> {
+    let mut ids: Vec<String> = Vec::new();
+    for path in paths {
+        let id = kuma_platform::desktop::desktop_id(std::path::Path::new(path));
+        if !id.is_empty() && pin_index(&ids, &id).is_none() {
+            ids.push(id);
+        }
     }
-    dirs.push(std::path::PathBuf::from("/usr/share/applications"));
-    dirs.push(std::path::PathBuf::from(
-        "/var/lib/flatpak/exports/share/applications",
-    ));
+    ids
+}
 
-    let find = |stems: &[&str]| {
-        stems.iter().find_map(|stem| {
-            let name = format!("{stem}.desktop");
-            dirs.iter()
-                .map(|dir| dir.join(&name))
-                .find(|path| path.exists())
-                .map(|path| path.to_string_lossy().to_string())
-        })
-    };
-
-    let mut pins = Vec::new();
-    if let Some(terminal) = find(&["kitty", "org.wezfurlong.wezterm"]) {
-        pins.push(terminal);
-    }
-    if let Some(browser) = find(&["firefox", "org.chromium.Chromium", "chromium"]) {
-        pins.push(browser);
-    }
-    pins
+/// The pins until someone edits them: a terminal, a browser and the
+/// file manager, the first installed of each.
+fn default_pins(installed: impl Fn(&str) -> bool) -> Vec<String> {
+    let kinds: [&[&str]; 3] = [
+        &["kuma-term", "kitty", "org.wezfurlong.wezterm"],
+        &["app.zen_browser.zen", "firefox", "org.chromium.Chromium", "chromium"],
+        &["kuma-files"],
+    ];
+    kinds
+        .iter()
+        .filter_map(|ids| ids.iter().find(|id| installed(id)))
+        .map(|id| id.to_string())
+        .collect()
 }
 
 impl Default for Settings {
@@ -1028,14 +1231,16 @@ impl Default for Settings {
         }
         // The shipped arrangement: apps and workspaces on the left, the
         // clock alone in the center, and the status cluster on the right
-        // (tray, notifications, volume, internet, battery), the gear
-        // after it as the bar's fixed last element. Simple and fully
+        // (tray, notifications, volume, internet, battery), the button
+        // after it as the bar's last element. Simple and fully
         // functional out of the box; a user's first settings commit
         // takes over from there.
         Self {
             bar: BarConfig {
                 height: 32.0,
                 offset_top: 0.0,
+                quick_settings: true,
+                attach_panels: true,
                 width: BarWidth::TwoThirds,
                 align: BarAlign::Center,
                 position: BarPosition::Top,
@@ -1065,6 +1270,7 @@ impl Default for Settings {
             notifications: NotificationSettings::default(),
             dock: DockSettings::default(),
             idle: IdleSettings::default(),
+            clock: ClockSettings::default(),
             sysinfo: SysInfoSettings::default(),
             weather: WeatherConfig::default(),
         }
@@ -1075,6 +1281,12 @@ fn config_path() -> PathBuf {
     kuma_platform::xdg::config_dir()
         .join("kuma-shell")
         .join("config.toml")
+}
+
+/// Whether there is no config at all, as on a new account. A link to
+/// nothing is a config that cannot be read.
+fn is_missing(path: &std::path::Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
 }
 
 /// Copy an unparsable config beside itself under a name that keeps the
@@ -1094,6 +1306,10 @@ fn backup_unreadable_config(path: &std::path::Path) -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Settings {
+        if is_missing(&config_path()) {
+            log::info!("no config yet, using defaults");
+            return Settings::default();
+        }
         match Settings::try_load() {
             Ok(settings) => settings,
             Err(err) => {
@@ -1109,7 +1325,7 @@ impl Settings {
                         "loading config from {path:?} failed, using defaults; the unreadable file is backed up at {backup:?}: {err:#}"
                     ),
                     None => error!(
-                        "loading config from {path:?} failed, using defaults (no backup made: the file is missing or unreadable): {err:#}"
+                        "loading config from {path:?} failed, using defaults (no backup made: the file could not be read): {err:#}"
                     ),
                 }
                 Settings::default()
@@ -1127,12 +1343,30 @@ impl Settings {
         )
         .map_err(anyhow::Error::msg)?;
         settings.clamp_modes();
+        settings.dock.adopt_old_pins();
+        settings.part_edges();
         Ok(settings)
     }
 
     /// The built-in kinds placed on the bar, first seen, all sections.
     /// The sysmon poll gates its expensive passes on this: a pass
     /// feeding no placed widget is subprocess work for nobody.
+    /// Whether the quick settings button ends the bar. The Status widget opens the same
+    /// panel, so the button makes way for it.
+    pub fn shows_quick_settings(&self) -> bool {
+        self.bar.quick_settings && !self.placed_builtin_kinds().contains(&WidgetKind::Status)
+    }
+
+    /// Whether a System widget always shows its numbers.
+    pub fn system_numbers(&self) -> bool {
+        SECTIONS.iter().any(|&section| {
+            self.widgets(section).iter().any(|widget| {
+                widget.kind == WidgetRef::Builtin(WidgetKind::System)
+                    && widget.mode != WidgetMode::Icon
+            })
+        })
+    }
+
     pub fn placed_builtin_kinds(&self) -> Vec<WidgetKind> {
         let mut kinds: Vec<WidgetKind> = Vec::new();
         for config in self
@@ -1149,6 +1383,24 @@ impl Settings {
             }
         }
         kinds
+    }
+
+    /// What the dock's surface is made for.
+    pub fn dock_shape(&self) -> crate::dock_layout::Shape {
+        crate::dock_layout::Shape {
+            position: self.dock.position,
+            size: self.dock.size,
+            auto_hide: self.dock.auto_hide,
+            attached: self.bar.attach_panels,
+        }
+    }
+
+    /// Keep the bar and the dock on different edges. The dock is the one
+    /// that moves; while it is off, it has nothing to move away from.
+    fn part_edges(&mut self) {
+        if self.dock.enabled && self.dock.position.is_bars(self.bar.position) {
+            self.dock.position = self.dock.position.opposite();
+        }
     }
 
     /// Every placement's mode must be one its widget offers: a config
@@ -1299,13 +1551,14 @@ impl Settings {
         false
     }
 
-    pub fn add(&mut self, kind: WidgetRef, cx: &mut Context<Self>) {
-        if self.add_impl(kind) {
+    /// Add a widget at the end of a section, unless it is on the bar.
+    pub fn add(&mut self, kind: WidgetRef, section: Section, cx: &mut Context<Self>) {
+        if self.add_impl(kind, section) {
             self.commit(cx);
         }
     }
 
-    fn add_impl(&mut self, kind: WidgetRef) -> bool {
+    fn add_impl(&mut self, kind: WidgetRef, section: Section) -> bool {
         if self.is_present(&kind) {
             return false;
         }
@@ -1313,7 +1566,7 @@ impl Settings {
             WidgetRef::Builtin(builtin) => builtin.default_mode(),
             WidgetRef::Custom(_) => WidgetMode::default(),
         };
-        self.widgets_mut(Section::Right).push(WidgetConfig {
+        self.widgets_mut(section).push(WidgetConfig {
             kind,
             mode,
         });
@@ -1378,6 +1631,21 @@ impl Settings {
         self.commit(cx);
     }
 
+    pub fn set_twelve_hour(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.clock.twelve_hour = on;
+        self.commit(cx);
+    }
+
+    pub fn toggle_attach_panels(&mut self, cx: &mut Context<Self>) {
+        self.bar.attach_panels = !self.bar.attach_panels;
+        self.commit(cx);
+    }
+
+    pub fn toggle_quick_settings(&mut self, cx: &mut Context<Self>) {
+        self.bar.quick_settings = !self.bar.quick_settings;
+        self.commit(cx);
+    }
+
     pub fn set_width(&mut self, width: BarWidth, cx: &mut Context<Self>) {
         self.bar.width = width;
         self.commit(cx);
@@ -1390,6 +1658,7 @@ impl Settings {
 
     pub fn set_position(&mut self, position: BarPosition, cx: &mut Context<Self>) {
         self.bar.position = position;
+        self.part_edges();
         self.commit(cx);
     }
 
@@ -1441,6 +1710,12 @@ impl Settings {
     pub fn set_night_light_kelvin(&mut self, kelvin: u32, cx: &mut Context<Self>) {
         self.night_light.kelvin = kelvin.clamp(2500, 6500);
         self.commit(cx);
+    }
+
+    /// Show a temperature without saving it, while its slider moves.
+    pub fn preview_night_light_kelvin(&mut self, kelvin: u32, cx: &mut Context<Self>) {
+        self.night_light.kelvin = kelvin.clamp(2500, 6500);
+        cx.notify();
     }
 
     /// Set the window ends as given. One end without the other is
@@ -1554,10 +1829,52 @@ impl Settings {
 
     pub fn set_dock_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.dock.enabled = enabled;
+        self.part_edges();
         self.commit(cx);
     }
 
+    pub fn set_dock_size(&mut self, size: DockSize, cx: &mut Context<Self>) {
+        self.dock.size = size;
+        self.commit(cx);
+    }
+
+    pub fn set_dock_auto_hide(&mut self, auto_hide: bool, cx: &mut Context<Self>) {
+        self.dock.auto_hide = auto_hide;
+        self.commit(cx);
+    }
+
+    pub fn set_dock_this_workspace(&mut self, this_workspace: bool, cx: &mut Context<Self>) {
+        self.dock.this_workspace = this_workspace;
+        self.commit(cx);
+    }
+
+    /// None is every screen.
+    pub fn set_dock_screens(&mut self, screens: Option<Vec<String>>, cx: &mut Context<Self>) {
+        self.dock.screens = screens;
+        self.commit(cx);
+    }
+
+    pub fn toggle_dock_screen(
+        &mut self,
+        screen: &str,
+        connected: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        if self.dock.toggle_screen(screen, connected) {
+            self.commit(cx);
+        }
+    }
+
+    pub fn set_dock_launcher(&mut self, launcher: bool, cx: &mut Context<Self>) {
+        self.dock.launcher = launcher;
+        self.commit(cx);
+    }
+
+    /// The bar's edge is taken: choosing it does nothing.
     pub fn set_dock_position(&mut self, position: DockPosition, cx: &mut Context<Self>) {
+        if position.is_bars(self.bar.position) {
+            return;
+        }
         self.dock.position = position;
         self.commit(cx);
     }
@@ -1596,58 +1913,65 @@ impl Settings {
         self.commit(cx);
     }
 
-    /// Pin by desktop-file path (the usage-counts key); already-pinned is a
-    /// no-op, order preserved.
-    pub fn dock_pin(&mut self, desktop_path: &str, cx: &mut Context<Self>) {
-        if self.dock_pin_impl(desktop_path) {
+    /// Pin an app at the end. `shown` is the pins on show (see
+    /// [`DockSettings::shown_pins`]), here and below.
+    pub fn dock_pin(&mut self, id: &str, shown: &[String], cx: &mut Context<Self>) {
+        let pin = |pins: &mut Vec<String>| {
+            if pin_index(pins, id).is_none() {
+                pins.push(id.to_string());
+            }
+        };
+        if self.dock.edit_pins(shown, pin) {
             self.commit(cx);
         }
     }
 
-    pub fn dock_unpin(&mut self, desktop_path: &str, cx: &mut Context<Self>) {
-        self.dock.pinned.retain(|pinned| pinned != desktop_path);
-        self.commit(cx);
-    }
-
-    fn dock_pin_impl(&mut self, desktop_path: &str) -> bool {
-        if self.dock.pinned.iter().any(|pinned| pinned == desktop_path) {
-            return false;
-        }
-        self.dock.pinned.push(desktop_path.to_string());
-        true
-    }
-
-    /// Drag-and-drop reorder: the source takes the target's place in the
-    /// pin order. An unpinned source gets pinned by the act; an unpinned
-    /// target (a running, unpinned app) means "append at the end".
-    pub fn dock_reorder(&mut self, source: &str, target: &str, cx: &mut Context<Self>) {
-        if self.dock_reorder_impl(source, target) {
+    pub fn dock_unpin(&mut self, id: &str, shown: &[String], cx: &mut Context<Self>) {
+        if self.dock.edit_pins(shown, |pins| pins.retain(|pin| !pin.eq_ignore_ascii_case(id))) {
             self.commit(cx);
         }
     }
 
-    fn dock_reorder_impl(&mut self, source: &str, target: &str) -> bool {
-        if source == target {
-            return false;
+    /// Put an app at a place among the pins, pinning it if it is not.
+    pub fn dock_place(
+        &mut self,
+        id: &str,
+        place: usize,
+        shown: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        if self.dock.edit_pins(shown, |pins| place_pin(pins, id, place)) {
+            self.commit(cx);
         }
-        let pinned = &mut self.dock.pinned;
-        let source_index = pinned.iter().position(|key| key == source);
-        if let Some(index) = source_index {
-            pinned.remove(index);
-        }
-        // the target may have shifted by the removal; recompute
-        let insert_at = pinned
-            .iter()
-            .position(|key| key == target)
-            .unwrap_or(pinned.len());
-        pinned.insert(insert_at, source.to_string());
-        true
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_dock_is_never_left_without_a_screen() {
+        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let both = names(&["eDP-1", "DP-1"]);
+        let mut dock = DockSettings::default();
+        assert!(dock.shows_on("eDP-1", &both));
+
+        assert!(dock.toggle_screen("eDP-1", &both));
+        assert_eq!(dock.screens, Some(names(&["DP-1"])));
+        assert!(!dock.shows_on("eDP-1", &both) && dock.shows_on("DP-1", &both));
+        // the last one stays
+        assert!(!dock.toggle_screen("DP-1", &both));
+        assert_eq!(dock.screens, Some(names(&["DP-1"])));
+
+        // unplugged, the dock moves to what is left, and comes back
+        let laptop = names(&["eDP-1"]);
+        assert!(dock.shows_on("eDP-1", &laptop));
+        assert!(!dock.shows_on("eDP-1", &both));
+        // one that is gone can always be dropped
+        assert!(dock.toggle_screen("DP-1", &laptop));
+        assert_eq!(dock.screens, None);
+    }
 
     #[test]
     fn placed_builtin_kinds_dedupe_across_sections() {
@@ -1690,6 +2014,22 @@ mod tests {
             mode: Default::default(),
         });
         assert_eq!(settings.placed_builtin_kinds().len(), 8);
+    }
+
+    #[test]
+    fn only_a_config_that_is_not_there_is_missing() {
+        let dir = std::env::temp_dir().join(format!("kuma-config-missing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        assert!(is_missing(&path));
+        assert!(is_missing(&dir.join("no-folder/config.toml")));
+        // a link to nothing is broken, not missing
+        std::os::unix::fs::symlink(dir.join("gone"), &path).unwrap();
+        assert!(!is_missing(&path));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "this is not toml [[").unwrap();
+        assert!(!is_missing(&path));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1809,25 +2149,17 @@ mod tests {
     }
 
     #[test]
-    fn twelve_hour_conversions_round_trip() {
-        // every "HH:MM" on the quarter hours survives the 12-hour
-        // dropdown trio's round trip
-        for hour in 0..24 {
-            for minute in [0, 15, 30, 45] {
-                let text = format!("{hour:02}:{minute:02}");
-                let (h, m, pm) = to_12h(Some(&text));
-                assert_eq!(from_12h(h, m, pm), text, "round trip {text}");
-            }
-        }
-        // edges: midnight is 12 AM, noon is 12 PM, 11 PM is 23:00
-        assert_eq!(from_12h(0, 0, 0), "00:00");
-        assert_eq!(from_12h(0, 0, 1), "12:00");
-        assert_eq!(from_12h(11, 3, 1), "23:45");
-        // an absent or unparsable value lands somewhere coherent
-        assert_eq!(to_12h(None), (0, 0, 0));
-        assert_eq!(to_12h(Some("garbage")), (0, 0, 0));
-        // off-grid minutes snap to the nearest quarter below
-        assert_eq!(to_12h(Some("21:37")), (9, 2, 1));
+    fn times_show_as_the_clock_setting_asks() {
+        let both = |hour, minute| {
+            (format_time(hour, minute, false), format_time(hour, minute, true))
+        };
+        assert_eq!(both(0, 5), ("00:05".into(), "12:05 AM".into()));
+        assert_eq!(both(9, 0), ("09:00".into(), "9:00 AM".into()));
+        assert_eq!(both(12, 0), ("12:00".into(), "12:00 PM".into()));
+        assert_eq!(both(23, 59), ("23:59".into(), "11:59 PM".into()));
+        // a config from before the setting keeps its 24-hour clock
+        let old: Settings = toml::from_str("").unwrap();
+        assert!(!old.clock.twelve_hour);
     }
 
     #[test]
@@ -1874,16 +2206,26 @@ mod tests {
     }
 
     #[test]
+    fn a_widget_is_added_to_the_end_of_its_section() {
+        let mut settings = Settings::default();
+        let cpu = WidgetRef::Builtin(WidgetKind::Cpu);
+        assert!(settings.add_impl(cpu.clone(), Section::Left));
+        assert_eq!(settings.widgets(Section::Left).last().unwrap().kind, cpu);
+        // and only once, whichever section asks
+        assert!(!settings.add_impl(cpu, Section::Center));
+    }
+
+    #[test]
     fn remove_and_add_round_trip() {
         let mut settings = Settings::default();
         assert!(settings.remove_impl(Section::Right, 0)); // Tray
         assert!(!settings.is_present(&WidgetRef::Builtin(WidgetKind::Tray)));
         assert!(settings.missing_kinds().contains(&WidgetKind::Tray));
 
-        assert!(settings.add_impl(WidgetRef::Builtin(WidgetKind::Tray)));
+        assert!(settings.add_impl(WidgetRef::Builtin(WidgetKind::Tray), Section::Right));
         assert!(settings.is_present(&WidgetRef::Builtin(WidgetKind::Tray)));
         // adding a present widget is a no-op
-        assert!(!settings.add_impl(WidgetRef::Builtin(WidgetKind::Tray)));
+        assert!(!settings.add_impl(WidgetRef::Builtin(WidgetKind::Tray), Section::Right));
         assert_eq!(
             settings
                 .widgets(Section::Right)
@@ -1894,9 +2236,9 @@ mod tests {
         );
         // the same rule for a user-made widget: the ref, not the enum
         let custom = WidgetRef::Custom("weather-station".to_string());
-        assert!(settings.add_impl(custom.clone()));
+        assert!(settings.add_impl(custom.clone(), Section::Right));
         assert!(settings.is_present(&custom));
-        assert!(!settings.add_impl(custom.clone()));
+        assert!(!settings.add_impl(custom.clone(), Section::Right));
         // adds append to Right's end: remove the custom from there
         let last = settings.widgets(Section::Right).len() - 1;
         assert!(settings.remove_impl(Section::Right, last));
@@ -1942,8 +2284,8 @@ kind = \"volume\"
         );
 
         // a chip cannot go bare text: its text alone is cryptic, so
-        // the dial clamps back to the icon+text default (volume is a
-        // data widget and may go bare; its neighbor cannot)
+        // the dial clamps back to the icon+text default
+        settings.widgets_mut(Section::Right)[1].kind = WidgetRef::Builtin(WidgetKind::Vpn);
         settings.widgets_mut(Section::Right)[1].mode = WidgetMode::Text;
         settings.clamp_modes();
         assert_eq!(
@@ -1955,6 +2297,11 @@ kind = \"volume\"
         settings.widgets_mut(Section::Right)[1].mode = WidgetMode::Icon;
         settings.clamp_modes();
         assert_eq!(settings.widgets(Section::Right)[1].mode, WidgetMode::Icon);
+
+        // the icon alone used to hide these counts
+        settings.widgets_mut(Section::Right)[1].kind = WidgetRef::Builtin(WidgetKind::Notifications);
+        settings.clamp_modes();
+        assert_eq!(settings.widgets(Section::Right)[1].mode, WidgetMode::IconText);
     }
 
     #[test]
@@ -2002,41 +2349,114 @@ kind = \"nostr\"
     }
 
     #[test]
-    fn dock_reorder_moves_pins_and_pins_the_dragged() {
-        let mut settings = Settings::default();
-        settings.dock.pinned = vec!["/x/a.desktop".to_string(), "/x/b.desktop".to_string()];
-
-        // reorder onto the first pin: source takes the target's place
-        assert!(settings.dock_reorder_impl("/x/b.desktop", "/x/a.desktop"));
-        assert_eq!(settings.dock.pinned.first().unwrap(), "/x/b.desktop");
-        assert_eq!(settings.dock.pinned.len(), 2);
-
-        // dragging an unpinned app pins it at the target's place
-        assert!(settings.dock_reorder_impl("/x/fresh.desktop", "/x/b.desktop"));
-        assert_eq!(
-            settings
-                .dock
-                .pinned
-                .iter()
-                .position(|k| k == "/x/fresh.desktop"),
-            Some(0)
-        );
-
-        // dropping onto an unpinned target appends at the end
-        assert!(settings.dock_reorder_impl("/x/b.desktop", "/x/running-unpinned.desktop"));
-        assert_eq!(settings.dock.pinned.last().unwrap(), "/x/b.desktop");
-
-        // self-drop is a no-op
-        assert!(!settings.dock_reorder_impl("/x/a.desktop", "/x/a.desktop"));
+    fn a_pin_can_move_to_every_place() {
+        let order = |id: &str, place| {
+            let mut dock = DockSettings {
+                pins: Some(["a", "b", "c", "d"].map(String::from).to_vec()),
+                ..DockSettings::default()
+            };
+            let moved = dock.edit_pins(&[], |pins| place_pin(pins, id, place));
+            (moved, dock.pins.unwrap().concat())
+        };
+        // one to the right, to the end, one to the left, to the start
+        assert_eq!(order("a", 2), (true, "bacd".into()));
+        assert_eq!(order("a", 4), (true, "bcda".into()));
+        assert_eq!(order("c", 1), (true, "acbd".into()));
+        assert_eq!(order("d", 0), (true, "dabc".into()));
+        // the gaps on either side of an app leave it where it is
+        assert_eq!(order("b", 1), (false, "abcd".into()));
+        assert_eq!(order("b", 2), (false, "abcd".into()));
+        // a new app lands where it is put, and past the end is the end
+        assert_eq!(order("x", 1), (true, "axbcd".into()));
+        assert_eq!(order("x", 99), (true, "abcdx".into()));
+        // the same app in another case moves, and is never pinned twice
+        assert_eq!(order("A", 4), (true, "bcda".into()));
     }
 
     #[test]
-    fn default_pins_resolve_to_existing_files_only() {
-        // environment-dependent (kitty/firefox may be absent); whatever
-        // resolves must be a real desktop file
-        for pin in default_pins() {
-            assert!(std::path::Path::new(&pin).exists(), "{pin}");
-        }
+    fn the_dock_makes_way_for_the_bar() {
+        use DockPosition::{Bottom, Left, Right, Top};
+        let parted = |enabled, dock, bar| {
+            let mut settings = Settings::default();
+            settings.dock.enabled = enabled;
+            settings.dock.position = dock;
+            settings.bar.position = bar;
+            settings.part_edges();
+            // the bar never moves
+            assert_eq!(settings.bar.position, bar);
+            settings.dock.position
+        };
+        assert_eq!(parted(true, Top, BarPosition::Top), Bottom);
+        assert_eq!(parted(true, Bottom, BarPosition::Bottom), Top);
+        // a dock on another edge stays, and so does one that is off
+        assert_eq!(parted(true, Bottom, BarPosition::Top), Bottom);
+        assert_eq!(parted(true, Left, BarPosition::Top), Left);
+        assert_eq!(parted(true, Right, BarPosition::Bottom), Right);
+        assert_eq!(parted(false, Top, BarPosition::Top), Top);
+    }
+
+    fn read_dock(text: &str) -> DockSettings {
+        let mut dock: DockSettings = toml::from_str(text).unwrap();
+        dock.adopt_old_pins();
+        dock
+    }
+
+    #[test]
+    fn old_paths_become_ids_and_none_is_lost() {
+        let dock = read_dock(
+            r#"pinned = [
+                "/var/lib/flatpak/exports/share/applications/app.zen_browser.zen.desktop",
+                "/usr/share/applications/gone.desktop",
+                "/home/a/.local/share/applications/kuma-term.desktop",
+                "/usr/share/applications/Kuma-Term.desktop",
+            ]"#,
+        );
+        let ids = ["app.zen_browser.zen", "gone", "kuma-term"].map(String::from).to_vec();
+        assert_eq!(dock.pins, Some(ids));
+        // saved under the new key only, and read back the same
+        let text = toml::to_string(&dock).unwrap();
+        assert!(!text.contains("pinned"), "{text}");
+        assert_eq!(read_dock(&text), dock);
+    }
+
+    #[test]
+    fn only_a_list_nobody_chose_is_automatic() {
+        // no list at all, and an old empty one with the dock off
+        assert_eq!(read_dock("enabled = true").pins, None);
+        assert_eq!(read_dock("pinned = []").pins, None);
+        // an old empty list on a dock in use was emptied
+        assert_eq!(read_dock("enabled = true\npinned = []").pins, Some(vec![]));
+        // a list emptied since stays empty, with the dock off too
+        let dock = DockSettings { pins: Some(vec![]), ..DockSettings::default() };
+        assert_eq!(read_dock(&toml::to_string(&dock).unwrap()), dock);
+        // and an automatic one stays automatic
+        let dock = DockSettings { enabled: true, ..DockSettings::default() };
+        assert_eq!(read_dock(&toml::to_string(&dock).unwrap()), dock);
+    }
+
+    #[test]
+    fn default_pins_follow_what_is_installed_until_the_first_edit() {
+        let apps = |ids: &[&str]| -> Vec<AppEntry> {
+            ids.iter()
+                .map(|id| AppEntry { id: id.to_string(), ..AppEntry::default() })
+                .collect()
+        };
+        let mut dock = DockSettings::default();
+        assert!(dock.shown_pins(&[]).is_empty());
+        let first = apps(&["kuma-files", "firefox", "kuma-term"]);
+        assert_eq!(dock.shown_pins(&first), ["kuma-term", "firefox", "kuma-files"]);
+        // Zen arrives later, and takes the browser's place
+        let later = apps(&["kuma-files", "firefox", "kuma-term", "app.zen_browser.zen"]);
+        let shown = dock.shown_pins(&later);
+        assert_eq!(shown, ["kuma-term", "app.zen_browser.zen", "kuma-files"]);
+
+        // an edit that changes nothing keeps them automatic
+        assert!(!dock.edit_pins(&shown, |pins| place_pin(pins, "kuma-term", 1)));
+        assert_eq!(dock.pins, None);
+        // a real one saves what was on show, and the list is theirs
+        assert!(dock.edit_pins(&shown, |pins| pins.push("mine".into())));
+        let mine = ["kuma-term", "app.zen_browser.zen", "kuma-files", "mine"];
+        assert_eq!(dock.shown_pins(&first), mine);
     }
 
     #[test]
@@ -2050,7 +2470,7 @@ kind = \"nostr\"
             WidgetKind::Cpu.icon_spec(),
             Some(WidgetIconSpec::Path("icons/cpu.svg"))
         );
-        assert_eq!(WIDGETS.len(), 23);
+        assert_eq!(WIDGETS.len(), 25);
 
         // every widget's default mode is one its own dial offers, and
         // the dials read as designed: the apps button is icon-only
@@ -2064,6 +2484,12 @@ kind = \"nostr\"
             );
         }
         assert_eq!(WidgetKind::Apps.modes(), &[WidgetMode::Icon]);
+        // System is quiet unless its numbers are asked for
+        assert_eq!(WidgetKind::System.default_mode(), WidgetMode::Icon);
+        assert_eq!(
+            WidgetKind::System.modes(),
+            &[WidgetMode::Icon, WidgetMode::IconText]
+        );
         assert_eq!(
             WidgetKind::Clock.modes(),
             &[WidgetMode::DateTime, WidgetMode::Time, WidgetMode::Date]
@@ -2079,6 +2505,47 @@ kind = \"nostr\"
         assert_eq!(settings.idle.lock_timeout, 900);
         assert_eq!(settings.idle.screen_off_timeout, 960);
         assert!(settings.idle.lock_before_suspend);
+    }
+
+    #[test]
+    fn the_quick_settings_button_makes_way_for_the_status_widget() {
+        let mut settings = Settings::default();
+        assert!(settings.shows_quick_settings());
+        settings.bar.left.push(WidgetConfig {
+            kind: WidgetRef::Builtin(WidgetKind::Status),
+            mode: WidgetMode::Icon,
+        });
+        assert!(!settings.shows_quick_settings());
+        // and returns when the widget goes, unless it was turned off
+        settings.bar.left.pop();
+        assert!(settings.shows_quick_settings());
+        settings.bar.quick_settings = false;
+        assert!(!settings.shows_quick_settings());
+    }
+
+    #[test]
+    fn panels_stay_attached_until_it_is_turned_off() {
+        let old: BarConfig = toml::from_str("height = 36.0\n").unwrap();
+        assert!(old.attach_panels);
+        assert!(Settings::default().bar.attach_panels);
+    }
+
+    #[test]
+    fn the_quick_settings_button_stays_until_it_is_turned_off() {
+        // a config from before the setting keeps its button
+        let old: BarConfig = toml::from_str("height = 36.0\n").unwrap();
+        assert!(old.quick_settings);
+        // and turning it off survives a save, widgets and all
+        let off = BarConfig {
+            quick_settings: false,
+            center: vec![WidgetConfig {
+                kind: WidgetRef::Builtin(WidgetKind::Clock),
+                mode: WidgetMode::DateTime,
+            }],
+            ..BarConfig::default()
+        };
+        let saved = toml::to_string(&off).unwrap();
+        assert_eq!(toml::from_str::<BarConfig>(&saved).unwrap(), off);
     }
 
     #[test]

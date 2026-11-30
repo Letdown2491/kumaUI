@@ -8,8 +8,7 @@ Multi-monitor phase one (#111) wants event-driven hotplug: when a monitor
 arrives or leaves, the shell's per-output surfaces (bar, wallpaper, dock)
 follow without waiting for a poll. But niri's IPC event stream has no
 output event in any version kumaOS has shipped (verified across v25.08
-and v26.04; the investigation lives in
-`docs/research/niri-output-events.md`). Sway, by contrast, defines a
+and v26.04, by reading niri's source on 2026-11-08). Sway, by contrast, defines a
 native `output` event. The session layer (ADR-0012) needs one
 compositor-neutral story that both adapters can produce.
 

@@ -53,6 +53,26 @@ pub fn hsl_to_rgb(h: f32, s: f32, l: f32) -> u32 {
     (channel(h + 1. / 3.) << 16) | (channel(h) << 8) | channel(h - 1. / 3.)
 }
 
+/// WCAG relative luminance of an sRGB u32.
+fn luminance(rgb: u32) -> f32 {
+    let channel = |c: u32| {
+        let c = c as f32 / 255.;
+        if c <= 0.03928 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * channel(rgb >> 16) + 0.7152 * channel((rgb >> 8) & 0xFF) + 0.0722 * channel(rgb & 0xFF)
+}
+
+/// WCAG contrast ratio, 1..21.
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let (la, lb) = (luminance(a), luminance(b));
+    let (hi, lo) = if la > lb { (la, lb) } else { (lb, la) };
+    (hi + 0.05) / (lo + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

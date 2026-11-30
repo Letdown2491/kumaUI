@@ -20,20 +20,24 @@
 //! without it this module is the stub below and video is a degraded
 //! feature: the type icon and the plain card stand in.
 //!
-//! A base image update that moves libav (even within one soname)
-//! leaves the bindgen'd struct offsets stale in target/: decode
-//! then corrupts instead of failing (fields land at old offsets).
-//! `cargo clean -p ffmpeg-sys-next` after any libav bump.
+//! The bindings are made from the libav headers at build time and
+//! cached in target/. Run `cargo clean -p ffmpeg-sys-next` after the
+//! headers change, so a rebuild does not use the old ones. A built
+//! program is fine with newer libraries of the same sonames, as libav
+//! keeps its struct layouts within a major version. Those can add
+//! codecs and formats, so read a number libav sets as an integer,
+//! not as a Rust enum, which has only the ones it was made with.
 
 /// Why a video has no poster frame.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum PosterFail {
     /// libav parsed the container but ships no decoder for the
-    /// codec (Fedora's stripped libavcodec-free has no H.264 or
-    /// H.265, for example): a named state, never a generic failure
+    /// codec (Fedora's libavcodec-free has no H.265, for
+    /// example): a named state, never a generic failure
     /// and never a panic
     CodecMissing,
-    /// unreadable, truncated, or no video stream
+    /// unreadable, truncated, no video stream, or a format Koguma
+    /// does not open
     Empty,
 }
 
@@ -94,7 +98,7 @@ pub(crate) fn delay_from_pts(
 #[cfg(feature = "video")]
 mod imp {
     use super::{PREVIEW_MIN_DELAY, PosterFail, delay_from_pts};
-    use std::ffi::CString;
+    use std::ffi::{CStr, CString};
     use std::path::Path;
     use std::sync::atomic::Ordering::{Acquire, Release};
 
@@ -152,13 +156,150 @@ mod imp {
         }
     }
 
-    /// RAII for the scaler.
-    struct Scaler(*mut sys::SwsContext);
+    /// The most pixels a picture can have, 16384 by 8192. libav's own
+    /// limit is about 2 billion.
+    const MAX_PIXELS: i64 = 134_217_728;
+    const MAX_PIXELS_OPTION: &CStr = c"134217728";
+
+    /// Memory on the strictest boundary libav's faster code asks for.
+    #[derive(Clone, Copy)]
+    #[repr(C, align(64))]
+    struct Block([u8; 64]);
+
+    /// Where the scaler draws: aligned and padded rows, the layout
+    /// libav's faster code is made for.
+    struct Canvas {
+        blocks: Vec<Block>,
+        stride: usize,
+        width: usize,
+        height: usize,
+    }
+
+    impl Canvas {
+        /// Padding after the last row.
+        const SPARE: usize = 4096;
+
+        /// None for a size that does not fit libav's integers.
+        fn new(width: u32, height: u32) -> Option<Self> {
+            let (width, height) = (width as usize, height as usize);
+            let stride = width.checked_mul(4)?.checked_next_multiple_of(64)?;
+            let stride = stride.checked_add(64)?;
+            let len = stride.checked_mul(height)?.checked_add(Self::SPARE)?;
+            i32::try_from(len).ok()?;
+            let blocks = vec![Block([0; 64]); len / 64];
+            Some(Self { blocks, stride, width, height })
+        }
+
+        fn bytes(&self) -> &[u8] {
+            let len = self.blocks.len() * 64;
+            // SAFETY: the blocks are plain bytes, one after another
+            unsafe { std::slice::from_raw_parts(self.blocks.as_ptr().cast(), len) }
+        }
+
+        /// The picture alone, without the padding.
+        fn picture(&self) -> Vec<u8> {
+            let mut picture = Vec::with_capacity(self.width * self.height * 4);
+            for row in self.bytes().chunks_exact(self.stride).take(self.height) {
+                picture.extend_from_slice(&row[..self.width * 4]);
+            }
+            picture
+        }
+    }
+
+    /// RAII for the scaler, with the frame shape it was made for
+    /// (width, height and pixel format) and the canvas it draws on.
+    struct Scaler {
+        ctx: *mut sys::SwsContext,
+        shape: (i32, i32, i32),
+        canvas: Canvas,
+    }
+
+    impl Scaler {
+        /// A scaler for frames like this one, fitted into `max`.
+        unsafe fn new(frame: *mut sys::AVFrame, max: u32) -> Result<Self, PosterFail> {
+            unsafe {
+                let shape = Self::shape_of(frame);
+                let (width, height, format) = shape;
+                if width <= 0 || height <= 0 || width as i64 * height as i64 > MAX_PIXELS {
+                    return Err(PosterFail::Empty);
+                }
+                let format = pixel_format(format).ok_or(PosterFail::Empty)?;
+                let (dw, dh) = fit(width as u32, height as u32, max);
+                let canvas = Canvas::new(dw, dh).ok_or(PosterFail::Empty)?;
+                let ctx = sys::sws_getContext(
+                    width,
+                    height,
+                    format,
+                    dw as i32,
+                    dh as i32,
+                    sys::AVPixelFormat::AV_PIX_FMT_RGBA,
+                    sys::SwsFlags::SWS_BILINEAR as i32,
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                    std::ptr::null(),
+                );
+                if ctx.is_null() {
+                    return Err(PosterFail::Empty);
+                }
+                Ok(Self { ctx, shape, canvas })
+            }
+        }
+
+        unsafe fn shape_of(frame: *mut sys::AVFrame) -> (i32, i32, i32) {
+            unsafe { ((*frame).width, (*frame).height, (*frame).format) }
+        }
+
+        /// Draw a frame of this scaler's shape on its canvas.
+        unsafe fn draw(&mut self, frame: *mut sys::AVFrame) -> Result<(), PosterFail> {
+            let canvas = &mut self.canvas;
+            let none = std::ptr::null_mut();
+            let data = [canvas.blocks.as_mut_ptr().cast::<u8>(), none, none, none];
+            let stride = [canvas.stride as i32, 0, 0, 0];
+            let rows = unsafe {
+                sys::sws_scale(
+                    self.ctx,
+                    (*frame).data.as_ptr() as *const *const u8,
+                    (*frame).linesize.as_ptr(),
+                    0,
+                    self.shape.1,
+                    data.as_ptr(),
+                    stride.as_ptr(),
+                )
+            };
+            if rows != canvas.height as i32 {
+                return Err(PosterFail::Empty);
+            }
+            Ok(())
+        }
+    }
 
     impl Drop for Scaler {
         fn drop(&mut self) {
-            unsafe { sys::sws_freeContext(self.0) };
+            unsafe { sys::sws_freeContext(self.ctx) };
         }
+    }
+
+    /// A number from libav as a pixel format, if these bindings know it.
+    fn pixel_format(format: i32) -> Option<sys::AVPixelFormat> {
+        let known = 0..sys::AVPixelFormat::AV_PIX_FMT_NB as i32;
+        // SAFETY: the formats count up from 0 to NB with no gaps
+        known
+            .contains(&format)
+            .then(|| unsafe { std::mem::transmute::<i32, sys::AVPixelFormat>(format) })
+    }
+
+    /// A number from libav as a sample format, if these bindings know it.
+    fn sample_format(format: i32) -> Option<sys::AVSampleFormat> {
+        let known = 0..sys::AVSampleFormat::AV_SAMPLE_FMT_NB as i32;
+        // SAFETY: the formats count up from 0 to NB with no gaps
+        known
+            .contains(&format)
+            .then(|| unsafe { std::mem::transmute::<i32, sys::AVSampleFormat>(format) })
+    }
+
+    /// A stream's codec, as the number libav set.
+    unsafe fn codec_id(par: *const sys::AVCodecParameters) -> i32 {
+        unsafe { std::ptr::addr_of!((*par).codec_id).cast::<i32>().read() }
     }
 
     /// RAII for a packet: allocated once per decode, unref'd per step.
@@ -193,11 +334,147 @@ mod imp {
         }
     }
 
-    /// Whether this system's libav has no decoder for the codec
-    /// (avcodec_find_decoder came back NULL): the named state's
-    /// trigger.
-    pub(crate) fn decoder_missing(codec_id: sys::AVCodecID) -> bool {
-        unsafe { sys::avcodec_find_decoder(codec_id).is_null() }
+    /// The containers Koguma opens, by libav's demuxer names. `mov` is
+    /// also mp4, m4v, m4a and avif, and `matroska` is also webm. libav
+    /// goes by a file's contents, so its extension limits nothing.
+    const FORMATS: &CStr = c"mov,matroska,avi,mp3,wav,flac,ogg";
+
+    /// The codecs Koguma decodes, each with its decoders by libav's
+    /// names, best first. A decoder's name can differ from its codec's.
+    /// VAAPI works through these same decoders.
+    pub(crate) const DECODERS: &[(sys::AVCodecID, &[&CStr])] = {
+        use sys::AVCodecID::*;
+        &[
+            // Fedora's free build has only the second
+            (AV_CODEC_ID_H264, &[c"h264", c"libopenh264"]),
+            (AV_CODEC_ID_HEVC, &[c"hevc"]),
+            (AV_CODEC_ID_VP8, &[c"vp8"]),
+            (AV_CODEC_ID_VP9, &[c"vp9"]),
+            (AV_CODEC_ID_AV1, &[c"libdav1d"]),
+            (AV_CODEC_ID_MPEG4, &[c"mpeg4"]),
+            (AV_CODEC_ID_MJPEG, &[c"mjpeg"]),
+            (AV_CODEC_ID_AAC, &[c"aac"]),
+            (AV_CODEC_ID_OPUS, &[c"opus"]),
+            (AV_CODEC_ID_VORBIS, &[c"vorbis"]),
+            (AV_CODEC_ID_MP3, &[c"mp3float"]),
+            (AV_CODEC_ID_FLAC, &[c"flac"]),
+            (AV_CODEC_ID_ALAC, &[c"alac"]),
+            (AV_CODEC_ID_AC3, &[c"ac3"]),
+            (AV_CODEC_ID_EAC3, &[c"eac3"]),
+            (AV_CODEC_ID_DTS, &[c"dca"]),
+            (AV_CODEC_ID_PCM_U8, &[c"pcm_u8"]),
+            (AV_CODEC_ID_PCM_S16LE, &[c"pcm_s16le"]),
+            (AV_CODEC_ID_PCM_S16BE, &[c"pcm_s16be"]),
+            (AV_CODEC_ID_PCM_S24LE, &[c"pcm_s24le"]),
+            (AV_CODEC_ID_PCM_S24BE, &[c"pcm_s24be"]),
+            (AV_CODEC_ID_PCM_S32LE, &[c"pcm_s32le"]),
+            (AV_CODEC_ID_PCM_F32LE, &[c"pcm_f32le"]),
+        ]
+    };
+
+    /// Every name in `DECODERS`, the way libav takes a list.
+    fn decoder_names() -> &'static CStr {
+        static NAMES: std::sync::OnceLock<CString> = std::sync::OnceLock::new();
+        NAMES.get_or_init(|| {
+            let names: Vec<&[u8]> = DECODERS
+                .iter()
+                .flat_map(|(_, names)| names.iter().map(|name| name.to_bytes()))
+                .collect();
+            CString::new(names.join(&b',')).expect("a decoder's name has no NUL")
+        })
+    }
+
+    /// The decoder for a codec. Picked by name, as libav's own choice
+    /// could be one that is not listed. `Empty` for a codec Koguma does
+    /// not decode, `CodecMissing` for one this system's libav lacks.
+    pub(crate) fn decoder(codec_id: i32) -> Result<*const sys::AVCodec, PosterFail> {
+        let (_, names) = DECODERS
+            .iter()
+            .find(|(id, _)| *id as i32 == codec_id)
+            .ok_or(PosterFail::Empty)?;
+        names
+            .iter()
+            .map(|name| unsafe { sys::avcodec_find_decoder_by_name(name.as_ptr()) })
+            .find(|codec| !codec.is_null())
+            .ok_or(PosterFail::CodecMissing)
+    }
+
+    /// RAII for libav options. An open takes out the ones it used.
+    #[repr(transparent)]
+    struct Options(*mut sys::AVDictionary);
+
+    impl Options {
+        fn new(options: &[(&CStr, &CStr)]) -> Result<Self, PosterFail> {
+            let mut dict = Self(std::ptr::null_mut());
+            for (key, value) in options {
+                // libav copies both
+                let set =
+                    unsafe { sys::av_dict_set(&mut dict.0, key.as_ptr(), value.as_ptr(), 0) };
+                if set < 0 {
+                    return Err(PosterFail::Empty);
+                }
+            }
+            Ok(dict)
+        }
+
+        /// An option left over is a limit that was not applied.
+        fn all_used(&self) -> bool {
+            unsafe { sys::av_dict_count(self.0) == 0 }
+        }
+    }
+
+    impl Drop for Options {
+        fn drop(&mut self) {
+            unsafe { sys::av_dict_free(&mut self.0) };
+        }
+    }
+
+    /// Open a file and read its stream table. Every file goes through
+    /// here. The limits are set before the open because reading the
+    /// stream table can open decoders too.
+    fn open_input(path: &CStr) -> Result<FormatInput, PosterFail> {
+        quiet_logs();
+        let mut options = Options::new(&[
+            (c"format_whitelist", FORMATS),
+            (c"codec_whitelist", decoder_names()),
+            (c"protocol_whitelist", c"file"),
+        ])?;
+        unsafe {
+            // a failed open frees the context and nulls the pointer
+            let mut ic: *mut sys::AVFormatContext = std::ptr::null_mut();
+            if sys::avformat_open_input(&mut ic, path.as_ptr(), std::ptr::null(), &mut options.0)
+                < 0
+            {
+                return Err(PosterFail::Empty);
+            }
+            let input = FormatInput(ic);
+            if !options.all_used() {
+                return Err(PosterFail::Empty);
+            }
+            // one set of options per stream. The codec list reaches
+            // these decoders by itself, but the size limit does not
+            let mut limits = (0..(*input.0).nb_streams)
+                .map(|_| Options::new(&[(c"max_pixels", MAX_PIXELS_OPTION)]))
+                .collect::<Result<Vec<_>, _>>()?;
+            let options = if limits.is_empty() {
+                std::ptr::null_mut()
+            } else {
+                limits.as_mut_ptr().cast()
+            };
+            if sys::avformat_find_stream_info(input.0, options) < 0 {
+                return Err(PosterFail::Empty);
+            }
+            Ok(input)
+        }
+    }
+
+    /// Turn a spent packet into the one that asks a decoder for the
+    /// frames it still holds: no data, just the stream it is for.
+    unsafe fn make_flush(pkt: &Packet, stream: usize) {
+        unsafe {
+            sys::av_packet_unref(pkt.0);
+            (*pkt.0).stream_index = stream as i32;
+        }
     }
 
     /// The best video stream's index and codec parameters, or None
@@ -224,38 +501,12 @@ mod imp {
         Some((index as usize, par))
     }
 
-    /// Open a container and read its stream table, nothing decoded:
-    /// the header read both probe functions share. `FormatInput`
-    /// owns the close.
-    fn open_header(path: &Path) -> Option<FormatInput> {
-        quiet_logs();
-        let path = cpath(path)?;
-        unsafe {
-            let mut ic: *mut sys::AVFormatContext = std::ptr::null_mut();
-            if sys::avformat_open_input(
-                &mut ic,
-                path.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-            ) < 0
-            {
-                return None;
-            }
-            let input = FormatInput(ic);
-            if sys::avformat_find_stream_info(input.0, std::ptr::null_mut()) < 0 {
-                return None;
-            }
-            Some(input)
-        }
-    }
-
     /// The container header's facts: duration in seconds when the
     /// container reports one, plus the coded dimensions, straight
-    /// from the codec parameters: no frame is decoded and no decoder
-    /// is opened, so the facts land even where libav lacks the
-    /// codec's decoder.
+    /// from the codec parameters. They land even where the codec has
+    /// no decoder to use.
     pub(crate) fn probe(path: &Path) -> Option<(f64, u32, u32)> {
-        let input = open_header(path)?;
+        let input = open_input(&cpath(path)?).ok()?;
         unsafe {
             let raw = (*input.0).duration;
             let duration = (raw >= 0).then(|| raw as f64 / 1_000_000.0)?;
@@ -267,10 +518,9 @@ mod imp {
 
     /// The container's duration from the header alone, any stream
     /// layout: audio-only files (mp3, flac) report one with no video
-    /// stream present, which `probe`'s dimensions gate rejects. No
-    /// frame is decoded and no decoder is opened.
+    /// stream present, which `probe`'s dimensions gate rejects.
     pub(crate) fn probe_duration(path: &Path) -> Option<f64> {
-        let input = open_header(path)?;
+        let input = open_input(&cpath(path)?).ok()?;
         unsafe {
             let raw = (*input.0).duration;
             (raw >= 0).then(|| raw as f64 / 1_000_000.0)
@@ -656,21 +906,78 @@ mod imp {
     // once, the same reasoning as `FormatInput`.
     unsafe impl Send for PaSimple {}
 
-    /// RAII for the resampler.
-    struct Swr(*mut sys::SwrContext);
+    /// RAII for the resampler, with the sound it was made for.
+    struct Swr {
+        ctx: *mut sys::SwrContext,
+        format: i32,
+        rate: i32,
+        layout: sys::AVChannelLayout,
+        /// The sink's rate: the first frame's, whatever comes later.
+        out_rate: i32,
+    }
+
+    impl Swr {
+        /// A resampler for frames like this one, to S16 stereo.
+        unsafe fn new(frame: *mut sys::AVFrame, out_rate: i32) -> Result<Self, PosterFail> {
+            unsafe {
+                let mut swr = Self {
+                    ctx: std::ptr::null_mut(),
+                    format: (*frame).format,
+                    rate: (*frame).sample_rate,
+                    layout: std::mem::zeroed(),
+                    out_rate,
+                };
+                let format = sample_format(swr.format).ok_or(PosterFail::Empty)?;
+                let layout = std::ptr::addr_of!((*frame).ch_layout);
+                let mut out_layout: sys::AVChannelLayout = std::mem::zeroed();
+                sys::av_channel_layout_default(&mut out_layout, 2);
+                if sys::av_channel_layout_copy(&mut swr.layout, layout) < 0
+                    || sys::swr_alloc_set_opts2(
+                        &mut swr.ctx,
+                        &out_layout,
+                        sys::AVSampleFormat::AV_SAMPLE_FMT_S16,
+                        out_rate,
+                        layout,
+                        format,
+                        swr.rate,
+                        0,
+                        std::ptr::null_mut(),
+                    ) < 0
+                    || sys::swr_init(swr.ctx) < 0
+                {
+                    return Err(PosterFail::Empty);
+                }
+                Ok(swr)
+            }
+        }
+
+        unsafe fn fits(&self, frame: *mut sys::AVFrame) -> bool {
+            unsafe {
+                self.format == (*frame).format
+                    && self.rate == (*frame).sample_rate
+                    && sys::av_channel_layout_compare(
+                        &self.layout,
+                        std::ptr::addr_of!((*frame).ch_layout),
+                    ) == 0
+            }
+        }
+    }
 
     impl Drop for Swr {
         fn drop(&mut self) {
-            unsafe { sys::swr_free(&mut self.0) };
+            unsafe {
+                sys::swr_free(&mut self.ctx);
+                sys::av_channel_layout_uninit(&mut self.layout);
+            }
         }
     }
 
     /// One decoded audio frame into interleaved S16NE stereo samples
     /// at the stream's rate: the sink's fixed format. The resampler
-    /// is created on the first frame (its layout and rate pin the
-    /// input side; the output is stereo at the same rate, so the
-    /// common case is a pure format conversion and any channel count
-    /// downmixes). The volume rides as an integer gain, 256 = unity.
+    /// is made for the first frame and again whenever the sound's
+    /// format, rate or layout changes. The output stays stereo at the first frame's rate, so
+    /// the common case is a pure format conversion and any channel
+    /// count downmixes. The volume rides as an integer gain, 256 = unity.
     /// Returns the samples per channel converted.
     unsafe fn audio_frame_to_s16(
         frame: *mut sys::AVFrame,
@@ -683,42 +990,27 @@ mod imp {
             if nb <= 0 {
                 return Ok(0);
             }
-            if swr.is_none() {
-                let mut out_layout: sys::AVChannelLayout = std::mem::zeroed();
-                sys::av_channel_layout_default(&mut out_layout, 2);
-                let mut raw: *mut sys::SwrContext = std::ptr::null_mut();
-                if sys::swr_alloc_set_opts2(
-                    &mut raw,
-                    &out_layout,
-                    sys::AVSampleFormat::AV_SAMPLE_FMT_S16,
-                    (*frame).sample_rate,
-                    std::ptr::addr_of!((*frame).ch_layout),
-                    // the format came from libav itself, its enum
-                    // value is valid by construction
-                    std::mem::transmute::<i32, sys::AVSampleFormat>((*frame).format),
-                    (*frame).sample_rate,
-                    0,
-                    std::ptr::null_mut(),
-                ) < 0
-                {
-                    return Err(PosterFail::Empty);
-                }
-                let ctx = Swr(raw);
-                if sys::swr_init(ctx.0) < 0 {
-                    return Err(PosterFail::Empty);
-                }
-                *swr = Some(ctx);
+            let current = swr.as_ref().filter(|swr| swr.fits(frame));
+            if current.is_none() {
+                let out_rate = swr.as_ref().map_or((*frame).sample_rate, |swr| swr.out_rate);
+                *swr = Some(Swr::new(frame, out_rate)?);
             }
-            let ctx = swr.as_ref().unwrap().0;
+            let ctx = swr.as_ref().unwrap().ctx;
+            // a rate change can make more samples than came in
+            let room = sys::swr_get_out_samples(ctx, nb);
+            if room < 0 {
+                return Err(PosterFail::Empty);
+            }
             // stereo packed S16: two i16 per frame of samples
             out.clear();
-            out.reserve(nb as usize * 2);
+            out.reserve(room as usize * 2);
             let mut out_planes = [out.as_mut_ptr().cast::<u8>()];
             let got = sys::swr_convert(
                 ctx,
                 out_planes.as_mut_ptr(),
-                nb,
-                std::ptr::addr_of!((*frame).data).cast(),
+                room,
+                // every channel, where `data` is only the first 8
+                (*frame).extended_data as *const *const u8 as *mut *const u8,
                 nb,
             );
             if got < 0 {
@@ -758,10 +1050,10 @@ mod imp {
             let streams = *std::ptr::addr_of!((*input).streams);
             let stream = *streams.add(index);
             let par = (*stream).codecpar;
-            if decoder_missing((*par).codec_id) || (*par).sample_rate == 0 {
+            if (*par).sample_rate == 0 {
                 return None;
             }
-            let codec = sys::avcodec_find_decoder((*par).codec_id);
+            let codec = decoder(codec_id(par)).ok()?;
             let actx = avcodec_open(codec, par, None).ok()?;
             Some((index, actx, (*par).sample_rate as u32))
         }
@@ -983,6 +1275,9 @@ mod imp {
             let mut swr: Option<Swr> = None;
             let mut samples: Vec<i16> = Vec::new();
             let mut last_latency: u64 = 0;
+            // the decoders still to be emptied at the end of the file
+            let decoders = [Some(video_index), audio.as_ref().map(|a| a.0)];
+            let mut to_flush = decoders.into_iter().flatten();
             'read: loop {
                 // the pane's seek: jump the demuxer, flush both
                 // decoders and the sink, and bump the generation.
@@ -1011,6 +1306,9 @@ mod imp {
                         sink.flush();
                     }
                     share.generation.fetch_add(1, Release);
+                    // where a stream with no times at all carries on
+                    fallback = target as f64 / 1_000_000.0;
+                    to_flush = decoders.into_iter().flatten();
                 }
                 // the pane's pause: sound off, picture coasting. Video
                 // keeps decoding until the ring fills and the send
@@ -1021,7 +1319,12 @@ mod imp {
                 // the tail's worth, at most a ring length).
                 let paused = share.paused.load(Acquire);
                 if sys::av_read_frame(input.0, pkt.0) < 0 {
-                    break; // eof or read error: the stream is what it is
+                    // eof or read error: the stream is what it is, plus
+                    // the frames the decoders still hold
+                    let Some(stream) = to_flush.next() else {
+                        break;
+                    };
+                    make_flush(&pkt, stream);
                 }
                 let index = (*pkt.0).stream_index as usize;
                 let routed_audio = audio.as_ref().is_some_and(|a| a.0 == index);
@@ -1183,9 +1486,15 @@ mod imp {
             } else {
                 (*cctx.0).time_base
             };
-            ((*frame).pts >= 0 && tb.num > 0).then(|| {
+            // with no time of its own (common in avi), libav's estimate
+            let pts = if (*frame).pts >= 0 {
+                (*frame).pts
+            } else {
+                (*frame).best_effort_timestamp
+            };
+            (pts >= 0 && tb.num > 0).then(|| {
                 sys::av_rescale_q(
-                    (*frame).pts,
+                    pts,
                     tb,
                     sys::AVRational {
                         num: 1,
@@ -1261,9 +1570,15 @@ mod imp {
             let mut collected: Vec<(image::RgbaImage, Option<i64>)> = Vec::new();
             let mut bytes_total = 0usize;
             let mut first_pts: Option<i64> = None;
+            let mut flushed = false;
             'collect: loop {
                 if sys::av_read_frame(input.0, pkt.0) < 0 {
-                    break; // eof or read error: the loop is what it is
+                    // eof or read error: the loop is what it is, plus
+                    // the frames the decoder still holds
+                    if std::mem::replace(&mut flushed, true) {
+                        break;
+                    }
+                    make_flush(&pkt, video_index);
                 }
                 if (*pkt.0).stream_index != video_index as i32 {
                     sys::av_packet_unref(pkt.0);
@@ -1360,27 +1675,9 @@ mod imp {
         hw: bool,
     ) -> Result<(FormatInput, usize, CodecCtx, Option<HwDevice>), PosterFail> {
         unsafe {
-            let mut ic: *mut sys::AVFormatContext = std::ptr::null_mut();
-            if sys::avformat_open_input(
-                &mut ic,
-                path.as_ptr(),
-                std::ptr::null(),
-                std::ptr::null_mut(),
-            ) < 0
-            {
-                return Err(PosterFail::Empty);
-            }
-            let input = FormatInput(ic);
-            if sys::avformat_find_stream_info(input.0, std::ptr::null_mut()) < 0 {
-                return Err(PosterFail::Empty);
-            }
+            let input = open_input(path)?;
             let (video_index, par) = best_video_stream(input.0).ok_or(PosterFail::Empty)?;
-            // the named state: the container parses, but this
-            // system's libav has no decoder for the codec
-            if decoder_missing((*par).codec_id) {
-                return Err(PosterFail::CodecMissing);
-            }
-            let codec = sys::avcodec_find_decoder((*par).codec_id);
+            let codec = decoder(codec_id(par))?;
             // the hardware attempt: a device that answers, an open
             // that lands. Either miss is silent and ordinary: the
             // software decoder below is the plain path.
@@ -1417,7 +1714,11 @@ mod imp {
                 (*cctx.0).hw_device_ctx = sys::av_buffer_ref(dev.0);
                 (*cctx.0).get_format = Some(pick_pixel_format);
             }
-            if sys::avcodec_open2(cctx.0, codec, std::ptr::null_mut()) < 0 {
+            let mut options = Options::new(&[
+                (c"codec_whitelist", decoder_names()),
+                (c"max_pixels", MAX_PIXELS_OPTION),
+            ])?;
+            if sys::avcodec_open2(cctx.0, codec, &mut options.0) < 0 || !options.all_used() {
                 return Err(PosterFail::Empty);
             }
             Ok(cctx)
@@ -1467,18 +1768,22 @@ mod imp {
         fmts: *const sys::AVPixelFormat,
     ) -> sys::AVPixelFormat {
         unsafe {
-            let mut i = 0isize;
-            loop {
-                let fmt = *fmts.offset(i);
-                if fmt == sys::AVPixelFormat::AV_PIX_FMT_NONE {
+            let vaapi = sys::AVPixelFormat::AV_PIX_FMT_VAAPI as i32;
+            let none = sys::AVPixelFormat::AV_PIX_FMT_NONE;
+            let mut first = None;
+            for i in 0.. {
+                let format = fmts.cast::<i32>().add(i).read();
+                if format == none as i32 {
                     break;
                 }
-                if hw && fmt == sys::AVPixelFormat::AV_PIX_FMT_VAAPI {
-                    return fmt;
+                if hw && format == vaapi {
+                    return sys::AVPixelFormat::AV_PIX_FMT_VAAPI;
                 }
-                i += 1;
+                first = first.or_else(|| pixel_format(format));
             }
-            *fmts
+            // none stops the decode, if libav offers only formats newer
+            // than these bindings
+            first.unwrap_or(none)
         }
     }
 
@@ -1498,7 +1803,7 @@ mod imp {
                 return Err(PosterFail::Empty);
             }
             sys::av_frame_unref(landing.0);
-            (*landing.0).format = (*pool).sw_format as i32;
+            (*landing.0).format = std::ptr::addr_of!((*pool).sw_format).cast::<i32>().read();
             (*landing.0).width = (*hw).width;
             (*landing.0).height = (*hw).height;
             if sys::av_frame_get_buffer(landing.0, 0) < 0
@@ -1522,9 +1827,15 @@ mod imp {
             let pkt = Packet::alloc().ok_or(PosterFail::Empty)?;
             let frame = Frame::alloc().ok_or(PosterFail::Empty)?;
             let mut scaler: Option<Scaler> = None;
+            let mut flushed = false;
             loop {
                 if sys::av_read_frame(ic, pkt.0) < 0 {
-                    return Err(PosterFail::Empty); // eof or read error: no frame
+                    // eof or read error: a short clip's frames may all
+                    // still be in the decoder
+                    if std::mem::replace(&mut flushed, true) {
+                        return Err(PosterFail::Empty);
+                    }
+                    make_flush(&pkt, video_index);
                 }
                 if (*pkt.0).stream_index != video_index as i32 {
                     sys::av_packet_unref(pkt.0);
@@ -1549,62 +1860,25 @@ mod imp {
         }
     }
 
-    /// One decoded AVFrame into fitted RGBA bytes: the scaler is
-    /// created on the first frame (its format pins the source pixel
-    /// format), the downscale happens in the scaler so no full-size
-    /// RGBA intermediate exists.
+    /// One decoded AVFrame into fitted RGBA bytes. The scaler is made
+    /// for the first frame and again whenever the size or pixel format
+    /// changes. The downscale happens in the scaler so no full-size RGBA
+    /// intermediate exists.
     unsafe fn scale_frame(
         frame: *mut sys::AVFrame,
         scaler: &mut Option<Scaler>,
         max: u32,
     ) -> Result<(u32, u32, Vec<u8>), PosterFail> {
         unsafe {
-            if scaler.is_none() {
-                let (dw, dh) = fit((*frame).width as u32, (*frame).height as u32, max);
-                let sc = sys::sws_getContext(
-                    (*frame).width,
-                    (*frame).height,
-                    // the format came from libav itself, its
-                    // enum value is valid by construction
-                    std::mem::transmute::<i32, sys::AVPixelFormat>((*frame).format),
-                    dw as i32,
-                    dh as i32,
-                    sys::AVPixelFormat::AV_PIX_FMT_RGBA,
-                    sys::SwsFlags::SWS_BILINEAR as i32,
-                    std::ptr::null_mut(),
-                    std::ptr::null_mut(),
-                    std::ptr::null(),
-                );
-                if sc.is_null() {
-                    return Err(PosterFail::Empty);
-                }
-                *scaler = Some(Scaler(sc));
-            }
-            let sc = scaler.as_ref().unwrap().0;
-            let (dw, dh) = fit((*frame).width as u32, (*frame).height as u32, max);
-            let mut buf = vec![0u8; dw as usize * dh as usize * 4];
-            let src_data = (*frame).data.as_ptr() as *const *const u8;
-            let src_stride = (*frame).linesize.as_ptr();
-            let mut dst_data = [
-                buf.as_mut_ptr(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-                std::ptr::null_mut(),
-            ];
-            let dst_stride = [(dw as usize * 4) as i32, 0, 0, 0];
-            if sys::sws_scale(
-                sc,
-                src_data,
-                src_stride,
-                0,
-                (*frame).height,
-                dst_data.as_mut_ptr() as *const *mut u8,
-                dst_stride.as_ptr(),
-            ) < 0
-            {
-                return Err(PosterFail::Empty);
-            }
-            Ok((dw, dh, buf))
+            let shape = Scaler::shape_of(frame);
+            let current = scaler.take().filter(|scaler| scaler.shape == shape);
+            let scaler = match current {
+                Some(current) => scaler.insert(current),
+                None => scaler.insert(Scaler::new(frame, max)?),
+            };
+            scaler.draw(frame)?;
+            let canvas = &scaler.canvas;
+            Ok((canvas.width as u32, canvas.height as u32, canvas.picture()))
         }
     }
 
@@ -1617,6 +1891,228 @@ mod imp {
         let dw = ((w * scale).round() as u32).max(1);
         let dh = ((h * scale).round() as u32).max(1);
         (dw, dh)
+    }
+
+    #[cfg(test)]
+    mod change_tests {
+        use super::*;
+
+        #[test]
+        fn a_new_size_or_format_gets_a_new_scaler() {
+            use sys::AVPixelFormat::*;
+            let mut scaler = None;
+            for (width, height, format) in [
+                (640, 360, AV_PIX_FMT_YUV420P),
+                (64, 48, AV_PIX_FMT_YUV420P),
+                (64, 48, AV_PIX_FMT_GRAY8),
+                (48, 400, AV_PIX_FMT_RGB24),
+                (1, 34, AV_PIX_FMT_YUV420P),
+                (640, 360, AV_PIX_FMT_YUV420P),
+            ] {
+                let frame = Frame::alloc().unwrap();
+                unsafe {
+                    (*frame.0).width = width;
+                    (*frame.0).height = height;
+                    (*frame.0).format = format as i32;
+                    assert_eq!(sys::av_frame_get_buffer(frame.0, 0), 0);
+                    for plane in 0..3 {
+                        let data = (*frame.0).data[plane];
+                        if !data.is_null() {
+                            let rows = if plane == 0 { height } else { (height + 1) / 2 };
+                            let len = (*frame.0).linesize[plane] as usize * rows as usize;
+                            std::ptr::write_bytes(data, 128, len);
+                        }
+                    }
+                    let (dw, dh, buf) = scale_frame(frame.0, &mut scaler, 256).unwrap();
+                    assert_eq!((dw, dh), fit(width as u32, height as u32, 256));
+                    assert_eq!(buf.len(), (dw * dh * 4) as usize);
+                    // mid gray to the last row, so all of it was drawn
+                    assert!(
+                        buf.chunks_exact(4).all(|p| p[..3].iter().all(|c| (120..140).contains(c))),
+                        "{width}x{height} {format:?}"
+                    );
+                }
+                assert_eq!(scaler.as_ref().unwrap().shape, (width, height, format as i32));
+            }
+        }
+
+        #[test]
+        fn the_scaler_draws_every_width() {
+            use sys::AVPixelFormat::*;
+            for format in [AV_PIX_FMT_YUV420P, AV_PIX_FMT_YUVJ420P, AV_PIX_FMT_NV12] {
+                for width in 1..=130 {
+                    let frame = Frame::alloc().unwrap();
+                    unsafe {
+                        (*frame.0).width = width;
+                        (*frame.0).height = 34;
+                        (*frame.0).format = format as i32;
+                        assert_eq!(sys::av_frame_get_buffer(frame.0, 0), 0);
+                        let mut scaler = Scaler::new(frame.0, 256).unwrap();
+                        scaler.canvas.blocks.fill(Block([0xA5; 64]));
+                        scaler.draw(frame.0).unwrap();
+                        let canvas = &scaler.canvas;
+                        assert_eq!(canvas.blocks.as_ptr() as usize % 64, 0);
+                        assert_eq!(canvas.stride % 64, 0);
+                        assert!(canvas.stride >= canvas.width * 4 + 64);
+                        let spare = &canvas.bytes()[canvas.stride * canvas.height..];
+                        assert_eq!(spare.len(), Canvas::SPARE);
+                        assert!(spare.iter().all(|b| *b == 0xA5), "{format:?} {width}");
+                    }
+                }
+            }
+        }
+
+        #[test]
+        fn sizes_and_formats_out_of_range_are_refused() {
+            let yuv = sys::AVPixelFormat::AV_PIX_FMT_YUV420P as i32;
+            let new = sys::AVPixelFormat::AV_PIX_FMT_NB as i32;
+            for (width, height, format) in [
+                (0, 64, yuv),
+                (64, -1, yuv),
+                (16_384, 8_193, yuv),
+                (i32::MAX, i32::MAX, yuv),
+                (64, 64, -1),
+                (64, 64, new),
+            ] {
+                // refused before there is any picture to read
+                let frame = Frame::alloc().unwrap();
+                unsafe {
+                    (*frame.0).width = width;
+                    (*frame.0).height = height;
+                    (*frame.0).format = format;
+                    assert!(scale_frame(frame.0, &mut None, 256).is_err());
+                }
+            }
+            assert_eq!(MAX_PIXELS_OPTION.to_str().unwrap(), MAX_PIXELS.to_string());
+            assert!(Canvas::new(4096, 4096).is_some());
+            assert!(Canvas::new(u32::MAX, 1).is_none());
+            assert!(Canvas::new(u32::MAX, u32::MAX).is_none());
+            assert!(sample_format(sys::AVSampleFormat::AV_SAMPLE_FMT_NB as i32).is_none());
+
+            // a format newer than the bindings is skipped, not returned
+            let none = sys::AVPixelFormat::AV_PIX_FMT_NONE;
+            let pick = |formats: &[i32]| pick_format_impl(true, formats.as_ptr().cast());
+            assert_eq!(pick(&[new, yuv, -1]), sys::AVPixelFormat::AV_PIX_FMT_YUV420P);
+            assert_eq!(pick(&[new, -1]), none);
+        }
+
+        #[test]
+        fn a_new_sound_format_gets_a_new_resampler() {
+            use sys::AVSampleFormat::*;
+            let mut swr = None;
+            let mut out = Vec::new();
+            for (format, rate, channels, expected) in [
+                (AV_SAMPLE_FMT_FLTP, 48_000, 2, 1024),
+                // planar to packed
+                (AV_SAMPLE_FMT_S16, 48_000, 2, 1024),
+                (AV_SAMPLE_FMT_S16, 48_000, 1, 1024),
+                // more channels than `data` lists
+                (AV_SAMPLE_FMT_FLTP, 48_000, 16, 1024),
+                // half the rate makes about twice the samples
+                (AV_SAMPLE_FMT_FLTP, 24_000, 2, 2048),
+            ] {
+                let frame = Frame::alloc().unwrap();
+                let got = unsafe {
+                    (*frame.0).nb_samples = 1024;
+                    (*frame.0).format = format as i32;
+                    (*frame.0).sample_rate = rate;
+                    sys::av_channel_layout_default(&mut (*frame.0).ch_layout, channels);
+                    assert_eq!(sys::av_frame_get_buffer(frame.0, 0), 0);
+                    sys::av_samples_set_silence(
+                        (*frame.0).extended_data,
+                        0,
+                        1024,
+                        channels,
+                        format,
+                    );
+                    audio_frame_to_s16(frame.0, &mut swr, &mut out, 256).unwrap()
+                };
+                assert_eq!(out.len(), got as usize * 2);
+                assert!(out.iter().all(|sample| *sample == 0));
+                // resampling holds a few samples back
+                assert!(
+                    got <= expected && got > expected - 100,
+                    "{format:?} {rate} {channels}: {got}"
+                );
+                let swr = swr.as_ref().unwrap();
+                assert_eq!((swr.rate, swr.out_rate), (rate, 48_000));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    mod limit_tests {
+        use super::*;
+        use std::sync::Mutex;
+
+        static LOG: Mutex<String> = Mutex::new(String::new());
+
+        unsafe extern "C" fn record(
+            from: *mut std::ffi::c_void,
+            level: std::ffi::c_int,
+            format: *const std::ffi::c_char,
+            args: *mut sys::__va_list_tag,
+        ) {
+            let mut line = [0 as std::ffi::c_char; 1024];
+            let mut prefix = 1;
+            unsafe {
+                sys::av_log_format_line2(
+                    from,
+                    level,
+                    format,
+                    args,
+                    line.as_mut_ptr(),
+                    line.len() as i32,
+                    &mut prefix,
+                );
+                let line = CStr::from_ptr(line.as_ptr()).to_string_lossy();
+                LOG.lock().unwrap().push_str(&line);
+            }
+        }
+
+        /// The first stream's pixel format. Only the decoder knows
+        /// Cinepak's, so it is -1 unless one was opened.
+        fn pixel_format(input: &FormatInput) -> i32 {
+            unsafe {
+                assert_eq!((*input.0).nb_streams, 1);
+                (*(**(*input.0).streams).codecpar).format
+            }
+        }
+
+        #[test]
+        fn an_unlisted_decoder_is_refused_while_reading_the_streams() {
+            unsafe { sys::av_log_set_callback(Some(record)) };
+            for path in [
+                c"tests/fixtures/unlisted-codec.avi",
+                c"tests/fixtures/unlisted-codec.mp4",
+            ] {
+                LOG.lock().unwrap().clear();
+                // only opens the file and reads its stream table
+                let input = open_input(path).unwrap();
+                assert_eq!(pixel_format(&input), -1, "{path:?}");
+                let log = LOG.lock().unwrap().clone();
+                assert!(log.contains("Codec (cinepak) not on whitelist"), "{log}");
+
+                // without the limits, the same read opens the decoder
+                unsafe {
+                    let mut ic = std::ptr::null_mut();
+                    let (format, options) = (std::ptr::null(), std::ptr::null_mut());
+                    assert_eq!(
+                        sys::avformat_open_input(&mut ic, path.as_ptr(), format, options),
+                        0
+                    );
+                    let input = FormatInput(ic);
+                    assert!(sys::avformat_find_stream_info(input.0, options) >= 0);
+                    assert_ne!(pixel_format(&input), -1);
+                }
+            }
+
+            LOG.lock().unwrap().clear();
+            assert!(open_input(c"tests/fixtures/unlisted-container.mp4").is_err());
+            let log = LOG.lock().unwrap().clone();
+            assert!(log.contains("Format not on whitelist"), "{log}");
+            unsafe { sys::av_log_set_callback(Some(sys::av_log_default_callback)) };
+        }
     }
 }
 
@@ -2353,15 +2849,83 @@ mod tests {
     }
 
     #[test]
-    fn decoder_availability_pins_the_free_build() {
-        // mpeg4 has a decoder in every libav build; no codec id has
-        // a decoder for NONE. The free build ships the common video
-        // decoders (h264 included: Fedora strips encoders), so the
-        // named CodecMissing state has no end-to-end trigger in
-        // this container: the helper is tested directly and the
-        // panes by state injection
-        assert!(!super::imp::decoder_missing(sys::AVCodecID::AV_CODEC_ID_MPEG4));
-        assert!(super::imp::decoder_missing(sys::AVCodecID::AV_CODEC_ID_NONE));
+    fn only_listed_codecs_have_a_decoder() {
+        use super::imp::{DECODERS, decoder};
+        for (id, names) in DECODERS {
+            for name in *names {
+                // either this build lacks it, or it is for that codec
+                let codec = unsafe { sys::avcodec_find_decoder_by_name(name.as_ptr()) };
+                assert!(codec.is_null() || unsafe { (*codec).id } == *id, "{name:?}");
+            }
+            assert_ne!(decoder(*id as i32).err(), Some(PosterFail::Empty), "{id:?}");
+        }
+        // in every build
+        assert!(decoder(sys::AVCodecID::AV_CODEC_ID_MPEG4 as i32).is_ok());
+        for id in [
+            sys::AVCodecID::AV_CODEC_ID_CINEPAK as i32,
+            sys::AVCodecID::AV_CODEC_ID_NONE as i32,
+            // newer than the bindings
+            i32::MAX,
+        ] {
+            assert_eq!(decoder(id).err(), Some(PosterFail::Empty));
+        }
+    }
+
+    #[test]
+    fn unlisted_formats_show_no_preview() {
+        for file in [
+            "unlisted-codec.avi",
+            "unlisted-codec.mp4",
+            "unlisted-container.mp4",
+        ] {
+            let path = Path::new("tests/fixtures").join(file);
+            assert!(path.exists());
+            assert_eq!(poster_dynamic(&path, 256).err(), Some(PosterFail::Empty));
+            assert_eq!(decode_poster(&path, 256).err(), Some(PosterFail::Empty));
+            assert_eq!(decode_preview(&path, 256).err(), Some(PosterFail::Empty));
+            assert_eq!(Player::open(&path).err(), Some(PosterFail::Empty));
+            // a container that opens still says how long it is
+            let opens = file.starts_with("unlisted-codec");
+            assert_eq!(probe(&path).is_some(), opens, "{file}");
+            assert_eq!(super::probe_duration(&path).is_some(), opens, "{file}");
+        }
+    }
+
+    #[test]
+    fn every_frame_plays_and_a_seek_keeps_its_time() {
+        let frames = |player: &Player, after: Option<u32>| {
+            let started = std::time::Instant::now();
+            let mut times = Vec::new();
+            loop {
+                assert!(started.elapsed() < Duration::from_secs(10));
+                match player.try_recv() {
+                    Some(PlayerMsg::Frame { pts, generation, .. }) => {
+                        if after.is_none_or(|before| generation > before) {
+                            times.push(pts);
+                        }
+                    }
+                    Some(PlayerMsg::Eof) => return times,
+                    None => std::thread::sleep(Duration::from_millis(2)),
+                }
+            }
+        };
+        // four seconds of mpeg4: 100 frames, the last of them held by
+        // the decoder until it is flushed
+        let path = Path::new("tests/fixtures/held-frame.avi");
+        let player = Player::open(path).unwrap();
+        let times = frames(&player, None);
+        assert_eq!(times.len(), 100);
+        assert!(times.is_sorted(), "{times:?}");
+
+        // h264 in avi, where no frame says when it is shown
+        let path = Path::new("tests/fixtures/no-times.avi");
+        let player = Player::open(path).unwrap();
+        let before = player.generation();
+        player.request_seek(2.5);
+        let times = frames(&player, Some(before));
+        // a keyframe every second
+        assert!((1.9..=2.6).contains(&times[0]), "landed at {}", times[0]);
+        assert!(times.is_sorted(), "{times:?}");
     }
 
     #[test]

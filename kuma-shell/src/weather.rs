@@ -57,9 +57,12 @@ pub struct WeatherState {
     pub forecast: Vec<ForecastDay>,
     /// When the snapshot was fetched; drives the stale flag.
     updated: Option<Instant>,
-    /// The resolved location the last fetch used, so the settings
-    /// observer can tell a resolve commit from any other write.
-    last_location: Option<Option<ResolvedLocation>>,
+    /// Where the snapshot is for, and what the next fetch asks about.
+    location: Option<ResolvedLocation>,
+    /// The last fetch got no answer.
+    pub failed: bool,
+    /// Keeps the snapshot fresh. Dropping it stops the fetches.
+    poll: Option<gpui::Task<()>>,
 }
 
 impl WeatherState {
@@ -97,31 +100,79 @@ impl WeatherState {
         format!("{}°{}", value.round(), if fahrenheit { "F" } else { "C" })
     }
 
+    /// A wind speed, in the unit that goes with the temperature's.
+    pub fn format_wind(fahrenheit: bool, kph: f32) -> String {
+        if fahrenheit {
+            format!("{:.0} mph", kph / 1.609_344)
+        } else {
+            format!("{kph:.0} km/h")
+        }
+    }
+
+    /// Move to a new place. The old one's weather goes with it, so it
+    /// never shows under the new name. False when nothing changed.
+    fn set_location(&mut self, location: Option<ResolvedLocation>) -> bool {
+        if self.location == location {
+            return false;
+        }
+        *self = Self { location, ..Self::default() };
+        true
+    }
+
+    /// Move to a place and keep its weather fresh, or stop for none.
+    fn follow(&mut self, location: Option<ResolvedLocation>, cx: &mut Context<Self>) {
+        // the old place's poll ends with its weather
+        if !self.set_location(location) {
+            return;
+        }
+        if self.location.is_some() {
+            self.poll = Some(cx.spawn(async move |this, cx| {
+                // the first fetch happens now, not one POLL from now: a
+                // cached location should not cost a quarter hour of an
+                // empty widget after every boot
+                while this.update(cx, |state, cx| state.fetch(cx)).is_ok() {
+                    cx.background_executor().timer(POLL).await;
+                }
+            }));
+        }
+        cx.notify();
+    }
+
+    /// Take a fetch's answer. One that arrives after the place changed
+    /// is for the old place and is dropped.
+    fn arrived(
+        &mut self,
+        asked: &ResolvedLocation,
+        result: anyhow::Result<(Current, Vec<ForecastDay>)>,
+    ) {
+        if self.location.as_ref() != Some(asked) {
+            return;
+        }
+        self.failed = result.is_err();
+        match result {
+            Ok((current, forecast)) => {
+                self.current = Some(current);
+                self.forecast = forecast;
+                self.updated = Some(Instant::now());
+            }
+            Err(err) => log::info!("weather fetch failed: {err:#}"),
+        }
+    }
+
     /// One fetch, in flight or not: a background curl, the parse, and
     /// a notify. A failure keeps the old snapshot and its age, which
     /// is how stale happens.
     fn fetch(&mut self, cx: &mut Context<Self>) {
-        let Some(location) = self
-            .last_location
-            .as_ref()
-            .and_then(|resolved| resolved.as_ref())
-            .cloned()
-        else {
+        let Some(location) = self.location.clone() else {
             return;
         };
         cx.spawn(async move |this, cx| {
+            let asked = location.clone();
             let result = cx
                 .background_spawn(async move { fetch_weather(&location) })
                 .await;
             let _ = this.update(cx, |state, cx| {
-                match result {
-                    Ok((current, forecast)) => {
-                        state.current = Some(current);
-                        state.forecast = forecast;
-                        state.updated = Some(Instant::now());
-                    }
-                    Err(err) => log::info!("weather fetch failed: {err:#}"),
-                }
+                state.arrived(&asked, result);
                 cx.notify();
             });
         })
@@ -155,27 +206,100 @@ struct OpenMeteoDaily {
     precipitation_probability_max: Vec<u8>,
 }
 
-/// One Nominatim match: the display name and the coordinates, read as
-/// strings because Nominatim hands them over as strings anyway.
-#[derive(Deserialize)]
-pub struct NominatimMatch {
-    pub display_name: String,
-    /// Nominatim's own short name: the city for a city query, the
-    /// postcode for a postal query.
-    pub name: String,
-    pub lat: String,
-    pub lon: String,
-    #[serde(default)]
-    pub importance: f32,
+/// A place a search found.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    /// Its region and country, to tell it from others of its name.
+    pub detail: String,
+    pub location: ResolvedLocation,
 }
 
-/// The best Nominatim match for a query: the resolve the settings
-/// field caches. Postal codes and city names ride the same endpoint.
-/// Five candidates come back and the most important one wins:
-/// Nominatim's `limit=1` pick is not always that one (a bare postal
-/// code can rank an obscure namesake first). Blocking on purpose:
-/// the caller runs it inside `background_spawn`.
-pub fn geolocate(query: &str) -> anyhow::Result<ResolvedLocation> {
+/// One Nominatim match. The coordinates are strings because that is
+/// how Nominatim sends them.
+#[derive(Deserialize)]
+struct NominatimMatch {
+    display_name: String,
+    /// The city for a city search, the code for a postal one.
+    #[serde(default)]
+    name: String,
+    lat: String,
+    lon: String,
+    #[serde(default)]
+    importance: f32,
+    #[serde(default)]
+    addresstype: String,
+    #[serde(default)]
+    address: NominatimAddress,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct NominatimAddress {
+    city: Option<String>,
+    town: Option<String>,
+    village: Option<String>,
+    municipality: Option<String>,
+    county: Option<String>,
+    state: Option<String>,
+    country: Option<String>,
+}
+
+impl NominatimMatch {
+    fn place(self, with_county: bool) -> Place {
+        let address = self.address;
+        let label = if self.name.is_empty() || self.addresstype == "postcode" {
+            // a postal code's own name is the code: show its city
+            address
+                .city
+                .or(address.town)
+                .or(address.village)
+                .or(address.municipality)
+                .or_else(|| self.display_name.split(", ").nth(1).map(str::to_owned))
+                .unwrap_or(self.display_name)
+        } else {
+            self.name
+        };
+        let county = address.county.filter(|_| with_county);
+        let detail = [county, address.state, address.country]
+            .into_iter()
+            .flatten()
+            .filter(|part| !part.is_empty() && *part != label)
+            .collect::<Vec<_>>()
+            .join(", ");
+        Place {
+            detail,
+            location: ResolvedLocation { label, lat: self.lat, lon: self.lon },
+        }
+    }
+}
+
+/// The places in a Nominatim answer, the best known first. Its own
+/// order can put an obscure namesake at the top.
+fn parse_places(json: &[u8]) -> anyhow::Result<Vec<Place>> {
+    let read = || -> anyhow::Result<Vec<NominatimMatch>> {
+        let mut matches: Vec<NominatimMatch> = serde_json::from_slice(json)?;
+        matches.sort_by(|a, b| b.importance.total_cmp(&a.importance));
+        Ok(matches)
+    };
+    let same = |a: &Place, b: &Place| {
+        a.location.label == b.location.label && a.detail == b.detail
+    };
+    let short: Vec<Place> = read()?.into_iter().map(|found| found.place(false)).collect();
+    let mut places: Vec<Place> = Vec::new();
+    for (found, plain) in read()?.into_iter().zip(&short) {
+        // two of one name in one region differ by their county
+        let shared = short.iter().filter(|other| same(other, plain)).count() > 1;
+        let place = if shared { found.place(true) } else { plain.clone() };
+        if !places.iter().any(|seen| same(seen, &place)) {
+            places.push(place);
+        }
+    }
+    Ok(places)
+}
+
+/// The places that match a city or postal code, possibly none.
+/// Blocking on purpose: the caller runs it inside `background_spawn`.
+pub fn find_places(query: &str) -> anyhow::Result<Vec<Place>> {
     let output = std::process::Command::new("curl")
         .args([
             "-fsSL",
@@ -189,40 +313,12 @@ pub fn geolocate(query: &str) -> anyhow::Result<ResolvedLocation> {
             "kuma-shell/1.0 (desktop shell weather widget)",
         ])
         .arg(format!(
-            "https://nominatim.openstreetmap.org/search?q={}&format=jsonv2&limit=5",
+            "https://nominatim.openstreetmap.org/search?q={}&format=jsonv2&addressdetails=1&limit=5",
             urlencode(query)
         ))
         .output()?;
     anyhow::ensure!(output.status.success(), "nominatim search failed");
-    let matches: Vec<NominatimMatch> = serde_json::from_slice(&output.stdout)?;
-    let best = matches
-        .into_iter()
-        .enumerate()
-        .max_by(|(a_index, a), (b_index, b)| {
-            a.importance
-                .total_cmp(&b.importance)
-                .then(b_index.cmp(a_index))
-        })
-        .map(|(_, match_)| match_)
-        .context("no matches")?;
-    // the label is the city alone: Nominatim's short `name` when it
-    // is not just the query echoed back (a postal query's name is the
-    // postcode; the city rides display_name's second segment), else
-    // the second piece of the comma parade
-    let label = if best.name.is_empty() || best.name == query.trim() {
-        best.display_name
-            .split(", ")
-            .nth(1)
-            .unwrap_or(&best.display_name)
-            .to_string()
-    } else {
-        best.name
-    };
-    Ok(ResolvedLocation {
-        label,
-        lat: best.lat,
-        lon: best.lon,
-    })
+    parse_places(&output.stdout)
 }
 
 fn urlencode(text: &str) -> String {
@@ -308,36 +404,25 @@ fn fetch_weather(location: &ResolvedLocation) -> anyhow::Result<(Current, Vec<Fo
     Ok((current, forecast))
 }
 
-pub fn run(state: &Entity<WeatherState>, settings: &Entity<Settings>, cx: &mut App) {
-    // seed the last-seen location, then refetch whenever the resolved
-    // location changes (a settings commit): the resolve is the only
-    // thing that moves the coordinates
-    let seeded = settings.read(cx).weather.resolved.clone();
-    state.update(cx, |state, _| {
-        state.last_location = Some(seeded);
-    });    {
-        let state = state.downgrade();
-        cx.observe(settings, move |settings, cx| {
-            let _ = state.update(cx, |state, cx| {
-                let resolved = settings.read(cx).weather.resolved.clone();
-                if state.last_location.as_ref() != Some(&resolved) {
-                    state.last_location = Some(resolved);
-                    state.fetch(cx);
-                }
-            });
-        })
-        .detach();
-    }
+/// The place to fetch weather for: none unless the widget is on the
+/// bar, as nothing else shows it.
+fn wanted(settings: &Settings) -> Option<ResolvedLocation> {
+    settings
+        .placed_builtin_kinds()
+        .contains(&crate::settings::WidgetKind::Weather)
+        .then(|| settings.weather.resolved.clone())
+        .flatten()
+}
 
+/// Fetch while there is a place to fetch for. A new place, or the
+/// widget coming back, fetches at once.
+pub fn run(state: &Entity<WeatherState>, settings: &Entity<Settings>, cx: &mut App) {
+    let location = wanted(settings.read(cx));
+    state.update(cx, |state, cx| state.follow(location, cx));
     let state = state.downgrade();
-    cx.spawn(async move |cx| {
-        loop {
-            // the first fetch happens now, not one POLL from now: a
-            // cached location should not cost a quarter hour of an
-            // empty widget after every boot
-            let _ = state.update(cx, |state, cx| state.fetch(cx));
-            cx.background_executor().timer(POLL).await;
-        }
+    cx.observe(settings, move |settings, cx| {
+        let location = wanted(settings.read(cx));
+        let _ = state.update(cx, |state, cx| state.follow(location, cx));
     })
     .detach();
 }
@@ -345,6 +430,35 @@ pub fn run(state: &Entity<WeatherState>, settings: &Entity<Settings>, cx: &mut A
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn weather_is_wanted_only_with_its_widget_and_a_place() {
+        use crate::settings::{WidgetConfig, WidgetKind, WidgetMode, WidgetRef};
+        let mut settings = Settings::default();
+        for section in [
+            &mut settings.bar.left,
+            &mut settings.bar.center,
+            &mut settings.bar.right,
+        ] {
+            section.retain(|widget| widget.kind.builtin() != Some(WidgetKind::Weather));
+        }
+        let place = ResolvedLocation {
+            label: "Here".to_string(),
+            lat: "1".to_string(),
+            lon: "2".to_string(),
+        };
+        settings.weather.resolved = Some(place.clone());
+        assert!(wanted(&settings).is_none());
+
+        settings.bar.right.push(WidgetConfig {
+            kind: WidgetRef::Builtin(WidgetKind::Weather),
+            mode: WidgetMode::Icon,
+        });
+        assert!(wanted(&settings) == Some(place));
+
+        settings.weather.resolved = None;
+        assert!(wanted(&settings).is_none());
+    }
 
     #[test]
     fn wmo_codes_map_to_names_and_glyphs() {
@@ -378,6 +492,97 @@ mod tests {
         assert_eq!(WeatherState::format_temp(true, 18.4), "65°F");
         assert_eq!(WeatherState::format_temp(true, 0.0), "32°F");
         assert_eq!(WeatherState::format_temp(false, -5.6), "-6°C");
+    }
+
+    #[test]
+    fn wind_goes_with_the_temperature_unit() {
+        assert_eq!(WeatherState::format_wind(false, 10.0), "10 km/h");
+        assert_eq!(WeatherState::format_wind(true, 10.0), "6 mph");
+    }
+
+    fn spot(label: &str) -> ResolvedLocation {
+        ResolvedLocation { label: label.into(), lat: "1".into(), lon: "2".into() }
+    }
+
+    fn answer(temp_c: f32) -> anyhow::Result<(Current, Vec<ForecastDay>)> {
+        let current =
+            Current { temp_c, feels_c: 0., hi_c: 0., lo_c: 0., code: 0, wind_kph: 0. };
+        Ok((current, Vec::new()))
+    }
+
+    #[test]
+    fn a_new_place_never_shows_the_old_ones_weather() {
+        let mut state = WeatherState::default();
+        assert!(state.set_location(Some(spot("Old"))));
+        state.arrived(&spot("Old"), answer(5.));
+        assert!(state.current.is_some() && !state.stale());
+
+        // the same place again keeps its weather
+        assert!(!state.set_location(Some(spot("Old"))));
+        assert!(state.current.is_some());
+
+        assert!(state.set_location(Some(spot("New"))));
+        assert!(state.current.is_none() && state.stale());
+        // answers to the old question, good or bad, change nothing
+        state.arrived(&spot("Old"), answer(5.));
+        state.arrived(&spot("Old"), Err(anyhow::anyhow!("offline")));
+        assert!(state.current.is_none() && !state.failed);
+
+        state.arrived(&spot("New"), answer(9.));
+        // a failure keeps what there is
+        state.arrived(&spot("New"), Err(anyhow::anyhow!("offline")));
+        assert!(state.failed);
+        assert_eq!(state.current.map(|current| current.temp_c), Some(9.));
+    }
+
+    #[test]
+    fn places_show_where_they_are() {
+        let json = br#"[
+          {"display_name":"Springfield, Greene County, Missouri, United States",
+           "name":"Springfield","lat":"37.2","lon":"-93.2","importance":0.5,
+           "addresstype":"city",
+           "address":{"city":"Springfield","state":"Missouri","country":"United States"}},
+          {"display_name":"Springfield, Sangamon County, Illinois, United States",
+           "name":"Springfield","lat":"39.8","lon":"-89.6","importance":0.6,
+           "addresstype":"city",
+           "address":{"city":"Springfield","state":"Illinois","country":"United States"}},
+          {"display_name":"97123, Hillsboro, Oregon, United States",
+           "name":"97123","lat":"45.4","lon":"-122.9",
+           "addresstype":"postcode",
+           "address":{"town":"Hillsboro","state":"Oregon","country":"United States"}},
+          {"display_name":"Singapore","name":"Singapore","lat":"1.3","lon":"103.8",
+           "importance":0.1,"address":{"country":"Singapore"}}
+        ]"#;
+        let found: Vec<_> = parse_places(json)
+            .unwrap()
+            .into_iter()
+            .map(|place| (place.location.label, place.detail))
+            .collect();
+        let expected = [
+            ("Springfield", "Illinois, United States"),
+            ("Springfield", "Missouri, United States"),
+            ("Singapore", ""),
+            ("Hillsboro", "Oregon, United States"),
+        ];
+        assert_eq!(found, expected.map(|(name, at)| (name.to_owned(), at.to_owned())));
+        assert!(parse_places(b"[]").unwrap().is_empty());
+        assert!(parse_places(b"<html>").is_err());
+    }
+
+    #[test]
+    fn places_alike_in_name_and_region_show_their_county() {
+        let json = br#"[
+          {"display_name":"a","name":"Salem","lat":"1","lon":"1","addresstype":"town",
+           "address":{"county":"Kent County","state":"Ohio","country":"US"}},
+          {"display_name":"b","name":"Salem","lat":"2","lon":"2","addresstype":"town",
+           "address":{"county":"Lake County","state":"Ohio","country":"US"}},
+          {"display_name":"c","name":"Salem","lat":"3","lon":"3","addresstype":"town",
+           "address":{"county":"Lake County","state":"Ohio","country":"US"}}
+        ]"#;
+        let found: Vec<_> =
+            parse_places(json).unwrap().into_iter().map(|place| place.detail).collect();
+        // nothing tells the last two apart, so one is enough
+        assert_eq!(found, ["Kent County, Ohio, US", "Lake County, Ohio, US"]);
     }
 
     #[test]

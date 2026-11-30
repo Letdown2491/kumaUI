@@ -16,15 +16,19 @@ use gpui::{
     px, relative, rgb, rgba, size, svg,
 };
 
+use kuma_platform::design;
+
 use crate::panel::PanelHost;
 use crate::settings::Settings;
 use crate::sysmon::{Brightness, Mic, PowerProfile, SysMon, Volume};
 
 /// How long the OSD hangs after the last change.
 const OSD_DURATION: Duration = Duration::from_millis(1500);
+/// A message is read, not glanced at.
+const MESSAGE_DURATION: Duration = Duration::from_secs(4);
 /// The window is as wide as the card; the height refines itself to the
 /// content (the toast's measured-height flow).
-const OSD_WIDTH: f32 = 240.;
+const OSD_WIDTH: f32 = 280.;
 const OSD_HEIGHT: f32 = 48.;
 /// How many changed cards may wait in line: a slider drag against a
 /// fast poll must not bank a minute of stale cards.
@@ -41,6 +45,10 @@ pub struct OsdContent {
     /// The bar's fill, 0..=100; None means no bar (the microphone).
     percent: Option<u8>,
     urgent: bool,
+    /// Whether the card needs its label. The icon is enough for the
+    /// volume and the laptop's own brightness. It cannot say which
+    /// monitor, or tell what else changed.
+    named: bool,
 }
 
 /// The slice of session state the OSD watches: a change in any of it
@@ -125,6 +133,7 @@ fn volume_content(volume: Volume) -> OsdContent {
         },
         percent: Some(volume.percent),
         urgent: volume.muted,
+        named: false,
     }
 }
 
@@ -139,22 +148,24 @@ fn mic_content(mic: Mic) -> OsdContent {
         },
         percent: None,
         urgent: mic.muted,
+        named: true,
     }
 }
 
 fn brightness_content(brightness: Brightness) -> OsdContent {
-    brightness_card("Brightness".into(), brightness.percent)
+    brightness_card("Brightness".into(), brightness.percent, false)
 }
 
 /// The card for one panel's brightness; the DDC cards name the
 /// panel the drag meant.
-fn brightness_card(label: String, percent: u8) -> OsdContent {
+fn brightness_card(label: String, percent: u8, named: bool) -> OsdContent {
     OsdContent {
         icon: "icons/brightness.svg",
         label,
         value: format!("{percent}%"),
         percent: Some(percent),
         urgent: false,
+        named,
     }
 }
 
@@ -179,6 +190,7 @@ fn ddc_change(
             return Some(brightness_card(
                 format!("Brightness ({})", panel.model),
                 percent,
+                true,
             ));
         }
     }
@@ -192,6 +204,7 @@ fn profile_content(profile: PowerProfile) -> OsdContent {
         value: profile.title().into(),
         percent: None,
         urgent: profile == PowerProfile::Performance,
+        named: true,
     }
 }
 
@@ -202,7 +215,36 @@ fn dnd_content(dnd: bool) -> OsdContent {
         value: if dnd { "On".into() } else { "Off".into() },
         percent: None,
         urgent: dnd,
+        named: true,
     }
+}
+
+/// A sentence on its own: what a click could not do.
+fn message_content(text: String) -> OsdContent {
+    OsdContent {
+        icon: "icons/alert.svg",
+        label: text,
+        value: String::new(),
+        percent: None,
+        urgent: true,
+        named: true,
+    }
+}
+
+/// The OSD, for whatever has something to say (see [`say`]).
+struct Speaker(Entity<Osd>);
+
+impl gpui::Global for Speaker {}
+
+/// Answer a click with a message. It is not a notification: it must
+/// show during Do Not Disturb, and is not worth keeping. Deferred,
+/// since the caller may be in the middle of any window's update.
+pub fn say(text: impl Into<String>, cx: &mut App) {
+    let Some(osd) = cx.try_global::<Speaker>().map(|speaker| speaker.0.clone()) else {
+        return;
+    };
+    let content = message_content(text.into());
+    cx.defer(move |cx| osd.update(cx, |osd, cx| osd.show(content, cx)));
 }
 
 pub struct Osd {
@@ -286,6 +328,11 @@ impl Osd {
         }
         self.generation += 1;
         let generation = self.generation;
+        let duration = if content.value.is_empty() {
+            MESSAGE_DURATION
+        } else {
+            OSD_DURATION
+        };
         // the card is pushed into the view, never read back from this
         // entity: the window's first render happens inside open_window,
         // while this update is still on the stack
@@ -325,7 +372,7 @@ impl Osd {
             }
         }
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(OSD_DURATION).await;
+            cx.background_executor().timer(duration).await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation == generation {
                     this.show_next(cx);
@@ -351,6 +398,7 @@ impl Osd {
 
 /// Wire the OSD to its sources: every notify is a chance to diff.
 pub fn run(osd: &Entity<Osd>, sysmon: &Entity<SysMon>, settings: &Entity<Settings>, cx: &mut App) {
+    cx.set_global(Speaker(osd.clone()));
     let watcher = osd.clone();
     cx.observe(sysmon, move |_, cx| {
         watcher.update(cx, |osd, cx| osd.reconcile(cx));
@@ -380,62 +428,77 @@ impl Render for OsdView {
         };
         let color = if content.urgent { crate::theme::URGENT } else { crate::theme::current().accent };
         let icon_color = if content.urgent { crate::theme::URGENT } else { crate::theme::current().text };
+        let theme = crate::theme::current();
+        let named = content.named;
+        let track = content.percent.map(|percent| {
+            div()
+                .h(px(design::TRACK))
+                .rounded_full()
+                .bg(rgb(theme.surface))
+                .overflow_hidden()
+                .child(
+                    div()
+                        .h_full()
+                        .w(relative(percent as f32 / 100.))
+                        .rounded_full()
+                        .bg(rgb(color)),
+                )
+        });
+        // a named card keeps its level on a line below: a monitor's
+        // name leaves no room beside it
+        let (inline, below) = if named { (None, track) } else { (track, None) };
         let card = div()
             .w(px(OSD_WIDTH))
+            .min_h(px(OSD_HEIGHT))
             .flex()
             .flex_col()
-            .gap_1p5()
-            .px(px(14.))
-            .py(px(10.))
-            .rounded_xl()
-            .bg(rgba(crate::theme::current().panel_bg))
-            .border_1()
-            .border_color(rgb(crate::theme::current().divider))
+            .justify_center()
+            .gap(px(design::SPACE_SM))
+            .px(px(design::SPACE_XL))
+            .py(px(design::SPACE_MD))
+            .rounded(px(OSD_HEIGHT / 2.))
+            .bg(rgba(theme.panel_bg))
             .child(
                 div()
                     .flex()
                     .items_center()
-                    .gap_2()
+                    .gap(px(design::SPACE_MD))
+                    .text_size(px(design::TEXT_BODY))
                     .child(
                         svg()
                             .path(content.icon)
-                            .size(px(16.))
+                            .size(px(18.))
+                            .flex_none()
                             .text_color(rgb(icon_color)),
                     )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(12.))
-                            .text_color(rgb(crate::theme::current().text))
-                            .truncate()
-                            .child(content.label),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(icon_color))
-                            .child(content.value),
-                    ),
-            )
-            .when_some(content.percent, |el, percent| {
-                el.child(
-                    div()
-                        .h(px(4.))
-                        .w_full()
-                        .rounded_full()
-                        .bg(rgb(crate::theme::current().inset))
-                        .overflow_hidden()
-                        .child(
+                    .when(named, |el| {
+                        el.child(
                             div()
-                                .h_full()
-                                .w(relative(percent as f32 / 100.))
-                                .rounded_full()
-                                .bg(rgb(color)),
-                        ),
-                )
-            });
+                                .flex_1()
+                                .min_w_0()
+                                .text_color(rgb(theme.text))
+                                .truncate()
+                                .child(content.label),
+                        )
+                    })
+                    .children(inline.map(|track| track.flex_1().min_w_0()))
+                    .when(!content.value.is_empty(), |el| {
+                        el.child(
+                            div()
+                                // wide enough for 100%, so the level
+                                // beside it keeps its length as the
+                                // number changes
+                                .min_w(px(36.))
+                                .flex_none()
+                                .flex()
+                                .justify_end()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(icon_color))
+                                .child(content.value),
+                        )
+                    }),
+            )
+            .children(below.map(|track| track.w_full()));
 
         let view = cx.weak_entity();
         let measured = crate::panel::MeasureHeight::new(card, move |content_height, window, cx| {
@@ -584,6 +647,7 @@ mod tests {
         let changes = content_for_change(before, after);
         assert_eq!(changes.len(), 1);
         assert_eq!(changes[0].label, "Brightness (LG HDR 4K)");
+        assert!(changes[0].named, "the icon cannot say which monitor");
         assert_eq!(changes[0].value, "60%");
         assert_eq!(changes[0].percent, Some(60));
 

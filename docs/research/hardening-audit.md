@@ -1,5 +1,8 @@
 # Hardening audit, 2026-10-21
 
+> **Historical:** these are research notes from when this work was done. They are not
+> kept up to date, so check the code before relying on them.
+
 The Phase 1 read-only audit from `docs/hardening-polish-plan.md`. Five
 parallel passes (widgets and msg IPC, subprocess edges, the
 lock/PAM/greeter chain, the kuma-term parser, parsers and Koguma file

@@ -51,3 +51,25 @@ it exposed four ways the shell's belief and the machine's truth diverged:
 - The pipeline is observable in the field: `msg:` logs every arriving
   request, OSD cards name what applied, and the logger prints
   millisecond timestamps (the bounce was invisible at second precision).
+
+## Update (2026-11-29): audio reads follow events
+
+The 500ms fast pass is now three passes: audio, brightness, and recording.
+The worker, the named targets, and the bounce guard are unchanged. The
+confirm gate's rule is unchanged too, but audio and brightness each hold
+their own pending read, so neither can reset the other's.
+
+Events are hints and never carry state, because one read per event would
+lose two things the constant poll gave for free:
+
+- **The routing flap.** The read nearest an event can land inside it, and
+  the settled answer need not send another. Each hint therefore opens a 2s
+  window of reads at the old 500ms pace. Hints extend the window and never
+  shorten the wait inside it, so an event storm reads no faster than the
+  poll did.
+- **Reads skipped while a request lands.** The 250ms landing window still
+  skips them. The worker sends a hint of its own as each request finishes,
+  which also covers a write that changed nothing and emitted no event.
+
+In the field (2026-11-29), two outside `wpctl` volume changes reached the
+OSD in about 0.38s each.

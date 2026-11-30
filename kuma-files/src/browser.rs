@@ -1,5 +1,5 @@
 pub(crate) use kuma_platform::format::human_bytes as human_size;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use std::{collections::HashMap, env, fs, io};
+use std::{env, fs, io};
 
 // the desktop Exec tokenizer, the platform's one home
 use kuma_platform::desktop::exec_argv;
@@ -341,7 +341,7 @@ enum Source {
     Snapshot { target: PathBuf, live: PathBuf, id: String },
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ViewMode {
     List,
     Icons,
@@ -1963,6 +1963,9 @@ pub(crate) struct Browser {
     /// elements this frame: the prepaint capture skips the window's
     /// top spacer, so painted rows stay indexed by visible position.
     list_window_start: Arc<AtomicUsize>,
+    /// The most rows or cells any one frame has built.
+    #[cfg(test)]
+    most_built: usize,
     preview_key: Option<PathBuf>,
     preview_inflight: HashSet<PathBuf>,
     /// Quick Look's whole-file read for text-ish entries (capped;
@@ -2094,6 +2097,10 @@ pub(crate) struct Browser {
     /// The paths the current paint asked thumbnails for: refreshed
     /// every render, consulted when the pool pops the queue.
     thumb_wanted: HashSet<PathBuf>,
+    /// Files with no thumbnail to show, by modified time and size.
+    /// They wait for the file to change or the folder to be opened
+    /// again: a retry on every repaint would never end.
+    thumbs_failed: HashMap<PathBuf, (u64, u64)>,
     /// The grid thumb disk cache root, keyed (path, mtime, size),
     /// PNGs of the fitted pixels. Survives restarts.
     thumb_cache: PathBuf,
@@ -2194,6 +2201,8 @@ impl Browser {
             rescan_owed: false,
             save_pending: false,
             list_window_start: Arc::new(AtomicUsize::new(0)),
+            #[cfg(test)]
+            most_built: 0,
             preview_key: None,
             preview_inflight: HashSet::new(),
             ql_text: None,
@@ -2241,6 +2250,7 @@ impl Browser {
             thumbs_inflight: HashSet::new(),
             thumbs_queue: VecDeque::new(),
             thumb_wanted: HashSet::new(),
+            thumbs_failed: HashMap::new(),
             thumb_cache: dirs::cache_dir()
                 .unwrap_or_else(std::env::temp_dir)
                 .join("kuma/files"),
@@ -2697,6 +2707,9 @@ impl Browser {
         let Ok(meta) = fs::symlink_metadata(&path) else {
             return;
         };
+        if self.thumbs_failed.get(&path) == Some(&(mtime_secs(&meta), meta.len())) {
+            return;
+        }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         // decoding cost is in the file read, not the resize; cap it.
         // epubs read selectively (zip directory, manifest, cover
@@ -2720,6 +2733,9 @@ impl Browser {
                 continue; // off-screen since it was queued: dies here
             }
             let (cache_path, stamp) = self.cache_path_for(&path);
+            // read before the decode: a file that changes during it
+            // gets another try
+            let version = fs::symlink_metadata(&path).map(|meta| (mtime_secs(&meta), meta.len()));
             self.thumbs_inflight.insert(path.clone());
             cx.spawn(async move |this, cx| {
                 let bg_path = path.clone();
@@ -2733,6 +2749,9 @@ impl Browser {
                     .await;
                 let update = this.update(cx, |this, cx| {
                     this.thumbs_inflight.remove(&path);
+                    if render.is_none() && let Ok(version) = version {
+                        this.thumbs_failed.insert(path.clone(), version);
+                    }
                     if let Some(render) = render {
                         // evicted thumbs release their atlas tiles: the img
                         // element never drops the tile it paints, so a
@@ -3928,6 +3947,7 @@ impl Browser {
         tab.cursor = None;
         tab.renaming = None;
         tab.reload(show_hidden);
+        self.thumbs_failed.clear();
         self.status.clear();
         self.disarm();
         // a new folder reads from its top; the handle persists across
@@ -7277,17 +7297,22 @@ impl Browser {
     }
 
     /// The list view's window: the viewport's rows plus two rows of
-    /// margin on each side, in visible-order positions. Unlike the
-    /// thumb window, the pitch is single-column and known, so a
-    /// degenerate shape means "build nothing" is never right: a
-    /// zero-size viewport (first paint) builds nothing yet, a real
-    /// one builds its own rows.
-    fn list_window(&self, pitch: f32, count: usize) -> std::ops::Range<usize> {
-        let offset_y = f32::from(self.list_scroll.offset().y);
-        let view_height = f32::from(self.list_scroll.bounds().size.height);
-        if pitch <= 0.0 || view_height <= 0.0 || count == 0 {
-            return 0..count;
+    /// margin on each side, in visible-order positions. The first
+    /// frame has no measured viewport, so it goes by the height of the
+    /// app's window, which the list always fits in. Never by the whole
+    /// listing: 50,000 rows in one frame took 12 seconds and 2 GB.
+    fn list_window(
+        &self,
+        pitch: f32,
+        count: usize,
+        window_height: f32,
+    ) -> std::ops::Range<usize> {
+        if count == 0 {
+            return 0..0;
         }
+        let offset_y = f32::from(self.list_scroll.offset().y);
+        let measured = f32::from(self.list_scroll.bounds().size.height);
+        let view_height = if measured > 0.0 { measured } else { window_height };
         let scrolled = (-offset_y / pitch).max(0.0).floor() as usize;
         let shown = (view_height / pitch).ceil() as usize;
         let start = scrolled.saturating_sub(2);
@@ -7587,6 +7612,7 @@ impl Browser {
         tab.cursor = None;
         tab.renaming = None;
         tab.reload(show_hidden);
+        self.thumbs_failed.clear();
         self.reset_list_scroll();
         self.save_state(cx);
         cx.notify();
@@ -7604,6 +7630,7 @@ impl Browser {
         tab.cursor = None;
         tab.renaming = None;
         tab.reload(show_hidden);
+        self.thumbs_failed.clear();
         self.reset_list_scroll();
         self.save_state(cx);
         cx.notify();
@@ -10536,7 +10563,8 @@ impl Render for Browser {
         let is_list = self.tab().view_mode == ViewMode::List;
         let (win_start, win_end, grid_per) = match self.tab().view_mode {
             ViewMode::List => {
-                let window = self.list_window(pitch, vis_count);
+                let window_height = f32::from(window.viewport_size().height);
+                let window = self.list_window(pitch, vis_count, window_height);
                 // the cursor is always a real element: keyboard moves
                 // land on it the same frame, renames render its field
                 let cursor_pos = self
@@ -10605,6 +10633,10 @@ impl Render for Browser {
         // visible list actually holds.
         let win_start = win_start.min(vis_count);
         let win_end = win_end.min(vis_count).max(win_start);
+        #[cfg(test)]
+        {
+            self.most_built = self.most_built.max(win_end - win_start);
+        }
         for (i, &entry_ix) in visible[win_start..win_end].iter().enumerate() {
             let vis_pos = win_start + i;
             let entry = &entries[entry_ix];
@@ -16605,6 +16637,41 @@ mod browser_ux_keys {
     }
 
     #[test]
+    fn a_failed_thumb_waits_for_its_file_to_change() {
+        let lab = Lab::new("thumb-failed");
+        let path = lab.dir.join("broken.png");
+        fs::write(&path, "not a picture").unwrap();
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(icons::Assets),
+        );
+        let mut window = open_browser(&mut app, &lab.dir);
+        window.update(|browser, _, cx| browser.request_thumb(path.clone(), 0, cx));
+        app.run_until_parked();
+
+        let busy = |browser: &Browser| {
+            browser.thumbs_inflight.contains(&path) || browser.thumbs_queue.contains(&path)
+        };
+        window.update(|browser, _, cx| {
+            assert!(browser.thumbs_failed.contains_key(&path));
+            browser.request_thumb(path.clone(), 0, cx);
+            assert!(!busy(browser), "it tried again");
+
+            fs::write(&path, "still not a picture, but not the same file").unwrap();
+            browser.request_thumb(path.clone(), 0, cx);
+            assert!(busy(browser), "the changed file gets a try");
+        });
+        app.run_until_parked();
+
+        // and so does one in a folder opened again
+        window.update(|browser, _, cx| {
+            assert!(browser.thumbs_failed.contains_key(&path));
+            browser.load_source(Source::Dir(lab.dir.join("sub")), cx);
+            assert!(browser.thumbs_failed.is_empty());
+        });
+    }
+
+    #[test]
     fn enter_on_an_unclaimed_type_still_hands_off() {
         let lab = Lab::new("enter-unclaimed");
         let mut app = gpui::TestApp::with_text_system_and_assets(
@@ -17793,7 +17860,7 @@ mod browser_scroll_repro {
         let mut window =
             app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
         app.run_until_parked();
-        // the first paint's window math reads a zero-size viewport (no
+        // the first frame goes by the app window's height (no list
         // bounds yet); one repaint later the window math is real
         window.update(|_, _, cx| cx.notify());
         app.run_until_parked();
@@ -17851,6 +17918,55 @@ mod browser_scroll_repro {
                 "End must bring the listing's last row into the window"
             );
         });
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn no_frame_builds_the_whole_listing() {
+        // the first frame included: it has no measured list to go by,
+        // and once built every row of a 50,000-file folder
+        let dir =
+            std::env::temp_dir().join(format!("koguma-first-frame-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..400 {
+            fs::write(dir.join(format!("file-{i:03}.txt")), "x").unwrap();
+        }
+
+        for mode in [ViewMode::List, ViewMode::Icons] {
+            let mut app = gpui::TestApp::with_text_system_and_assets(
+                Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+                Arc::new(icons::Assets),
+            );
+            let mut window = app.open_window(|window, cx| {
+                let mut browser = Browser::new(Some(dir.clone()), window, cx);
+                // before the first frame, whatever the state file says
+                browser.tab_mut().view_mode = mode;
+                browser
+            });
+            app.run_until_parked();
+            window.update(|browser, _, cx| {
+                assert_eq!(browser.visible_indices().len(), 400);
+                cx.notify();
+            });
+            app.run_until_parked();
+            window.update(|browser, window, _| {
+                let built = browser.most_built;
+                assert!(built > 0 && built < 200, "{mode:?} built {built} of 400");
+                if mode == ViewMode::List {
+                    // and the rows still reach the bottom of the window
+                    let pitch = LIST_ROW_PITCH * browser.scale;
+                    let shown = f32::from(browser.list_scroll.bounds().size.height) / pitch;
+                    let last = (shown as usize).saturating_sub(2);
+                    assert!(last > 0);
+                    assert!(
+                        window
+                            .debug_element_bounds(format!("list-row/{last}").leak())
+                            .is_some()
+                    );
+                }
+            });
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

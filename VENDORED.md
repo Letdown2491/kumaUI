@@ -1,34 +1,47 @@
 # Vendored gpui
 
-kuma-shell depends on gpui via a path dependency into `vendor/zed/` (gitignored).
+kumaUI uses its own copy of gpui, Zed's UI framework. It is in
+`vendor/zed/`, which git ignores. The script below creates it from a fixed
+version of Zed and kumaUI's changes in `patches/`.
 
 ## Why not crates.io?
 
-The published `gpui` crate (0.2.2) is an old snapshot of the code that predates the
-Wayland layer-shell API (`WindowKind::LayerShell`, `gpui::layer_shell`). Layer-shell
-support only exists on zed `main`, and several layer-shell sizing fixes are still
-open PRs there. Vendoring gives us the API and lets us patch locally if those bugs
-bite us.
+The gpui on crates.io (0.2.2) does not support layer-shell, which the bar,
+dock, and panels need. Zed's `main` branch does. Having our own copy also
+lets us fix problems before Zed does.
 
-## Re-vendoring
+## Download gpui
 
 ```
-./scripts/vendor-gpui.sh            # pinned commit
-./scripts/vendor-gpui.sh <sha>      # specific commit
+./scripts/vendor-gpui.sh            # the version kumaUI uses
+./scripts/vendor-gpui.sh <commit>   # another version, to try it
 ```
 
-Pinned commit: `40180d9c40e2d20eb63d388bff920818f2910b53` (zed main, 2026-09-30)
+kumaUI uses Zed commit `40180d9c40e2d20eb63d388bff920818f2910b53` (`main`,
+2026-09-30).
 
-The local patches live as files under `patches/` (one per recorded change
-below) and the script applies them after the untar. A fresh clone that
-runs the script assembles the same vendor tree as this checkout, which is
-what the kumaOS build action and the committed `Cargo.lock` both count on.
-A new patch is a file under `patches/` plus an entry here, in the same
-commit as the code that needs it.
+Run this before the first build, and again when the version or anything in
+`patches/` changes. **It replaces `vendor/zed`, so save any changes you made
+there as patches first.** It stops if a patch no longer applies. kumaOS and
+CI use the same script, so every build uses the same gpui.
 
-Note: `vendor/zed/AGENTS.md` belongs to the zed repo; its rules apply to upstream
-PRs, not to kumaUI development. Treat the vendored tree as read-only except for
-local patches, which should be recorded here.
+## Change gpui
+
+Every change needs both of these, in the same commit as the code that uses
+it:
+
+- a file in `patches/`
+- an entry below
+
+To move to a newer version of Zed:
+
+1. Run the script with the new commit.
+2. Update any patches that no longer apply.
+3. Change the commit here and in `scripts/vendor-gpui.sh`.
+4. Check that the `[patch.crates-io]` list in `Cargo.toml` still matches
+   Zed's.
+
+`vendor/zed/AGENTS.md` is about contributing to Zed, not kumaUI.
 
 ## Local patches
 
@@ -39,6 +52,11 @@ local patches, which should be recorded here.
   so the shell had no way to join a gpui display to the output names
   the session mirror (niri, sway) keys everything by; the per-output
   surfaces (#72) key their maps by that name.
+- `crates/gpui/src/window.rs` and `crates/gpui/src/elements/div.rs`:
+  `Window::focused_bounds()` says where the focused element was last
+  laid out. Focus handles do not know where they are, so a scrolling
+  list had no way to show the control that Tab moved to
+  (`kuma-shell/src/keys.rs`).
 - `crates/gpui/src/app.rs`: a `kuma-debug: slab REMOVE window` info line
   in the window drop path (debugging aid; grep-able in the shell's log).
 - `crates/gpui_linux/src/linux/wayland/window.rs`: a `closed` flag on
@@ -89,8 +107,55 @@ local patches, which should be recorded here.
   answers by killing the client. Found by the greeter rehearsal
   (docs/greeter-deploy.md); the lock screen never met it because the
   session niri is configured with scale 1.
+- `crates/gpui_linux/src/linux/wayland/window.rs`: a layer surface's
+  axis created at 0 stays at 0 in every later `set_size`, where upstream
+  sends back the size from the last configure. Sending it back fixes
+  the axis at that size, so a surface configured before another one
+  claims its edge can never shrink: a side dock kept the screen's full
+  height under the bar and ran past both ends of its space. Found by
+  the crowded dock.
+- `crates/gpui/src/platform.rs`, `crates/gpui/src/app.rs`,
+  `crates/gpui_linux/src/linux/platform.rs`, and the Wayland backend's
+  `client.rs` and `window.rs`: the session lock (ext-session-lock-v1,
+  ADR-0020). `App::lock_session()` returns a stream of
+  `SessionLockEvent`, `App::unlock_session()` works only after `Locked`,
+  and `WindowKind::SessionLock` is a display's lock surface. Breaking the
+  protocol's rules is fatal, so the backend keeps them: it skips the
+  first commit, keeps the configured size, refuses a second surface for
+  an output, and closes a surface when its output's global goes.
+- `crates/gpui_wgpu/src/wgpu_context.rs` and
+  `crates/gpui_wgpu/src/wgpu_renderer.rs`: a new GPU context tries
+  Vulkan alone first, and keeps it only on a discrete or integrated GPU
+  that passes the surface test. Upstream loads the OpenGL driver every
+  time, to compare adapters it then passes over. On an AMD Radeon 660M
+  (Mesa 26.2.7, sway in the test container), leaving it out opened the
+  bar about 26 ms sooner and saved about 19 MB RSS and 12 MB PSS.
+  Everything else (no Vulkan, one that cannot show the window, virtual
+  and software GPUs, `ZED_DEVICE_ID`) falls back to upstream's full
+  selection, OpenGL included, as does recovery from a lost device. The
+  fallback was tested with no Vulkan driver, with one that cannot show
+  the window, and with only software Vulkan: each chose what upstream
+  chooses. Intel and NVIDIA hardware and a real device loss are untested.
 
-## Behaviors to know (no patch, but they shape app code)
+- `crates/gpui_wgpu/src/cosmic_text_system.rs`: color emoji faces are
+  exempted from the "no 'm' in the charmap" face eviction. A color
+  emoji font carries no letters, so eviction deleted Noto Color Emoji
+  from the session's whole font database and every emoji character
+  fell through to a notdef box in the terminal's primary mono face
+  (found while drawing the kuma-term grid).
+  Upstream gets away with it because Segoe Fluent Icons was the only
+  letter-less face its test suite ever met. On formats: swash paints
+  bitmap (CBDT/CBLC) emoji faces and cannot rasterize COLRv1, whose
+  base outlines are empty. Fedora's noto-emoji packaging switched to
+  COLRv1 in April 2025 and no longer packages a bitmap build, so
+  kumaOS vendors the CBDT NotoColorEmoji.ttf into its image (kuma
+  repo, `assets/noto-emoji/`); this patch is what lets that vendored
+  face survive the eviction its letter-less charmap would otherwise
+  trigger.
+
+## Good to know
+
+These are not changes to gpui, but they affect how the apps are written.
 
 - `WindowOptions.app_id` sets the Wayland app_id on the xdg_toplevel.
   kumaOS's dock matches windows to desktop entries by app_id, so a
@@ -110,19 +175,3 @@ local patches, which should be recorded here.
   toplevel app needs; drag-out and drop-in ride the same
   `start_external_drag` / `FileDragPaths` plumbing the shell never
   touches.
-- `crates/gpui_wgpu/src/cosmic_text_system.rs`: color emoji faces are
-  exempted from the "no 'm' in the charmap" face eviction. A color
-  emoji font carries no letters, so eviction deleted Noto Color Emoji
-  from the session's whole font database and every emoji character
-  fell through to a notdef box in the terminal's primary mono face
-  (found shaping the kuma-term grid, issue: emoji and CJK fallback).
-  Upstream gets away with it because Segoe Fluent Icons was the only
-  letter-less face its test suite ever met. On formats: swash paints
-  bitmap (CBDT/CBLC) emoji faces and cannot rasterize COLRv1, whose
-  base outlines are empty. Fedora's noto-emoji packaging switched to
-  COLRv1 in April 2025 and no longer packages a bitmap build, so
-  kumaOS vendors the CBDT NotoColorEmoji.ttf into its image (kuma
-  repo, `assets/noto-emoji/`); this patch is what lets that vendored
-  face survive the eviction its letter-less charmap would otherwise
-  trigger.
-

@@ -1,26 +1,43 @@
-//! The lock screen: opaque, wallpaper-backed surfaces on every output with
-//! exclusive keyboard, one shared password field, and PAM authentication
-//! (pam-client2, greetd's own lineage). Triggered by logind's session
-//! `Lock` signal, so `loginctl lock-session` is the universal keybind and
-//! any future idle daemon rides the same seam.
+//! The lock screen: opaque, wallpaper-backed surfaces on every output,
+//! one shared password field, and PAM authentication (pam-client2,
+//! greetd's own lineage). Triggered by logind's session `Lock` signal, so
+//! `loginctl lock-session` is the universal keybind, by the idle timeout,
+//! and by sleep.
+//!
+//! The compositor holds the lock (ext-session-lock-v1): it hides
+//! everything else, blocks its own shortcuts, covers new outputs, and
+//! stays locked if the shell dies. The next shell then takes the lock
+//! over ([`resume`]). Without that protocol, or if the lock is refused,
+//! the surfaces are ordinary windows, which are easier to get around but
+//! better than no lock.
 
 use std::ffi::{CStr, CString};
+use std::future::Future;
+use std::path::Path;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use chrono::Local;
+use chrono::{Local, Timelike};
 use futures_lite::StreamExt;
 use zeroize::Zeroize;
 use gpui::{
     App, AppContext, Context, DisplayId, Entity, FocusHandle, Focusable, KeyDownEvent,
-    ObjectFit, Render, RenderImage, SharedString, Window, WindowBackgroundAppearance,
-    WindowHandle, WindowOptions, div, img,
+    ObjectFit, Render, RenderImage, SessionLockEvent, SharedString, Window,
+    FontWeight, WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, black, div,
+    img,
     layer_shell::KeyboardInteractivity,
     prelude::*,
-    px, rgb, rgba,
+    px, relative, rgb, rgba,
 };
-use smol::channel::{Receiver, Sender, unbounded};
+use smol::channel::{Receiver, Sender, bounded, unbounded};
 
+use kuma_platform::color::contrast;
+use kuma_platform::design::{
+    MIN_CONTRAST, RADIUS_CONTROL, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XS, TEXT_HEADING, TEXT_TITLE,
+};
+
+use crate::auth_ui::{icon, password_field, status_line};
 use crate::fingerprint;
 use crate::imaging;
 use crate::settings::Settings;
@@ -75,19 +92,107 @@ impl Drop for PasswordConversation {
     }
 }
 
-/// Whether /etc/pam.d/<service> is usable. A missing file is skipped (the
+/// Where Linux-PAM looks for a service. The first file found is the one
+/// it uses.
+const PAM_DIRS: [&str; 2] = ["/etc/pam.d", "/usr/lib/pam.d"];
+
+/// Whether the <service> file PAM would use is usable. A missing file is skipped (the
 /// `other` policy rejects, see authenticate), and so is an existing file
 /// with no applicable `auth` rules: an empty stack does not reject, it
 /// succeeds having run nothing, so a truncated deploy (a zero-length file
 /// from a failed swap, an editor saving only comments) must read as
 /// missing, never as a chain that unlocks on anything.
 fn service_has_auth_stack(service: &str) -> bool {
-    ["/etc/pam.d", "/usr/lib/pam.d"]
-        .iter()
-        .any(|dir| match std::fs::read_to_string(std::path::Path::new(dir).join(service)) {
-            Ok(text) => has_auth_stack(&text),
-            Err(_) => false,
-        })
+    auth_stack_in(&PAM_DIRS.map(Path::new), service)
+}
+
+/// An empty /etc file hides a good /usr/lib one from PAM, so it must hide
+/// it here too. So must one that cannot be read.
+fn auth_stack_in(dirs: &[&Path], service: &str) -> bool {
+    for dir in dirs {
+        match std::fs::read_to_string(dir.join(service)) {
+            Ok(text) => return has_auth_stack(&text),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => return false,
+        }
+    }
+    false
+}
+
+/// The services for a touch, best first. `kuma-lock-touch` always uses
+/// the reader and does not count failed touches toward a lockout.
+/// `fingerprint-auth` uses the reader only with authselect's
+/// `with-fingerprint` on, and with `with-faillock` too it counts them.
+const TOUCH_SERVICES: [&str; 2] = ["kuma-lock-touch", "fingerprint-auth"];
+
+/// Run one touch attempt on the first usable service. Its answer is
+/// final: a failure never reaches the second one.
+fn touch_once(
+    usable: impl Fn(&str) -> bool,
+    attempt: impl FnOnce(&str) -> Result<(), AuthError>,
+) -> Result<(), AuthError> {
+    match TOUCH_SERVICES.into_iter().find(|service| usable(service)) {
+        Some(service) => attempt(service),
+        None => Err(AuthError::Systemic("no fingerprint PAM service".into())),
+    }
+}
+
+/// How long to wait before the next touch attempt. One that never asked
+/// for a finger did not use the reader: its stack has none, or rejected
+/// the account first. Asking again soon changes nothing and may count
+/// toward a lockout, so those wait longer each time.
+#[derive(Default)]
+struct TouchWaits {
+    /// attempts in a row that never asked for a finger
+    unasked: usize,
+}
+
+impl TouchWaits {
+    const WAITS: [Duration; 4] = [
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+        Duration::from_secs(30),
+        Duration::from_secs(60),
+    ];
+
+    fn next(&mut self, asked: bool) -> Duration {
+        if asked {
+            self.unasked = 0;
+            return Self::WAITS[0];
+        }
+        let wait = Self::WAITS[self.unasked.min(Self::WAITS.len() - 1)];
+        self.unasked += 1;
+        wait
+    }
+
+    /// Wait before the next attempt. Waking from sleep starts the waits
+    /// again, cutting a long one short.
+    async fn pause<T: Future<Output = ()>>(
+        &mut self,
+        asked: bool,
+        wakes: &Receiver<()>,
+        timer: impl Fn(Duration) -> T,
+    ) {
+        let wait = self.next(asked);
+        let woke = smol::future::or(
+            async {
+                match wakes.recv().await {
+                    Ok(()) => true,
+                    // this lock is over, so no wake is coming
+                    Err(_) => std::future::pending().await,
+                }
+            },
+            async {
+                timer(wait).await;
+                false
+            },
+        )
+        .await;
+        if woke {
+            self.unasked = 0;
+            timer(Self::WAITS[0]).await;
+        }
+    }
 }
 
 /// The PAM chain for a password attempt. The authselect password-only
@@ -164,13 +269,14 @@ fn authenticate_chain(user: &str, password: &str) -> Result<(), AuthError> {
     }))
 }
 
-/// The fingerprint attempt's conversation: the fingerprint-only stack's
-/// only auth module is pam_fprintd, so every secret question is a
-/// finger status prompt. Each one is relayed to the surface ("place
-/// your finger...") and answered empty; the module ignores the answers
-/// either way.
+/// The fingerprint attempt's conversation. Each line is relayed to the
+/// surface ("place your finger...") and each secret question is answered
+/// empty: pam_fprintd ignores the answer, and there is no password to
+/// give anything else.
 struct FingerConversation {
     notes: smol::channel::Sender<String>,
+    /// set once it asks for a finger
+    asked: Arc<AtomicBool>,
 }
 
 impl pam_client2::ConversationHandler for FingerConversation {
@@ -180,6 +286,9 @@ impl pam_client2::ConversationHandler for FingerConversation {
 
     fn prompt_echo_off(&mut self, prompt: &CStr) -> Result<CString, pam_client2::ErrorCode> {
         let text = prompt.to_string_lossy().into_owned();
+        if fingerprint::finger_prompt(&text) {
+            self.asked.store(true, Ordering::Relaxed);
+        }
         let _ = self.notes.try_send(text);
         Ok(CString::default())
     }
@@ -193,25 +302,27 @@ impl pam_client2::ConversationHandler for FingerConversation {
     }
 }
 
-/// One fingerprint attempt, on the fingerprint-only stack: a touch
-/// succeeds, a no-touch ends at the daemon's ~30 s timeout, and both
-/// validate the account like a password attempt would. The service is
-/// authselect's `fingerprint-auth`, which is this exact shape; without
-/// it there is no fingerprint path.
-fn authenticate_fingerprint(user: &str, notes: smol::channel::Sender<String>) -> Result<(), AuthError> {
-    if !service_has_auth_stack("fingerprint-auth") {
-        return Err(AuthError::Systemic("no fingerprint PAM service".into()));
-    }
-    let conversation = FingerConversation { notes };
-    let mut context = pam_client2::Context::new("fingerprint-auth", Some(user), conversation)
-        .map_err(|err| classify_pam(&err))?;
-    context
-        .authenticate(pam_client2::Flag::NONE)
-        .map_err(|err| classify_pam(&err))?;
-    context
-        .acct_mgmt(pam_client2::Flag::NONE)
-        .map_err(|err| classify_pam(&err))?;
-    Ok(())
+/// One fingerprint attempt: a touch succeeds, a no-touch ends at the
+/// daemon's ~30 s timeout, and both validate the account like a password
+/// attempt would. Without a service for it (see [`TOUCH_SERVICES`]) there
+/// is no fingerprint path. `asked` is set if it asked for a finger.
+fn authenticate_fingerprint(
+    user: &str,
+    notes: smol::channel::Sender<String>,
+    asked: Arc<AtomicBool>,
+) -> Result<(), AuthError> {
+    touch_once(service_has_auth_stack, |service| {
+        let conversation = FingerConversation { notes, asked };
+        let mut context = pam_client2::Context::new(service, Some(user), conversation)
+            .map_err(|err| classify_pam(&err))?;
+        context
+            .authenticate(pam_client2::Flag::NONE)
+            .map_err(|err| classify_pam(&err))?;
+        context
+            .acct_mgmt(pam_client2::Flag::NONE)
+            .map_err(|err| classify_pam(&err))?;
+        Ok(())
+    })
 }
 
 /// What a failed attempt means: the two read differently on the lock
@@ -233,7 +344,7 @@ impl AuthError {
     /// machine's failures, the terse conventional one for a rejection.
     fn surface_text(&self) -> String {
         match self {
-            AuthError::Rejected => "wrong password".to_string(),
+            AuthError::Rejected => "Wrong password. Try again.".to_string(),
             AuthError::Systemic(description) => {
                 let description = description.trim();
                 if description.is_empty() {
@@ -269,19 +380,55 @@ pub enum AuthNote {
     Failure(SharedString),
 }
 
+/// What holds the lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    Nothing,
+    /// The compositor was asked, and has not answered yet.
+    Requested,
+    /// The compositor.
+    Session,
+    /// Only the surfaces, as ordinary windows.
+    Windows,
+}
+
+impl Hold {
+    /// Whether surfaces belong to a session lock, and not to layer-shell.
+    fn is_session(self) -> bool {
+        matches!(self, Hold::Requested | Hold::Session)
+    }
+}
+
 /// The whole lock state: locked or not, the shared password field, one
 /// surface per display, the decoded wallpaper. Views observe this; key
 /// events from whichever surface has the keyboard all feed into it.
 pub struct LockState {
     locked: bool,
+    hold: Hold,
+    /// Unlocked before the compositor answered. It may not be told until
+    /// it has, so the unlock waits for it.
+    unlock_pending: bool,
+    /// Which lock this is, so an earlier one's events are not taken for
+    /// its own.
+    generation: u64,
     password: String,
     /// Set while a PAM attempt is in flight: the field shows "checking".
     busy: bool,
     /// The last attempt's failure, or the fingerprint listener's status.
     message: Option<AuthNote>,
+    /// Set while a touch on the fingerprint reader would unlock.
+    reader_waiting: bool,
+    /// Counts locks, so a fingerprint loop ends with its own.
+    touch_lock: u64,
+    /// Tells the fingerprint loop the machine woke from sleep.
+    touch_wake: Option<Sender<()>>,
+    /// Whose password it is.
+    name: SharedString,
     wallpaper: Option<Arc<RenderImage>>,
+    /// How much the wallpaper is darkened, from 0 to 1.
+    dim: f32,
     wallpaper_path: Option<std::path::PathBuf>,
-    surfaces: Vec<WindowHandle<LockView>>,
+    surfaces: Vec<(DisplayId, WindowHandle<LockView>)>,
     settings: Entity<Settings>,
 }
 
@@ -289,10 +436,18 @@ impl LockState {
     pub fn new(settings: Entity<Settings>) -> Self {
         Self {
             locked: false,
+            hold: Hold::Nothing,
+            unlock_pending: false,
+            generation: 0,
             password: String::new(),
             busy: false,
             message: None,
+            reader_waiting: false,
+            touch_lock: 0,
+            touch_wake: None,
+            name: SharedString::default(),
             wallpaper: None,
+            dim: MIN_DIM,
             wallpaper_path: None,
             surfaces: Vec::new(),
             settings,
@@ -311,6 +466,9 @@ impl LockState {
         self.password.zeroize();
         self.busy = false;
         self.message = None;
+        self.reader_waiting = false;
+        let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
+        self.name = display_name(&passwd, &fingerprint::current_user()).into();
         cx.notify();
 
         // under the lock surfaces nothing else should be open
@@ -321,13 +479,22 @@ impl LockState {
         let path = self.settings.read(cx).background.current_path();
         if self.wallpaper_path.as_deref() != Some(path.as_path()) {
             self.wallpaper = None;
+            self.dim = MIN_DIM;
             self.wallpaper_path = Some(path.clone());
             cx.spawn(async move |this, cx| {
-                let image = cx
-                    .background_spawn(async move { imaging::decode_file(&path).map(Arc::new) })
+                let text = crate::theme::current().text;
+                let decoded = cx
+                    .background_spawn(async move {
+                        let image = imaging::decode_file(&path)?;
+                        let dim = dim_for(brightness(image.as_bytes(0)?), text);
+                        Some((Arc::new(image), dim))
+                    })
                     .await;
                 let _ = this.update(cx, |this, cx| {
-                    this.wallpaper = image;
+                    if let Some((image, dim)) = decoded {
+                        this.wallpaper = Some(image);
+                        this.dim = dim;
+                    }
                     cx.notify();
                 });
             })
@@ -358,16 +525,22 @@ impl LockState {
         })
         .detach();
 
-        // the fingerprint loop: while locked, keep a verify running on
-        // the fingerprint-only stack so a touch unlocks, the way a
-        // typed password does beside it (separate services, separate
-        // conversations, first success wins; the loser's thread ends on
-        // its own). Started only when a reader exists and prints are
-        // enrolled for this user; each failed attempt ended at the
-        // daemon's ~30 s no-touch timeout, and the loop re-arms after a
-        // pause. Without this loop, the pre-fingerprint behavior is
-        // unchanged everywhere.
+        // the fingerprint loop: while locked, keep a verify running so a
+        // touch unlocks, the way a typed password does beside it
+        // (separate services, separate conversations, first success
+        // wins; the loser's thread ends on its own). Started only when a
+        // reader exists and prints are enrolled for this user. An
+        // attempt that asked for a finger usually ended at the daemon's
+        // ~30 s no-touch timeout, and the loop re-arms after a pause.
+        // One that never asked waits longer each time (TouchWaits).
+        self.touch_lock += 1;
+        let lock = self.touch_lock;
+        let (wake_tx, wakes) = bounded::<()>(1);
+        self.touch_wake = Some(wake_tx);
         cx.spawn(async move |this, cx| {
+            // this lock, not a later one: a pause can outlast an unlock
+            let holds = move |this: &Self| this.locked && this.touch_lock == lock;
+            let mut waits = TouchWaits::default();
             let user = fingerprint::current_user();
             if user.is_empty() {
                 return;
@@ -376,14 +549,30 @@ impl LockState {
             let usable = cx
                 .background_spawn(async move { fingerprint::available(&user_for_probe) })
                 .await;
-            if !usable {
+            if !usable || !this.update(cx, |this, _| holds(this)).unwrap_or(false) {
                 return;
             }
-            loop {
+            'attempts: loop {
+                // a check that another lock or a password prompt started
+                // may still have the reader
+                let reader = loop {
+                    if let Some(reader) = fingerprint::ReaderUse::try_start() {
+                        break reader;
+                    }
+                    cx.background_executor().timer(fingerprint::READER_POLL).await;
+                    if !this.update(cx, |this, _| holds(this)).unwrap_or(false) {
+                        break 'attempts;
+                    }
+                };
                 let user = user.clone();
                 let (note_tx, note_rx) = smol::channel::unbounded::<String>();
-                let attempt = cx
-                    .background_spawn(async move { authenticate_fingerprint(&user, note_tx) });
+                let asked = Arc::new(AtomicBool::new(false));
+                let saw = asked.clone();
+                let attempt = cx.background_spawn(async move {
+                    let result = authenticate_fingerprint(&user, note_tx, saw);
+                    drop(reader);
+                    result
+                });
                 // the module's finger prompts land on the surface while
                 // the attempt runs ("place your finger on the
                 // fingerprint reader"); only while locked, so a password
@@ -393,17 +582,29 @@ impl LockState {
                 cx.spawn(async move |cx| {
                     while let Ok(text) = note_rx.recv().await {
                         let _ = relay_this.update(cx, |this, cx| {
-                            if this.locked {
-                                this.message = Some(AuthNote::Status(text.into()));
-                                cx.notify();
+                            if !holds(this) {
+                                return;
                             }
+                            this.reader_waiting = fingerprint::waiting(&text);
+                            if !this.reader_waiting {
+                                this.message = Some(AuthNote::Status(text.into()));
+                            } else if matches!(this.message, Some(AuthNote::Status(_))) {
+                                this.message = None;
+                            }
+                            cx.notify();
                         });
                     }
                 })
                 .detach();
                 let result = attempt.await;
                 let (still_locked, verified) = this
-                    .update(cx, |this, _| (this.locked, result.is_ok()))
+                    .update(cx, |this, cx| {
+                        if holds(this) {
+                            this.reader_waiting = false;
+                            cx.notify();
+                        }
+                        (holds(this), result.is_ok())
+                    })
                     .unwrap_or((false, false));
                 if verified && still_locked {
                     // the finger verified: same road a typed password
@@ -418,10 +619,11 @@ impl LockState {
                 // us): the last relayed note stays honest on the
                 // surface; pause, then guard again
                 log::info!("fingerprint attempt ended: {result:?}");
-                cx.background_executor()
-                    .timer(Duration::from_secs(5))
+                let executor = cx.background_executor().clone();
+                waits
+                    .pause(asked.load(Ordering::Relaxed), &wakes, |wait| executor.timer(wait))
                     .await;
-                if !this.update(cx, |this, _| this.locked).unwrap_or(false) {
+                if !this.update(cx, |this, _| holds(this)).unwrap_or(false) {
                     break;
                 }
             }
@@ -433,7 +635,19 @@ impl LockState {
         if !self.locked {
             return;
         }
+        if self.hold == Hold::Requested {
+            self.unlock_pending = true;
+            return;
+        }
+        if self.hold == Hold::Session && !cx.unlock_session() {
+            log::warn!("the compositor had already ended the session lock");
+        }
+        // after the unlock: a crash in between only locks again
+        crate::lock_record::clear();
+        self.hold = Hold::Nothing;
+        self.unlock_pending = false;
         self.locked = false;
+        self.touch_wake = None;
         self.password.zeroize();
         self.busy = false;
         self.message = None;
@@ -443,8 +657,11 @@ impl LockState {
         self.wallpaper = None;
         self.wallpaper_path = None;
         cx.notify();
-        let surfaces = std::mem::take(&mut self.surfaces);
-        for handle in surfaces {
+        self.close_surfaces(cx);
+    }
+
+    fn close_surfaces(&mut self, cx: &mut Context<Self>) {
+        for (_, handle) in std::mem::take(&mut self.surfaces) {
             crate::panel::defer_close(
                 Box::new(move |cx| {
                     if let Err(err) = handle.update(cx, |_, window, _| window.remove_window()) {
@@ -464,48 +681,15 @@ impl LockState {
         let keystroke = &event.keystroke;
         match keystroke.key.as_str() {
             "enter" => self.attempt(cx),
-            "backspace" => {
-                self.password.pop();
-                self.message = None;
-                cx.notify();
-            }
-            "tab" => {}
-            // paste: a 40-char vault password is typed once, by the
-            // password manager. A lock screen already trusts the
-            // session's clipboard as far as it trusts its keyboard.
-            "v" if keystroke.modifiers.control || keystroke.modifiers.platform => {
-                if let Some(text) = crate::paste::pasted_text(cx) {
-                    self.password.push_str(&text);
+            // everything else: the field's own keys. Pasting is allowed, as
+            // a lock screen already trusts the session's clipboard as far
+            // as it trusts its keyboard.
+            _ => {
+                if crate::typing::edit(&mut self.password, keystroke, cx) {
                     self.message = None;
                     cx.notify();
                 }
             }
-            // kill line: a fat-fingered paste starts over
-            "u" if keystroke.modifiers.control || keystroke.modifiers.platform => {
-                if !self.password.is_empty() {
-                    self.password.clear();
-                    self.message = None;
-                    cx.notify();
-                }
-            }
-            // Insert the typed character, not the key name: shift+a and
-            // caps-lock+a both report key "a" with key_char "A", a composed
-            // accent reports a dead-key name with key_char "á", and space
-            // reports key "space" with key_char " ". Shift is the one
-            // modifier that still yields text; with the others the key is
-            // a shortcut, not input.
-            _ if !keystroke.modifiers.control
-                && !keystroke.modifiers.alt
-                && !keystroke.modifiers.platform
-                && !keystroke.modifiers.function =>
-            {
-                if let Some(character) = keystroke.key_char.as_deref() {
-                    self.password.push_str(character);
-                    self.message = None;
-                    cx.notify();
-                }
-            }
-            _ => {}
         }
     }
 
@@ -517,7 +701,7 @@ impl LockState {
             .or_else(|_| std::env::var("LOGNAME"))
             .unwrap_or_default();
         if user.is_empty() {
-            self.message = Some(AuthNote::Failure("no user to authenticate".into()));
+            self.message = Some(AuthNote::Failure("There is no user to unlock for.".into()));
             cx.notify();
             return;
         }
@@ -584,17 +768,53 @@ impl Render for LockView {
         let caps_on = window.capslock().on;
 
         let now = Local::now();
-        let time = now.format("%H:%M").to_string();
+        let time = crate::settings::format_time(
+            now.hour(),
+            now.minute(),
+            state.settings.read(cx).clock.twelve_hour,
+        );
         let date = now.format("%A, %B %e").to_string();
 
-        let field: SharedString = if busy {
-            "checking…".into()
-        } else if password_len == 0 {
-            "type your password".into()
-        } else {
-            "•".repeat(password_len).into()
-        };
+        let theme = crate::theme::current();
+        let name = state.name.clone();
+        let dim = state.dim;
+        let failed = matches!(message, Some(AuthNote::Failure(_)));
+        let reader_waiting = state.reader_waiting && !busy && password_len == 0;
+        let status = crate::auth_ui::status(message.as_ref(), caps_on, reader_waiting);
+        let ready = password_len > 0 && !busy;
+        let unlock = div()
+            .id("lock-unlock")
+            .size(px(36.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(RADIUS_CONTROL))
+            .bg(rgb(if ready { theme.accent } else { theme.surface }))
+            .when(ready, |button| {
+                let state = self.state.clone();
+                button
+                    .cursor_pointer()
+                    .on_click(move |_, _, cx| state.update(cx, |state, cx| state.attempt(cx)))
+            })
+            .child(icon(
+                "icons/arrow-right.svg",
+                18.,
+                if ready { theme.accent_text } else { theme.text_dim },
+            ));
 
+        // each part has its own place, so a message never moves the rest
+        let part = |top: f32| {
+            div()
+                .absolute()
+                .top(relative(top))
+                .left_0()
+                .w_full()
+                .px(px(SPACE_LG))
+                .flex()
+                .flex_col()
+                .items_center()
+        };
         div()
             .id("lock")
             .size_full()
@@ -604,11 +824,13 @@ impl Render for LockView {
                 this.state
                     .update(cx, |state, cx| state.handle_key(event, cx));
                 // a repaint picks up the caps-lock state the platform
-                // just refreshed (the field's hint reads it at render);
+                // just refreshed (the line under the field reads it);
                 // one notify per keydown on a lock surface is nothing
                 cx.notify();
             }))
+            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .bg(rgb(0x11111B))
+            .text_color(rgb(theme.text))
             .when_some(wallpaper, |el, image| {
                 el.child(
                     img(gpui::ImageSource::Render(image))
@@ -617,86 +839,112 @@ impl Render for LockView {
                         .absolute(),
                 )
             })
-            .child(div().absolute().size_full().bg(rgba(0x000000B4)))
+            .child(div().absolute().size_full().bg(black().opacity(dim)))
             .child(
-                div()
-                    .size_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .justify_center()
-                    .gap_4()
-                    .child(div().text_size(px(64.)).text_color(rgb(crate::theme::current().text)).child(time))
+                part(0.19)
+                    .gap(px(SPACE_XS))
                     .child(
                         div()
-                            .text_size(px(14.))
-                            .text_color(rgb(crate::theme::current().text_dim))
-                            .child(date),
+                            .text_size(px(96.))
+                            .line_height(px(104.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(time),
                     )
+                    .child(div().text_size(px(TEXT_TITLE)).child(date)),
+            )
+            .child(
+                part(0.62)
+                    .gap(px(SPACE_MD))
                     .child(
                         div()
-                            .id("lock-password")
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .w(px(280.))
-                            .px_4()
-                            .py_2()
-                            .rounded_xl()
-                            .bg(rgba(crate::theme::current().panel_bg))
-                            .border_1()
-                            .border_color(rgb(if matches!(message, Some(AuthNote::Failure(_))) {
-                                crate::theme::URGENT
-                            } else {
-                                crate::theme::current().divider
-                            }))
-                            .text_size(px(13.))
-                            .text_color(rgb(if busy || password_len == 0 {
-                                crate::theme::current().text_dim
-                            } else {
-                                crate::theme::current().text
-                            }))
-                            .child(field),
+                            .text_size(px(TEXT_HEADING))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(name),
                     )
-                    .when(caps_on, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(crate::theme::current().text_dim))
-                                .child("caps lock is on"),
-                        )
-                    })
-                    .when_some(message, |el, message| {
-                        let (text, is_failure) = match &message {
-                            AuthNote::Status(text) => (text.clone(), false),
-                            AuthNote::Failure(text) => (text.clone(), true),
-                        };
-                        el.child(
-                            div()
-                                .text_size(px(11.))
-                                .text_color(rgb(if is_failure {
-                                    crate::theme::URGENT
-                                } else {
-                                    crate::theme::current().text_dim
-                                }))
-                                .child(text),
-                        )
-                    }),
+                    .child(
+                        password_field(password_len, busy, failed)
+                            .w(px(320.))
+                            .child(unlock),
+                    )
+                    .child(
+                        status_line(status)
+                            .max_w(px(480.))
+                            .px(px(SPACE_SM))
+                            .rounded(px(RADIUS_CONTROL))
+                            // red alone is hard to read on a picture
+                            .when(failed, |line| line.bg(rgba(theme.panel_bg))),
+                    ),
             )
     }
 }
 
-/// One lock surface: fullscreen on its display, above everything (overlay
-/// layer, created last), opaque, keyboard-exclusive.
-fn lock_window_options(display_id: DisplayId) -> WindowOptions {
-    crate::surfaces::layer_shell_window(crate::surfaces::LayerSurfaceSpec {
+/// The least the wallpaper is darkened, and the most.
+const MIN_DIM: f32 = 0.45;
+const MAX_DIM: f32 = 0.75;
+
+/// How bright a picture's bright parts are, from its BGRA pixels: 95% of
+/// it is darker. An average would miss a bright sky.
+fn brightness(bgra: &[u8]) -> u8 {
+    let pixels = bgra.len() / 4;
+    let step = (pixels / 20_000).max(1);
+    let mut counts = [0usize; 256];
+    let mut total = 0;
+    for pixel in bgra.chunks_exact(4).step_by(step) {
+        let [b, g, r] = [pixel[0], pixel[1], pixel[2]].map(u32::from);
+        counts[((r * 54 + g * 183 + b * 19) >> 8) as usize] += 1;
+        total += 1;
+    }
+    let mut seen = 0;
+    for (level, count) in counts.iter().enumerate() {
+        seen += count;
+        if total > 0 && seen * 100 >= total * 95 {
+            return level as u8;
+        }
+    }
+    0
+}
+
+/// How much to darken a picture that bright for the text on it to be read.
+fn dim_for(brightness: u8, text: u32) -> f32 {
+    let readable = |dim: f32| {
+        let level = (f32::from(brightness) * (1. - dim)) as u32;
+        contrast(text, level << 16 | level << 8 | level) >= MIN_CONTRAST
+    };
+    let mut dim = MIN_DIM;
+    while dim < MAX_DIM && !readable(dim) {
+        dim += 0.01;
+    }
+    dim.min(MAX_DIM)
+}
+
+/// A user's full name, or the login name without one.
+fn display_name(passwd: &str, user: &str) -> String {
+    passwd
+        .lines()
+        .map(|line| line.split(':').collect::<Vec<_>>())
+        .find(|fields| fields[0] == user)
+        .and_then(|fields| fields.get(4)?.split(',').next().map(str::trim))
+        .filter(|name| !name.is_empty())
+        .unwrap_or(user)
+        .to_owned()
+}
+
+/// One lock surface: fullscreen on its display, and opaque. It is part of
+/// the session lock, or else above everything (overlay layer, created
+/// last) and keyboard-exclusive.
+fn lock_window_options(display_id: DisplayId, session: bool) -> WindowOptions {
+    let mut options = crate::surfaces::layer_shell_window(crate::surfaces::LayerSurfaceSpec {
         namespace: "kuma-lock".into(),
         app_id: "kuma-shell-lock".into(),
         background: WindowBackgroundAppearance::Opaque,
         keyboard: KeyboardInteractivity::Exclusive,
         display_id: Some(display_id),
         ..Default::default()
-    })
+    });
+    if session {
+        options.kind = WindowKind::SessionLock;
+    }
+    options
 }
 
 /// What logind told us. Copy: both listeners may fire it repeatedly.
@@ -707,62 +955,121 @@ enum LockEvent {
     /// The machine is about to go under (logind's PrepareForSleep,
     /// argument true). Honoured only while lock-before-suspend is on.
     Sleep,
+    /// It came back (the same signal, argument false).
+    Wake,
 }
 
-/// Open one opaque lock surface per display. Runs OUTSIDE any
-/// `LockState` update: opening a window paints its first frame, and the
-/// lock view's render reads the state; reading it mid-update would panic.
-fn open_lock_surfaces(state: &Entity<LockState>, cx: &mut App) {
-    let mut surfaces = Vec::new();
-    for display in cx.displays() {
-        match cx.open_window(lock_window_options(display.id()), |window, cx| {
+/// The one lock path every trigger shares: logind's Lock signal, idle
+/// reaching its timeout, sleep coming, and a restart while locked. An
+/// already-locked session only drops an unlock that was still waiting.
+pub fn engage(state: &Entity<LockState>, cx: &mut App) {
+    if state.read(cx).is_locked() {
+        state.update(cx, |state, _| state.unlock_pending = false);
+        return;
+    }
+    // the state flips inside the update; the surfaces open
+    // outside it (see ensure_surfaces)
+    state.update(cx, |state, cx| state.lock(cx));
+    hold_session(state, cx);
+    ensure_surfaces(state, cx);
+}
+
+/// Lock again if the last shell stopped while locked: the compositor is
+/// still locked, and only a new lock can unlock it.
+pub fn resume(state: &Entity<LockState>, cx: &mut App) {
+    if crate::lock_record::left_locked() {
+        log::warn!("the shell stopped while locked: locking again");
+        engage(state, cx);
+    }
+}
+
+/// Ask the compositor to hold the lock.
+fn hold_session(state: &Entity<LockState>, cx: &mut App) {
+    crate::lock_record::write();
+    let (hold, events) = match cx.lock_session() {
+        Ok(events) => (Hold::Requested, Some(events)),
+        Err(err) => {
+            log::error!("no session lock, so the lock is only windows: {err:#}");
+            (Hold::Windows, None)
+        }
+    };
+    let generation = state.update(cx, |state, _| {
+        state.hold = hold;
+        state.generation += 1;
+        state.generation
+    });
+    if let Some(mut events) = events {
+        let state = state.clone();
+        cx.spawn(async move |cx| {
+            while let Some(event) = events.next().await {
+                cx.update(|cx| session_lock_event(&state, generation, event, cx));
+            }
+        })
+        .detach();
+    }
+}
+
+fn session_lock_event(
+    state: &Entity<LockState>,
+    generation: u64,
+    event: SessionLockEvent,
+    cx: &mut App,
+) {
+    if !state.read(cx).locked || state.read(cx).generation != generation {
+        return;
+    }
+    state.update(cx, |state, cx| {
+        match event {
+            SessionLockEvent::Locked => {
+                log::info!("the compositor locked the session");
+                state.hold = Hold::Session;
+            }
+            SessionLockEvent::Finished => {
+                // another locker may hold it. Under that one or not, stay
+                // locked until there is a password
+                log::error!("the compositor refused or ended the session lock: using windows");
+                state.hold = Hold::Windows;
+                state.close_surfaces(cx);
+            }
+        }
+        if state.unlock_pending {
+            state.unlock(cx);
+        }
+    });
+    ensure_surfaces(state, cx);
+}
+
+/// While locked, open a surface on every display without one: all of them
+/// at first, and later any that connect. Runs OUTSIDE any `LockState`
+/// update: opening a window paints its first frame, and the lock view's
+/// render reads the state; reading it mid-update would panic.
+///
+/// A surface counts until its window closes, not until its display is
+/// missing from the list: a session lock takes one surface per display, so
+/// one closed too soon could not be replaced.
+pub fn ensure_surfaces(state: &Entity<LockState>, cx: &mut App) {
+    if !state.read(cx).locked {
+        return;
+    }
+    let session = state.read(cx).hold.is_session();
+    let mut surfaces = state.read(cx).surfaces.clone();
+    surfaces.retain(|(_, surface)| surface.update(cx, |_, _, _| {}).is_ok());
+    let covered: Vec<DisplayId> = surfaces.iter().map(|(display, _)| *display).collect();
+    let displays: Vec<DisplayId> = cx.displays().iter().map(|display| display.id()).collect();
+    for display in uncovered(&displays, &covered) {
+        match cx.open_window(lock_window_options(display, session), |window, cx| {
             cx.new(|cx| LockView::new(state.clone(), window, cx))
         }) {
-            Ok(handle) => surfaces.push(handle),
+            Ok(handle) => surfaces.push((display, handle)),
             Err(err) => log::error!("failed to open lock surface: {err:#}"),
         }
     }
     state.update(cx, |state, _| state.surfaces = surfaces);
 }
 
-/// The one lock path every trigger shares: logind's Lock signal, idle
-/// reaching its timeout, sleep coming. Idempotent: an already-locked
-/// session does nothing, so an idle watcher firing under the lock
-/// screen is noise, not a second lock.
-pub fn engage(state: &Entity<LockState>, cx: &mut App) {
-    // the state flips inside the update; the surfaces open
-    // outside it (see open_lock_surfaces)
-    let needs_lock = !state.read(cx).is_locked();
-    if needs_lock {
-        state.update(cx, |state, cx| state.lock(cx));
-        open_lock_surfaces(state, cx);
-    }
-}
-
-/// The surfaces watch's lock arm: a locked session whose surfaces died
-/// with their outputs gets them back when displays exist again. An
-/// unlocked session needs nothing; its surfaces arrive with the next
-/// [`engage`].
-pub fn ensure_surfaces(state: &Entity<LockState>, cx: &mut App) {
-    let locked = state.read(cx).is_locked();
-    if !locked {
-        return;
-    }
-    let surfaces = state.read(cx).surfaces.clone();
-    let live = surfaces
-        .iter()
-        .filter(|surface| surface.update(cx, |_, _, _| {}).is_ok())
-        .count();
-    if needs_lock_surfaces(locked, live, cx.displays().len()) {
-        open_lock_surfaces(state, cx);
-    }
-}
-
-/// Whether the lock surface pass should run. Pinned by test: outputs
-/// returning while locked must bring the lock screen back, and nothing
-/// else recreates it.
-fn needs_lock_surfaces(locked: bool, live_surfaces: usize, displays: usize) -> bool {
-    locked && live_surfaces == 0 && displays > 0
+/// The displays that need a lock surface.
+fn uncovered<T: Copy + PartialEq>(displays: &[T], covered: &[T]) -> Vec<T> {
+    displays.iter().copied().filter(|display| !covered.contains(display)).collect()
 }
 
 /// Listen for logind's session Lock/Unlock signals and drive the state.
@@ -782,8 +1089,20 @@ pub fn connect(state: &Entity<LockState>, cx: &mut App) {
     })
     .detach();
 
+    // every way to lock or unlock changes the state, so the hint follows
+    // it. The first one clears what an earlier run left behind
+    let _ = hint_tx.try_send(state.read(cx).is_locked());
+    let mut hinted = state.read(cx).is_locked();
+    cx.observe(state, move |state, cx| {
+        let locked = state.read(cx).is_locked();
+        if locked != hinted {
+            hinted = locked;
+            let _ = hint_tx.try_send(locked);
+        }
+    })
+    .detach();
+
     let state = state.clone();
-    let lock_hint = hint_tx.clone();
     cx.spawn(async move |cx| {
         while let Ok(event) = rx.recv().await {
             cx.update(|cx| match event {
@@ -791,16 +1110,19 @@ pub fn connect(state: &Entity<LockState>, cx: &mut App) {
                     let before_suspend = state.read(cx).settings.read(cx).idle.lock_before_suspend;
                     if before_suspend {
                         engage(&state, cx);
-                        let _ = lock_hint.try_send(true);
+                    }
+                }
+                LockEvent::Wake => {
+                    if let Some(wake) = &state.read(cx).touch_wake {
+                        // full means one is already waiting
+                        let _ = wake.try_send(());
                     }
                 }
                 LockEvent::Lock => {
                     engage(&state, cx);
-                    let _ = lock_hint.try_send(true);
                 }
                 LockEvent::Unlock => {
                     state.update(cx, |state, cx| state.unlock(cx));
-                    let _ = lock_hint.try_send(false);
                 }
             });
         }
@@ -855,21 +1177,25 @@ async fn run_lock_listener(tx: Sender<LockEvent>, hint_rx: Receiver<bool>) -> an
     })
     .detach();
 
-    for (signal, event) in [("Lock", LockEvent::Lock), ("Unlock", LockEvent::Unlock)] {
-        let session = session.clone();
-        let tx = tx.clone();
-        smol::spawn(async move {
-            match session.receive_signal(signal).await {
-                Ok(mut stream) => {
-                    while stream.next().await.is_some() {
-                        let _ = tx.try_send(event);
-                    }
+    // one stream for both: in two, a lock could overtake the unlock before
+    // it, and leave the session open
+    let signal_tx = tx.clone();
+    smol::spawn(async move {
+        match session.receive_all_signals().await {
+            Ok(mut stream) => {
+                while let Some(message) = stream.next().await {
+                    let event = match message.header().member().map(|member| member.as_str()) {
+                        Some("Lock") => LockEvent::Lock,
+                        Some("Unlock") => LockEvent::Unlock,
+                        _ => continue,
+                    };
+                    let _ = signal_tx.try_send(event);
                 }
-                Err(err) => log::error!("subscribing to session {signal} failed: {err:#}"),
             }
-        })
-        .detach();
-    }
+            Err(err) => log::error!("subscribing to session signals failed: {err:#}"),
+        }
+    })
+    .detach();
 
     // PrepareForSleep is the manager's signal, not the session's: the
     // machine going under, not this session being told to lock. The
@@ -886,9 +1212,10 @@ async fn run_lock_listener(tx: Sender<LockEvent>, hint_rx: Receiver<bool>) -> an
         match proxy.receive_signal("PrepareForSleep").await {
             Ok(mut stream) => {
                 while let Some(message) = stream.next().await {
-                    let going_down: bool = message.body().deserialize().unwrap_or(false);
-                    if going_down {
-                        let _ = tx.try_send(LockEvent::Sleep);
+                    match message.body().deserialize::<bool>() {
+                        Ok(true) => drop(tx.try_send(LockEvent::Sleep)),
+                        Ok(false) => drop(tx.try_send(LockEvent::Wake)),
+                        Err(err) => log::warn!("unreadable PrepareForSleep: {err}"),
                     }
                 }
             }
@@ -901,9 +1228,12 @@ async fn run_lock_listener(tx: Sender<LockEvent>, hint_rx: Receiver<bool>) -> an
 
 #[cfg(test)]
 mod tests {
-    use super::{has_auth_stack, needs_lock_surfaces, AuthError, FingerConversation,
+    use super::{auth_stack_in, touch_once, TouchWaits};
+    use super::{MAX_DIM, MIN_DIM, brightness, dim_for, display_name, has_auth_stack, uncovered, AuthError, FingerConversation,
         PasswordConversation};
     use std::ffi::CString;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn the_password_conversation_answers_finger_prompts_with_nothing() {
@@ -933,11 +1263,121 @@ mod tests {
     }
 
     #[test]
+    fn a_touch_uses_one_service_and_never_a_second() {
+        let run = |installed: &[&str]| {
+            let tried = std::cell::RefCell::new(Vec::new());
+            let result = touch_once(
+                |service| installed.contains(&service),
+                |service| {
+                    tried.borrow_mut().push(service.to_string());
+                    Err(AuthError::Rejected)
+                },
+            );
+            assert!(result.is_err());
+            tried.into_inner()
+        };
+        assert_eq!(run(&["fingerprint-auth", "kuma-lock-touch"]), ["kuma-lock-touch"]);
+        assert_eq!(run(&["fingerprint-auth"]), ["fingerprint-auth"]);
+        assert!(run(&["password-auth"]).is_empty());
+    }
+
+    #[test]
+    fn the_pam_file_that_counts_is_the_first_one_found() {
+        let root = std::env::temp_dir().join(format!("kuma-pam-{}", std::process::id()));
+        let (etc, lib) = (root.join("etc"), root.join("lib"));
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        let usable = || auth_stack_in(&[&etc, &lib], "kuma-lock-touch");
+        assert!(!usable(), "missing");
+        std::fs::write(lib.join("kuma-lock-touch"), "auth required pam_deny.so\n").unwrap();
+        assert!(usable(), "the image's");
+        // PAM would read this one, and find nothing to check
+        std::fs::write(etc.join("kuma-lock-touch"), "# auth\n").unwrap();
+        assert!(!usable(), "no auth rules");
+        std::fs::remove_file(etc.join("kuma-lock-touch")).unwrap();
+        std::fs::create_dir(etc.join("kuma-lock-touch")).unwrap();
+        assert!(!usable(), "unreadable");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// The waits one pause asks for. `woke` is a wake during (or before) it.
+    fn pause(waits: &mut TouchWaits, asked: bool, woke: bool) -> Vec<u64> {
+        let (tx, rx) = smol::channel::bounded(1);
+        if woke {
+            tx.try_send(()).unwrap();
+        }
+        let timers = std::cell::RefCell::new(Vec::new());
+        smol::block_on(waits.pause(asked, &rx, |wait| {
+            timers.borrow_mut().push(wait.as_secs());
+            std::future::ready(())
+        }));
+        timers.into_inner()
+    }
+
+    #[test]
+    fn touch_attempts_that_never_ask_wait_longer() {
+        let mut waits = TouchWaits::default();
+        for expected in [5, 10, 30, 60, 60] {
+            assert_eq!(pause(&mut waits, false, false), [expected]);
+        }
+        // a finger prompt resets it, and normal timeouts stay at 5 s
+        assert_eq!(pause(&mut waits, true, false), [5]);
+        assert_eq!(pause(&mut waits, true, false), [5]);
+        assert_eq!(pause(&mut waits, false, false), [5]);
+        assert_eq!(pause(&mut waits, false, false), [10]);
+    }
+
+    #[test]
+    fn waking_starts_the_touch_waits_again() {
+        let mut waits = TouchWaits::default();
+        for _ in 0..4 {
+            pause(&mut waits, false, false);
+        }
+        // the 60 s wait is never sat out: only the 5 s one is
+        assert_eq!(pause(&mut waits, false, true), [5]);
+        assert_eq!(pause(&mut waits, false, false), [5]);
+        assert_eq!(pause(&mut waits, false, false), [10]);
+    }
+
+    #[test]
+    fn the_end_of_a_lock_is_not_a_wake() {
+        let (tx, rx) = smol::channel::bounded::<()>(1);
+        drop(tx);
+        let mut waits = TouchWaits { unasked: 3 };
+        let timers = std::cell::RefCell::new(Vec::new());
+        smol::block_on(waits.pause(false, &rx, |wait| {
+            timers.borrow_mut().push(wait.as_secs());
+            std::future::ready(())
+        }));
+        assert_eq!(timers.into_inner(), [60]);
+    }
+
+    #[test]
+    fn only_a_finger_prompt_counts_as_asking() {
+        use pam_client2::ConversationHandler;
+        let asked_by = |prompt: &str| {
+            let (notes, _rx) = smol::channel::unbounded::<String>();
+            let asked = Arc::new(AtomicBool::new(false));
+            let mut conversation = FingerConversation { notes, asked: asked.clone() };
+            let prompt = CString::new(prompt).unwrap();
+            assert!(conversation.prompt_echo_off(&prompt).unwrap().is_empty());
+            asked.load(Ordering::Relaxed)
+        };
+        assert!(asked_by("Place your finger on the fingerprint reader"));
+        assert!(!asked_by("Password: "));
+        // pam_fprintd's French: it only waits longer, up to a minute
+        assert!(!asked_by("Placez votre doigt sur le lecteur d’empreintes"));
+    }
+
+    #[test]
     fn the_finger_conversation_relays_every_prompt_and_holds_no_secret() {
         // its answers are empty whatever it is asked: the struct has no
         // password to leak
         let (note_tx, note_rx) = smol::channel::unbounded::<String>();
-        let mut conversation = FingerConversation { notes: note_tx };
+        let mut conversation = FingerConversation {
+            notes: note_tx,
+            asked: Arc::new(AtomicBool::new(false)),
+        };
         use pam_client2::ConversationHandler;
         let answer = conversation
             .prompt_echo_off(&std::ffi::CStr::from_bytes_with_nul(
@@ -976,21 +1416,47 @@ mod tests {
     }
 
     #[test]
-    fn locked_sessions_get_surfaces_back_only_when_displays_exist() {
-        // outputs returned while locked: the lock screen comes back
-        assert!(needs_lock_surfaces(true, 0, 1));
-        // unlocked: surfaces arrive with the next engage, not the watch
-        assert!(!needs_lock_surfaces(false, 0, 1));
-        // live surfaces: leave them alone
-        assert!(!needs_lock_surfaces(true, 2, 1));
-        // displayless: there is nothing to attach to; wait
-        assert!(!needs_lock_surfaces(true, 0, 0));
+    fn bright_wallpapers_are_darkened_more() {
+        let text = crate::theme::TEXT;
+        assert_eq!(dim_for(0, text), MIN_DIM);
+        assert_eq!(dim_for(120, text), MIN_DIM);
+        let white = dim_for(255, text);
+        assert!(white > MIN_DIM && white < MAX_DIM, "{white}");
+        // a bright tenth of the picture counts, a few pixels do not
+        let mut pixels = vec![0u8; 400];
+        assert_eq!(brightness(&pixels), 0);
+        pixels[..8].fill(255);
+        assert_eq!(brightness(&pixels), 0);
+        pixels[..40].fill(255);
+        assert_eq!(brightness(&pixels), 255);
+        assert_eq!(brightness(&[]), 0);
+    }
+
+    #[test]
+    fn the_name_is_the_full_one_when_there_is_one() {
+        let passwd = "sam:x:1000:1000:Sam Doe,Room 1:/home/sam:/bin/bash\nalex:x:1001:1001::/home/alex:/bin/sh\n";
+        assert_eq!(display_name(passwd, "sam"), "Sam Doe");
+        assert_eq!(display_name(passwd, "alex"), "alex");
+        assert_eq!(display_name(passwd, "nobody"), "nobody");
+        assert_eq!(display_name("", "sam"), "sam");
+    }
+
+    #[test]
+    fn every_display_gets_one_lock_surface() {
+        // all of them at first, then only ones that connect
+        assert_eq!(uncovered(&[1, 2], &[]), [1, 2]);
+        assert_eq!(uncovered(&[1, 2, 3], &[1, 2]), [3]);
+        // never a second one, and one for a display that is gone is no
+        // reason for another
+        assert!(uncovered(&[1], &[1, 2]).is_empty());
+        // nothing to cover: wait
+        assert!(uncovered::<u64>(&[], &[]).is_empty());
     }
 
     #[test]
     fn the_surface_reads_rejections_as_typos_and_machine_failures_honestly() {
         // a rejection is the terse conventional line, unchanged
-        assert_eq!(AuthError::Rejected.surface_text(), "wrong password");
+        assert_eq!(AuthError::Rejected.surface_text(), "Wrong password. Try again.");
         // a machine failure says what broke, PAM's own text
         assert_eq!(
             AuthError::Systemic("Account expired".into()).surface_text(),

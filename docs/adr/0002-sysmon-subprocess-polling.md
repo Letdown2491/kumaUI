@@ -37,6 +37,39 @@ functions (unit-tested) separate from the process spawns.
   the Wi-Fi panel's scan seam. The Bluetooth slice still polls
   (`bluetoothctl` per device); its per-device `info` spawns stay a known
   cost, skipped-for-unpaired risks panel correctness.
+- Update 2026-11-29, the audio slice: it no longer polls while events
+  arrive. `audio_events.rs` subscribes to the PulseAudio socket
+  (pipewire-pulse) and passes on hints; `wpctl` still does the reads, for
+  2 seconds after each hint and on a 30s check (5s while the sink or the
+  source has no reading). Without the socket the 500ms poll takes over.
+  Brightness (sysfs, no process) keeps 500ms in a pass of its own, and the
+  recorder scan runs every 2s, or every 1s while one is recording.
+- Update 2026-11-29, the battery notifier: its `udevadm monitor` is gone.
+  `uevent.rs` listens to the kernel's uevents on a netlink socket.
+- Update 2026-11-29, the Bluetooth slice: it no longer polls, and the
+  earlier note about its per-device `info` spawns no longer holds.
+  `bluez.rs` takes any BlueZ signal as a reason to look, settles for
+  250ms, and reads the whole state in one GetManagedObjects call. There is
+  no poll to fall back on: when the watch fails, the state is unknown until
+  it reconnects. Signals and calls use separate connections, because zbus
+  stops reading a connection while one of its signal queues is full, and a
+  discovery burst could then block the reply a read is waiting for. The
+  acts stay on `bluetoothctl` and ask for a read as they finish.
+- Update 2026-11-29, the power profile slice: `powerprofilesctl` is gone.
+  `power_profiles.rs` reads power-profiles-daemon's ActiveProfile property
+  on its change signal, and on its name appearing or leaving the bus, and
+  a switch sets that property. There is no gate and no poll to fall back
+  on: when the watch fails, the state is unknown until it reconnects. Only
+  the shell's first read may start the daemon, so reads never restart one
+  that was stopped. A switch still can, as the command did.
+- Update 2026-11-29, the media slice: the shell no longer runs `playerctl`.
+  `media.rs` reads every player over MPRIS when one changes status or
+  track, opens, or closes. A player that changes without signalling is
+  only seen at the next read. It has no gate: the media keys need to
+  know which player was used last, widget or not. The CLI hands its
+  media verbs to the shell for the same reason, and calls a player
+  itself only when no shell takes them. Players do not signal their
+  position, so the media panel reads it once a second while it is open.
 - When the notification daemon and system tray arrive (they need zbus
   anyway), revisit this ADR: the poll readers sit behind an adapter seam
   (`sysmon.rs` readers), so a D-Bus adapter replaces the subprocess adapter

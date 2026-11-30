@@ -1,5 +1,8 @@
 # In-process video playback for kuma-files: audio output, sync, and presentation survey
 
+> **Historical:** these are research notes from when this work was done. They are not
+> kept up to date, so check the code before relying on them.
+
 2026-10-12
 
 Primary-source survey written to inform kumaUI issue 56, phase 2 of the kumaOS

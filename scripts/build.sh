@@ -1,23 +1,39 @@
 #!/usr/bin/env bash
-# Builds kuma-shell inside a container (kumaOS is atomic: no host toolchain).
-# Derives localhost/kuma-dev-rust from kuma-dev-gcc on first use; rustup and
-# the cargo registry live in named volumes so later builds are incremental.
+# Runs cargo inside a container (kumaOS is atomic: no host toolchain).
+# Any cargo command works, and "build" also installs what it built.
 #
 #   ./scripts/build.sh build --release
-#   ./scripts/build.sh run -p kuma-shell
+#   ./scripts/build.sh test --release -p kuma-shell
+#
+# The first run builds both container images. Rustup and the cargo
+# registry live in named volumes, so later builds are incremental.
+#
+# For CI:
+#   KUMA_INSTALL=0      build without installing anything
+#   KUMA_CARGO_HOME     a directory to use instead of the cargo volume
+#   KUMA_RUSTUP_HOME    a directory to use instead of the rustup volume
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 IMAGE=localhost/kuma-dev-rust
 
+if [ ! -d vendor/zed ]; then
+  echo "build: gpui is missing; run ./scripts/vendor-gpui.sh first" >&2
+  exit 1
+fi
+
 if ! podman image exists "$IMAGE"; then
+  if ! podman image exists localhost/kuma-dev-gcc; then
+    podman build -t localhost/kuma-dev-gcc \
+      -f containers/kuma-dev-gcc.containerfile containers/
+  fi
   podman build -t "$IMAGE" -f containers/kuma-dev-rust.containerfile containers/
 fi
 
 podman run --rm \
   -v "$PWD":/work:Z -w /work \
-  -v kumaui-cargo-home:/root/.cargo \
-  -v kumaui-rustup-home:/root/.rustup \
+  -v "${KUMA_CARGO_HOME:-kumaui-cargo-home}":/root/.cargo \
+  -v "${KUMA_RUSTUP_HOME:-kumaui-rustup-home}":/root/.rustup \
   --env KUMA_GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)" \
   "$IMAGE" \
   bash -c '
@@ -31,7 +47,7 @@ podman run --rm \
 
 # keep the binary niri's `spawn` finds fresh, and install kuma-files
 # for the session: binary, menu entry, icon, directory-handler binding
-if [ "${1:-}" = "build" ]; then
+if [ "${1:-}" = "build" ] && [ "${KUMA_INSTALL:-1}" != 0 ]; then
   mkdir -p ~/.local/bin
   # rename(2) over a running binary works where cp fails with Text file busy
   cp target/release/kuma-shell ~/.local/bin/kuma-shell.new
@@ -85,7 +101,7 @@ if [ "${1:-}" = "build" ]; then
   # compose refuses. Writing them here on every build keeps the
   # siblings from going silently stale on a packaging change (kumaOS
   # #46); the X-Kumaui-Stamp key is the identity the compose's gate
-  # reads — presence alone shipped a stale ride once (#42), and an
+  # reads: presence alone shipped a stale ride once (#42), and an
   # entry can lie about behavior the same way a binary can.
   ride=$(git rev-parse HEAD 2>/dev/null || echo unknown)
   for app in kuma-files kuma-term kuma-monitor; do

@@ -1,16 +1,20 @@
+use kuma_platform::design;
 use gpui::{
     Context, Div, Entity, FocusHandle, Render, SharedString, Window, div, prelude::*, px, rgb, rgba,
 };
 
+use crate::keys::{Follow, KeyTarget as _};
 use crate::controls;
 use crate::panel_kit as kit;
-use crate::paste;
 use crate::sysmon::{AccessPoint, SysMon};
 
 /// The Wi-Fi panel: the radio toggle, the network we are on, and the
 /// visible APs. Opens from the Internet widget; the scan rides the
 /// poll's panel-open gate plus a scan-now on open.
 pub struct WifiPanelView {
+    /// Set when this is a page of the quick settings panel, which
+    /// draws the drawer around it.
+    on_back: Option<kit::OnBack>,
     geometry: crate::panel::PanelGeometry,
     sysmon: Entity<SysMon>,
     /// The password prompt's state: which secured unknown network it
@@ -22,6 +26,7 @@ pub struct WifiPanelView {
     /// Bumped on every arm; a pending disarm timer only disarms the
     /// arm it was minted for.
     forget_arm: u64,
+    follow: Follow,
 }
 
 struct PasswordEdit {
@@ -40,12 +45,20 @@ impl WifiPanelView {
         cx.observe(&sysmon, |_, _, cx| cx.notify()).detach();
         sysmon.update(cx, |sysmon, cx| sysmon.scan_wifi_now(cx));
         Self {
+            on_back: None,
             geometry,
             sysmon,
             password: None,
+            follow: Follow::default(),
             armed_forget: None,
             forget_arm: 0,
         }
+    }
+
+    /// The same view as a page inside another panel.
+    pub fn embedded(mut self, on_back: kit::OnBack) -> Self {
+        self.on_back = Some(on_back);
+        self
     }
 
     /// Arm (or confirm) the forget for one ssid: the first click arms
@@ -118,24 +131,15 @@ impl WifiPanelView {
                 // the panel chrome and close the whole panel with it
                 cx.stop_propagation();
             }
-            "backspace" => {
-                edit.text.pop();
+            "up" | "down" | "left" | "right" => {
+                cx.stop_propagation();
+                return;
             }
-            "space" => {
-                edit.text.push(' ');
-            }
-            "v" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
-                if let Some(text) = paste::pasted_text(cx) {
-                    edit.text.push_str(&text);
+            _ => {
+                if !crate::typing::edit(&mut edit.text, &event.keystroke, cx) {
+                    return;
                 }
             }
-            "u" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
-                edit.text.clear();
-            }
-            other if other.chars().count() == 1 && !event.keystroke.modifiers.modified() => {
-                edit.text.push_str(other);
-            }
-            _ => return,
         }
         cx.notify();
     }
@@ -154,7 +158,7 @@ impl WifiPanelView {
             .gap_2()
             .px_3()
             .py_2()
-            .rounded_lg()
+            .rounded(px(design::RADIUS_INNER))
             .bg(rgb(if point.active { crate::theme::current().surface } else { crate::theme::current().inset }))
             .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
             .child(
@@ -167,7 +171,7 @@ impl WifiPanelView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.5))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(if point.active { crate::theme::current().accent } else { crate::theme::current().text }))
                     .truncate()
                     .child(ssid.clone()),
@@ -175,7 +179,7 @@ impl WifiPanelView {
         if joining {
             row = row.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child("joining..."),
             );
@@ -198,13 +202,13 @@ impl WifiPanelView {
             }
         }
         if joins_blind {
-            row = row.on_click(cx.listener(move |this, _, _, cx| {
+            row = row.key_stop().on_click(cx.listener(move |this, _, _, cx| {
                 this.sysmon.update(cx, |sysmon, cx| {
                     sysmon.request_wifi_connect(ssid.clone(), None, cx)
                 });
             }));
         } else {
-            row = row.on_click(cx.listener(move |this, _, window, cx| {
+            row = row.key_stop().on_click(cx.listener(move |this, _, window, cx| {
                 if this
                     .password
                     .as_ref()
@@ -212,7 +216,8 @@ impl WifiPanelView {
                 {
                     return;
                 }
-                let focus = cx.focus_handle();
+                // Tab can leave it and come back
+                let focus = cx.focus_handle().tab_stop(true);
                 focus.focus(window, cx);
                 this.password = Some(PasswordEdit {
                     ssid: ssid.clone(),
@@ -233,26 +238,26 @@ impl WifiPanelView {
             .gap_2()
             .px_3()
             .py_2()
-            .rounded_lg()
+            .rounded(px(design::RADIUS_INNER))
             .bg(rgb(crate::theme::current().inset))
             .border_1()
             .border_color(rgb(crate::theme::current().accent))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child(format!("Password for {}", edit.ssid)),
             )
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(12.5))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(crate::theme::current().text))
                     .child("•".repeat(edit.text.chars().count())),
             )
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child("Enter to join, Esc to cancel"),
             )
@@ -265,7 +270,10 @@ impl WifiPanelView {
         content: gpui::Div,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> gpui::AnyElement {
+        if self.on_back.is_some() {
+            return content.p(px(design::SPACE_XL)).into_any_element();
+        }
         let view = cx.weak_entity();
         let measured = crate::panel::MeasureHeight::new(content, move |height, _window, cx| {
             let Some(view) = view.upgrade() else {
@@ -278,7 +286,7 @@ impl WifiPanelView {
                 }
             });
         });
-        crate::panel::chrome(self.geometry, window, cx, measured)
+        crate::panel::chrome(self.geometry, window, cx, measured).into_any_element()
     }
 }
 
@@ -295,7 +303,10 @@ impl Render for WifiPanelView {
             .px(px(16.))
             .pb(px(12.))
             .gap_2()
-            .child(kit::pane_header("Wi-Fi"))
+            .child(match &self.on_back {
+                Some(on_back) => kit::back_header("Wi-Fi", on_back.clone()),
+                None => kit::pane_header("Wi-Fi"),
+            })
             .child(controls::toggle_row(
                 "wifi-radio-toggle",
                 "icons/wifi.svg",
@@ -348,7 +359,7 @@ impl Render for WifiPanelView {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(12.5))
+                                .text_size(px(design::TEXT_BODY))
                                 .text_color(rgb(crate::theme::current().text))
                                 .truncate()
                                 .child(name.clone()),
@@ -356,7 +367,7 @@ impl Render for WifiPanelView {
                         .when(active, |el| {
                             el.child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(px(design::TEXT_SMALL))
                                     .text_color(rgb(crate::theme::current().text_dim))
                                     .child("connected"),
                             )
@@ -418,14 +429,14 @@ impl Render for WifiPanelView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.5))
+                            .text_size(px(design::TEXT_BODY))
                             .text_color(rgb(crate::theme::current().text))
                             .truncate()
                             .child(ssid.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(design::TEXT_SMALL))
                             .text_color(rgb(crate::theme::current().text_dim))
                             .child("connected"),
                     )
@@ -471,7 +482,7 @@ impl Render for WifiPanelView {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(design::TEXT_BODY))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(crate::theme::current().text))
                             .child("Networks"),
@@ -491,7 +502,7 @@ impl Render for WifiPanelView {
             .when_some(self.sysmon.read(cx).wifi_error.clone(), |el, error| {
                 el.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::URGENT))
                         .child(error),
                 )
@@ -506,7 +517,7 @@ impl Render for WifiPanelView {
             } else {
                 // ten rows visible, the rest scroll: a long list must
                 // not stretch the panel to the screen's edge
-                vec![div()
+                vec![self.follow.clone().keep(div()
                     .id("wifi-networks-list")
                     .flex()
                     .flex_col()
@@ -518,7 +529,7 @@ impl Render for WifiPanelView {
                             .iter()
                             .map(|point| self.ap_row(point, cx).into_any_element())
                             .collect::<Vec<_>>(),
-                    )
+                    ))
                     .into_any_element()]
             });
 

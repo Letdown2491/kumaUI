@@ -2,40 +2,58 @@
 
 ## Build
 
-kumaOS is atomic: **there is no host toolchain**. Always build with:
+kumaOS is atomic: **there is no host toolchain**. In a new checkout, first
+download gpui. Do it again when its version or `patches/` changes. It
+replaces `vendor/zed`, so check for unsaved changes there first (see
+[VENDORED.md](VENDORED.md)):
+
+    ./scripts/vendor-gpui.sh
+
+Then always build with:
 
     ./scripts/build.sh build --release
 
-This runs cargo inside the `localhost/kuma-dev-rust` podman container
-(built on first use from `containers/`). It installs `kuma-shell` to
-`~/.local/bin/kuma-shell`, `kuma-term` to `~/.local/bin/kuma-term`, and
-`kuma-greeter` to `~/.local/bin/kuma-greeter` (binary only: greetd runs
-the image's copy at login, the local one keeps `--version` current);
-when `target/release/kuma-files` exists it also installs Koguma: the
-binary, the menu entry, the app icon, and the directory-handler
-binding, and when `target/release/kuma-monitor` exists, Kamuy: the
-binary, the menu entry, and the app icon (all user-local).
+This runs cargo in the `localhost/kuma-dev-rust` Podman container. The
+first run builds that image and the one it is based on, from
+`containers/`. Rustup and cargo's downloads are kept in named volumes, so
+later builds are incremental.
 
-Do not build on the host and do not try to shim a toolchain: there is no
-`cc`, and brew's gcc-16 fails at link time (`rust-lld` cannot find
-crti.o/glibc libraries). Same for `cargo check`/`cargo test` outside the
-container. The container keeps rustup and the cargo registry in named
-volumes, so builds are incremental.
+**`build` also installs all five programs** in `~/.local/bin`, with menu
+entries and icons for Koguma, Higuma, and Kamuy. It makes Koguma the default
+app for folders. It also puts the release versions of the menu entries and
+icons in `~/.local/bin`, for kumaOS to include. For `kuma-greeter`, it
+installs only the program. greetd uses the copy in the system image, so the
+local one is only there to keep `--version` current. Other cargo commands,
+such as `test` and `check`, install nothing. To build without installing:
+
+    KUMA_INSTALL=0 ./scripts/build.sh build --release
+
+Do not build, check, or test on the host, and do not try to set up a
+toolchain there. There is no `cc`, and brew's gcc-16 cannot link
+(`rust-lld` cannot find the system's crti.o and glibc).
+
+FFmpeg's bindings are made from its headers and kept in `target/`. When
+the headers change, such as after updating the container, run this before
+building:
+
+    ./scripts/build.sh clean --release -p ffmpeg-sys-next
 
 ## Run / test
 
 - Production runs the user service `kuma-shell.service`. Its drop-in
   (`~/.config/systemd/user/kuma-shell.service.d/override.conf`) points
   `ExecStart` at `~/.local/bin/kuma-shell` (which build.sh installs); the
-  image's `/usr/bin/kuma-shell` stays untouched. The whole update loop is:
+  image's `/usr/bin/kuma-shell` stays untouched. To update it:
 
       ./scripts/build.sh build --release && systemctl --user restart kuma-shell
 
   Two shells cannot run at once: they fight over the layer surfaces and the
   logind lock listener. Never launch the binary by hand while the service is
   up; to run it by hand, stop the service first.
-- The service logs errors only (no RUST_LOG). To diagnose in place, add
-  `Environment=RUST_LOG=info` to the override and restart; the per-request
+- The shell logs only errors unless `RUST_LOG` is set. To diagnose in
+  place, make sure the override has `Environment=RUST_LOG=info`, and
+  restart if you had to add it (check first, as it may be there
+  already). The per-request
   `msg:` lines, the `surfaces:` recreate lines, the `session:` mirror
   transitions (`session: workspaces N (focused X), windows M (focused Y)`),
   OSD cards, and poll snapshots appear in `journalctl --user -u kuma-shell`.
@@ -84,8 +102,41 @@ volumes, so builds are incremental.
       podman run --rm -v "$PWD":/work:Z localhost/kuma-test-compositor \
         /work/scripts/displayless-smoke.sh
 
-  The memory probe (`scripts/memory-probe.sh`) uses the same image and the
-  same mount.
+  The terminal's smoke test (`scripts/kuma-term-smoke.sh`) and the memory
+  probe (`scripts/memory-probe.sh`) use the same image and mount.
+
+## Docs
+
+Check the docs after changing them:
+
+    ./scripts/check-docs.py
+
+It finds broken links, missing files, and em dashes. It cannot tell whether
+the docs are right, so check what they say against the code. Update the
+current docs in the same commit as the change they describe. Files in
+`docs/research/`, `docs/handoffs/`, and the plans in `docs/` are historical.
+Do not rewrite them. In an ADR, keep the original decision and add a dated
+note when something changes.
+
+## CI
+
+`.github/workflows/ci.yml` runs on every pull request and every push to
+`main`. You can also start it by hand. It has two jobs:
+
+- **Scripts, workflows, and docs:** runs ShellCheck (errors only),
+  actionlint, and the docs check.
+- **Build and test:** uses `build.sh` to build everything, run all the
+  tests, and check that Koguma builds without video. Then it runs the smoke
+  tests for the shell and the terminal. It installs nothing.
+
+Runs on `main` save the build cache. Pull requests can use it but not
+change it. The FFmpeg bindings are made again on every run.
+
+Keep the workflow's permissions read-only. Pin each action to a full commit,
+with its version in a comment. Pin downloaded tools to a version and a
+checksum. Dependabot checks the actions once a month, but not the tools, so
+update those by hand. CI does not check dependencies for security problems
+(#170), and it never publishes a release.
 
 ## Release
 
@@ -99,10 +150,26 @@ work earns no bullet). Cut a release when the owner asks for one:
 The script infers the bump from the subsections (any Added or Removed:
 minor; only Changed and Fixed: patch), asks which apps move, bumps
 their Cargo.tomls, inserts the release heading and the version lines,
-refreshes the lock and installs through the build, and commits
+refreshes the lock, and commits. Then it builds and installs that commit
 (`--tag` also tags vN). A test in each crate fails when Cargo.toml and
 the changelog's newest version line disagree, so a version bump
 without changelog bullets will not go green.
+
+The script asks about one app at a time, and pressing Enter means yes. Every
+app you say yes to gets the same kind of bump. `kuma-greeter` always has the
+same version as kuma-shell. The script does not push anything or create the
+release on GitHub.
+
+Each of these needs the owner's OK. Push the release commit and its tag,
+and check that CI passes on that commit. Then create the GitHub release
+with its notes from the changelog:
+
+    ./scripts/release-notes.sh vN | gh release create vN \
+      --verify-tag --title vN --notes-file -
+
+The notes script stops if the changelog has no notes for that version. Check
+that the release on GitHub has its notes. No files are attached: kumaOS
+builds the apps from the release commit.
 
 App versions are independent: a release bumps only the apps that
 moved (kuma-shell 0.10.0 can ship alongside kuma-term 0.5.1, which

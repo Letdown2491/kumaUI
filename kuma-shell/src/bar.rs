@@ -1,13 +1,16 @@
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Local;
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, Div, Entity, MouseMoveEvent, Pixels, Point, Render,
     SharedString, Window, div, img, point, prelude::*, px, rgb, rgba, size, svg,
 };
+use kuma_platform::design;
 use log::error;
 
+use crate::bar_fit::{Room, Side, TITLE_ROOM, fit};
+use crate::scroll::{ScrollSteps, Swipe};
 use crate::calendar::clock_locale;
 use crate::session::{Cast, CastTarget, SessionState};
 use crate::settings::{
@@ -45,6 +48,11 @@ pub struct ShellBar {
     output: String,
     applied_geometry: Option<(f32, f32, f32, f32, f32, BarPosition)>,
     clock: String,
+    scroll: ScrollSteps,
+    /// The media label's current scroll, None at rest.
+    marquee: Option<(Instant, crate::marquee::Pace)>,
+    /// The title and artist the label last scrolled for.
+    marquee_track: Option<(String, String)>,
     /// Set by the panel host on every panel transition; consumed at the next
     /// render, which snapshots the mouse position into `tooltips_suppressed_at`.
     suppress_tooltips_requested: bool,
@@ -71,7 +79,22 @@ impl ShellBar {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&niri, |_, _, cx| cx.notify()).detach();
-        cx.observe(&sysmon, |_, _, cx| cx.notify()).detach();
+        cx.observe(&sysmon, |this: &mut Self, sysmon, cx| {
+            let track = sysmon
+                .read(cx)
+                .media
+                .as_ref()
+                .map(|media| (media.title.clone(), media.artist.clone()));
+            if this.marquee_track != track {
+                this.marquee = None;
+                if track.is_some() {
+                    this.start_marquee(cx);
+                }
+                this.marquee_track = track;
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         cx.observe(&notifications, |_, _, cx| cx.notify()).detach();
         cx.observe(&tray, |_, _, cx| cx.notify()).detach();
@@ -118,6 +141,9 @@ impl ShellBar {
             output,
             applied_geometry: None,
             clock: String::new(),
+            scroll: ScrollSteps::default(),
+            marquee: None,
+            marquee_track: None,
             suppress_tooltips_requested: false,
             tooltips_suppressed_at: None,
         }
@@ -139,6 +165,41 @@ impl ShellBar {
 
     /// The anchored flavor: the drawer hangs under the pointer x in
     /// this bar's own coordinates.
+    /// Scroll the media label through once. One timer repaints for
+    /// it, as often as the label's pace asks.
+    fn start_marquee(&mut self, cx: &mut Context<Self>) {
+        let started = Instant::now();
+        let pace = crate::marquee::Pace::default();
+        self.marquee = Some((started, pace.clone()));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            while let Some(wait) = pace.get() {
+                if started.elapsed() + wait >= crate::marquee::MAX_PASS {
+                    break;
+                }
+                cx.background_executor().timer(wait).await;
+                let current = this.update(cx, |this, cx| {
+                    let current = this.marquee.as_ref().is_some_and(|(at, _)| *at == started);
+                    if current {
+                        cx.notify();
+                    }
+                    current
+                });
+                if !current.unwrap_or(false) {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                // a newer pass is not this one's to end
+                if this.marquee.as_ref().is_some_and(|(at, _)| *at == started) {
+                    this.marquee = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn toggle_panel_anchored(&self, kind: crate::panel::PanelKind, anchor_x: f32, cx: &mut App) {
         crate::panel::toggle_panel_anchored_on(&self.output, kind, anchor_x, cx);
     }
@@ -172,7 +233,10 @@ impl Render for ShellBar {
             self.suppress_tooltips_requested = false;
             self.tooltips_suppressed_at = Some(window.mouse_position());
         }
-        let tooltips_on = self.tooltips_suppressed_at.is_none();
+        // gpui keeps the last position after the pointer leaves, and a
+        // tooltip with it
+        let tooltips_on =
+            self.tooltips_suppressed_at.is_none() && window.is_window_hovered();
 
         // Sync the window with the configured bar geometry: the surface stays
         // stretched full-width and transparent; width/align/offset are applied
@@ -255,6 +319,8 @@ impl Render for ShellBar {
             self.applied_geometry = Some(geometry);
         }
 
+        let section = || div().h_full().min_w_0().overflow_hidden();
+
         // relative root gives the absolutely-positioned content a containing
         // block; offsets on the root element itself would be ignored
         let content = apply_corner_radii(
@@ -267,48 +333,28 @@ impl Render for ShellBar {
                 .grid()
                 .grid_cols(3)
                 .items_center()
-                .px_2()
+                .px(px(design::SPACE_LG - BUTTON_ROOM))
                 .bg(rgba(crate::theme::current().panel_bg)),
             bar.radius,
             bar.corners,
         )
-        // the three sections clip at their track edge like the center
-        // one does: one overflowing widget (a long title, a pile of
+        // each section shortens its own text when it is crowded, and
+        // clips at its track edge: one overflowing widget (a pile of
         // tray icons) costs itself some pixels, never the bar's layout
-        .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
-                .child(self.render_section(Section::Left, cx, tooltips_on)),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .flex()
-                .justify_center()
-                .gap_1p5()
-                .overflow_hidden()
-                .children(
-                    bar.center
-                        .iter()
-                        .filter_map(|widget| self.render_widget(widget, cx, tooltips_on)),
-                ),
-        )
-        .child(
-            div()
-                .min_w_0()
-                .flex()
-                .justify_end()
-                .gap_1p5()
-                .overflow_hidden()
-                .child(self.render_section(Section::Right, cx, tooltips_on))
-                .when_some(self.sysmon.read(cx).recording.clone(), |el, rec| {
-                    el.child(recording_indicator(&rec, cx, tooltips_on))
-                })
-                .when_some(sharing_state(self, cx), |el, (casts, what)| {
-                    el.child(sharing_indicator(&casts, &what, cx, tooltips_on))
-                })
-                .child(gear_button(cx, tooltips_on)),
+        .children(
+            [
+                (Section::Left, Side::Left),
+                (Section::Center, Side::Center),
+                (Section::Right, Side::Right),
+            ]
+            .map(|(which, side)| {
+                section().child(fit(
+                    side,
+                    cx.processor(move |this: &mut Self, room, _, cx| {
+                        this.render_section(which, room, cx, tooltips_on).into_any_element()
+                    }),
+                ))
+            }),
         );
 
         div()
@@ -381,64 +427,127 @@ fn self_corner(
     if corners.bottom_right { br(el) } else { el }
 }
 
-/// A tooltip that reads its text fresh from SysMon every render, so the value
-/// updates while it hangs there, not just when it first appears.
-struct SysmonTooltip {
-    sysmon: Entity<SysMon>,
-    text: Rc<dyn Fn(&SysMon, &App) -> SharedString>,
+/// A tooltip that reads its text fresh from its source every render, so the
+/// value updates while it hangs there, not just when it first appears.
+struct LiveTooltip<T> {
+    source: Entity<T>,
+    text: Rc<dyn Fn(&T, &App) -> SharedString>,
 }
 
-impl Render for SysmonTooltip {
+impl<T: 'static> Render for LiveTooltip<T> {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let text = (self.text)(self.sysmon.read(cx), cx);
-        div()
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .bg(rgb(0x11111B))
-            .text_size(px(12.))
-            .text_color(rgb(crate::theme::current().text))
-            // one line by design: these are short status labels, and a
-            // wrapped tail ("held" alone on line two) reads broken
-            .whitespace_nowrap()
-            .child(text)
+        let text = (self.text)(self.source.read(cx), cx);
+        crate::panel_kit::tooltip_card(text)
     }
 }
 
-/// `text_tooltip`'s live twin: the formatter reads SysMon at each render, so
-/// the tooltip tracks the monitors instead of freezing at show time.
-fn sysmon_tooltip(
-    sysmon: Entity<SysMon>,
-    text: impl Fn(&SysMon, &App) -> SharedString + 'static,
+/// `text_tooltip`'s live twin: the formatter reads the source at each
+/// render, so the tooltip tracks it instead of freezing at show time.
+fn live_tooltip<T: 'static>(
+    source: Entity<T>,
+    text: impl Fn(&T, &App) -> SharedString + 'static,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = Rc::new(text);
-    move |_, cx| {
-        let sysmon = sysmon.clone();
+    move |window, cx| {
+        let source = source.clone();
         let text = text.clone();
-        cx.new(|cx| {
-            cx.observe(&sysmon, |_, _, cx| cx.notify()).detach();
-            SysmonTooltip {
-                sysmon: sysmon.clone(),
-                text: text.clone(),
-            }
-        })
-        .into()
+        let tooltip = cx.new(|cx| {
+            cx.observe(&source, |_, _, cx| cx.notify()).detach();
+            LiveTooltip { source, text }
+        });
+        clear_of_bar(tooltip.into(), window, cx)
     }
 }
 
-pub use crate::panel_kit::text_tooltip;
+fn text_tooltip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let tooltip = crate::panel_kit::text_tooltip(text);
+    move |window, cx| {
+        let tooltip = tooltip(window, cx);
+        clear_of_bar(tooltip, window, cx)
+    }
+}
+
+/// gpui puts a tooltip at the pointer, where it would cover the widget
+/// it describes. Empty space between the two moves it off the bar.
+struct ClearOfBar {
+    tooltip: AnyView,
+    above: Pixels,
+    below: Pixels,
+}
+
+impl Render for ClearOfBar {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().pt(self.above).pb(self.below).child(self.tooltip.clone())
+    }
+}
+
+fn clear_of_bar(tooltip: AnyView, window: &Window, cx: &mut App) -> AnyView {
+    let (above, below) = space_off_bar(
+        window.mouse_position().y.into(),
+        window.viewport_size().height.into(),
+    );
+    cx.new(|_| ClearOfBar { tooltip, above: px(above), below: px(below) }).into()
+}
+
+/// The space to leave above a tooltip (below a bar at the top) or
+/// below one (above a bar at the bottom), from where the pointer is in
+/// the bar's window. The room for tooltips is on one side of the bar.
+fn space_off_bar(pointer: f32, window_height: f32) -> (f32, f32) {
+    if pointer < TOOLTIP_ROOM {
+        ((window_height - TOOLTIP_ROOM - pointer + design::SPACE_XS).max(0.), 0.)
+    } else {
+        (0., pointer - TOOLTIP_ROOM + design::SPACE_XS)
+    }
+}
 
 impl ShellBar {
-    fn render_section(&self, section: Section, cx: &Context<Self>, tooltips_on: bool) -> Div {
+    fn render_section(
+        &self,
+        section: Section,
+        room: Room,
+        cx: &Context<Self>,
+        tooltips_on: bool,
+    ) -> Div {
         // the settings' own slice, borrowed: the widgets clone was a
         // per-render copy of a Vec that never changed between frames
         let settings = self.settings.read(cx);
-        div().flex().flex_row().items_center().gap_1p5().children(
-            settings
-                .widgets(section)
-                .iter()
-                .filter_map(|widget| self.render_widget(widget, cx, tooltips_on)),
-        )
+        // it can be narrower than its widgets, so that a long title
+        // gives way instead of pushing the others off the bar. What
+        // still does not fit is cut off, not drawn over what is next
+        let widgets = div()
+            .h_full()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .flex_row()
+            .items_center()
+            .when(section == Section::Center, |el| {
+                el.gap(px(design::SPACE_LG - 2. * BUTTON_ROOM))
+            })
+            .children(
+                settings
+                    .widgets(section)
+                    .iter()
+                    .filter_map(|widget| self.render_widget(widget, room, cx, tooltips_on)),
+            );
+        // the rest is never cut off
+        div()
+            .h_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .child(widgets)
+            .when(section == Section::Right, |el| {
+                el.when_some(self.sysmon.read(cx).recording.clone(), |el, rec| {
+                    el.child(recording_indicator(&rec, cx, tooltips_on))
+                })
+                .when_some(sharing_state(self, cx), |el, (casts, what)| {
+                    el.child(sharing_indicator(&casts, &what, cx, tooltips_on))
+                })
+                .when(settings.shows_quick_settings(), |el| {
+                    el.child(quick_settings_button(cx, tooltips_on))
+                })
+            })
     }
 }
 
@@ -446,6 +555,7 @@ impl ShellBar {
     fn render_widget(
         &self,
         widget: &WidgetConfig,
+        room: Room,
         cx: &Context<Self>,
         tooltips_on: bool,
     ) -> Option<AnyElement> {
@@ -458,6 +568,8 @@ impl ShellBar {
             Some(kind) => kind,
             None => return self.render_custom(widget, cx, tooltips_on),
         };
+        let mut widget = widget.clone();
+        widget.mode = room.mode(kind, widget.mode, needs_attention(kind, sysmon));
         match kind {
             WidgetKind::Workspaces => {
                 let workspaces: Vec<WorkspaceItem> = niri
@@ -478,10 +590,14 @@ impl ShellBar {
             }
             WidgetKind::WindowTitle => {
                 let title = niri
-                    .focused_window()
+                    .current_window()
                     .and_then(|window| window.title.clone())
-                    .unwrap_or_else(|| "kuma".to_string());
-                Some(window_title_widget(&title, tooltips_on).into_any_element())
+                    .filter(|title| !title.is_empty())?;
+                Some(
+                    window_title_widget(&title, tooltips_on)
+                        .when(room.measuring, |el| el.max_w(px(TITLE_ROOM)))
+                        .into_any_element(),
+                )
             }
             WidgetKind::KeyboardLayout => {
                 // the mirror's layout report: a session with no report,
@@ -489,18 +605,13 @@ impl ShellBar {
                 let layouts = niri
                     .keyboard_layouts()
                     .filter(|layouts| layouts.names.len() >= 2)?;
-                let name = layouts
-                    .names
+                let code = crate::keyboard::codes(&layouts.names)
                     .get(layouts.current_idx)
                     .cloned()
-                    .unwrap_or_else(|| "layout".into());
+                    .unwrap_or_default();
                 Some(
-                    div()
-                        .id("widget-keyboard-layout")
-                        .flex()
-                        .items_center()
+                    bar_button("widget-keyboard-layout")
                         .gap_1()
-                        .cursor_pointer()
                         .on_click(cx.listener(|_, _, _, cx| {
                             // the click cycles: the compositor's own
                             // next is the native model for an ordered
@@ -515,38 +626,36 @@ impl ShellBar {
                             .detach();
                         }))
                         .when(tooltips_on, |el| {
-                            el.tooltip(text_tooltip(
-                                format!("Keyboard layout: {name} (click to cycle)").into(),
-                            ))
+                            // live: a click changes it under the pointer
+                            el.tooltip(live_tooltip(self.niri.clone(), |niri, _| {
+                                let name = niri
+                                    .keyboard_layouts()
+                                    .and_then(|layouts| layouts.names.get(layouts.current_idx))
+                                    .map_or("unknown", String::as_str);
+                                format!("Keyboard layout: {name} (click to cycle)").into()
+                            }))
                         })
-                        .when(widget.mode != WidgetMode::Text, |el| {
-                            el.child(
-                                svg()
-                                    .path("icons/keyboard.svg")
-                                    .size(px(16.))
-                                    .text_color(rgb(crate::theme::current().text)),
-                            )
-                        })
-                        .when(widget.mode != WidgetMode::Icon, |el| {
-                            el.child(
-                                div()
-                                    .h(px(16.))
-                                    .flex()
-                                    .items_center()
-                                    .text_size(px(12.))
-                                    .text_color(rgb(crate::theme::current().text))
-                                    .child(name),
-                            )
-                        })
+                        .child(
+                            svg()
+                                .path("icons/keyboard.svg")
+                                .flex_none()
+                                .size(px(16.))
+                                .text_color(rgb(crate::theme::current().text)),
+                        )
+                        .child(
+                            div()
+                                .h(px(16.))
+                                .flex()
+                                .items_center()
+                                .text_size(px(design::TEXT_BODY))
+                                .text_color(rgb(crate::theme::current().text))
+                                .child(code),
+                        )
                         .into_any_element(),
                 )
             }
             WidgetKind::Apps => Some(
-                div()
-                    .id("widget-apps")
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
+                bar_button("widget-apps")
                     .when(tooltips_on, |el| el.tooltip(text_tooltip("Apps".into())))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_panel(crate::panel::PanelKind::Launcher, cx)
@@ -559,6 +668,167 @@ impl ShellBar {
                     )
                     .into_any_element(),
             ),
+            WidgetKind::System => {
+                let theme = crate::theme::current();
+                let parts = sysmon.system_text(widget.mode != WidgetMode::Icon);
+                let warns = !sysmon.system_alerts.is_empty();
+                let body = (!parts.is_empty()).then(|| {
+                    div()
+                        .id("system-text")
+                        .min_w_0()
+                        .overflow_hidden()
+                        .h(px(16.))
+                        .flex()
+                        .items_center()
+                        .gap(px(design::SPACE_SM))
+                        .text_size(px(design::TEXT_BODY))
+                        .whitespace_nowrap()
+                        .children(parts.into_iter().map(|(text, warns)| {
+                            div()
+                                .text_color(rgb(if warns {
+                                    crate::theme::WARNING
+                                } else {
+                                    theme.text
+                                }))
+                                .when(warns, |el| {
+                                    el.font_weight(gpui::FontWeight::SEMIBOLD)
+                                })
+                                .child(text)
+                        }))
+                });
+                Some(
+                    sys_widget(
+                        kind,
+                        // the body stands in for the widget's own text
+                        WidgetMode::Icon,
+                        None,
+                        if warns { crate::theme::WARNING } else { theme.text },
+                        |sysmon: &SysMon, _| {
+                            if sysmon.system_alerts.is_empty() {
+                                return "System: all fine".into();
+                            }
+                            let lines: Vec<_> = sysmon
+                                .system_alerts
+                                .iter()
+                                .map(crate::system_alert::Alert::text)
+                                .collect();
+                            lines.join("\n").into()
+                        },
+                        widget_icon(kind),
+                        tooltips_on,
+                        self.sysmon.clone(),
+                        body,
+                    )
+                    .cursor_pointer()
+                    // centered, as every combined panel opens
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_panel(crate::panel::PanelKind::System, cx)
+                    }))
+                    .into_any_element(),
+                )
+            }
+            WidgetKind::Status => {
+                let theme = crate::theme::current();
+                let number = |text: String, color: u32| {
+                    div()
+                        .text_size(px(design::TEXT_BODY))
+                        .text_color(rgb(color))
+                        .child(text)
+                };
+                let glyph = |icon: gpui::Svg, color: u32| {
+                    icon.size(px(16.)).flex_none().text_color(rgb(color))
+                };
+                let network = sysmon.network.as_ref().map(|network| {
+                    let (icon, color) = network_glyph(network);
+                    glyph(svg().path(icon), color)
+                });
+                let volume = sysmon.volume.map(|volume| {
+                    let (icon, color) = if volume.muted {
+                        ("icons/volume-muted.svg", theme.text_dim)
+                    } else {
+                        ("icons/volume.svg", theme.text)
+                    };
+                    // as tall as the button, so it is easy to scroll on
+                    div()
+                        .id("status-volume")
+                        .h_full()
+                        .px(px(5.))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(glyph(svg().path(icon), color))
+                        .when(widget.mode != WidgetMode::Icon, |el| {
+                            el.child(number(format!("{}%", volume.percent), color))
+                        })
+                        .on_scroll_wheel(cx.listener(
+                            |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                                let steps = this.scroll.take(
+                                    WidgetKind::Status,
+                                    event.delta,
+                                    Swipe::Repeats,
+                                    Instant::now(),
+                                );
+                                if steps != 0 {
+                                    this.sysmon.update(cx, |sysmon, cx| {
+                                        sysmon.request_volume(steps * 5, cx)
+                                    });
+                                }
+                            },
+                        ))
+                });
+                let battery = sysmon.battery.map(|battery| {
+                    let low = battery.percent <= 15 && !battery.on_ac;
+                    let color = if low { crate::theme::URGENT } else { theme.text };
+                    let icon =
+                        battery_icon_svg(battery.percent, battery.charging, battery.on_ac);
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(glyph(svg().data(&icon), color))
+                        .child(
+                            number(format!("{}%", battery.percent.min(100)), color)
+                                .when(low, |el| {
+                                    el.font_weight(gpui::FontWeight::SEMIBOLD)
+                                }),
+                        )
+                });
+                // with nothing to read, it still opens the panel
+                let empty = network.is_none() && volume.is_none() && battery.is_none();
+                // the mockup's 28px, on the bars with room for it
+                let height = (self.settings.read(cx).bar.height - 8.).clamp(16., 28.);
+                Some(
+                    // a pill of its own, which the highlight lightens
+                    bar_area("widget-Status")
+                        .flex_none()
+                        .cursor_pointer()
+                        .group(BUTTON)
+                        .when(tooltips_on, |el| {
+                            el.tooltip(live_tooltip(
+                                self.sysmon.clone(),
+                                |sysmon: &SysMon, _| status_tooltip(sysmon).into(),
+                            ))
+                        })
+                        .child(StatusPill {
+                            height,
+                            contents: network
+                                .map(IntoElement::into_any_element)
+                                .into_iter()
+                                .chain(volume.map(IntoElement::into_any_element))
+                                .chain(battery.map(IntoElement::into_any_element))
+                                .chain(empty.then(|| {
+                                    glyph(svg().path("icons/sliders.svg"), theme.text)
+                                        .into_any_element()
+                                }))
+                                .collect(),
+                        })
+                        // centered, as Settings is: one opens the other
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.toggle_panel(crate::panel::PanelKind::QuickSettings, cx)
+                        }))
+                        .into_any_element(),
+                )
+            }
             WidgetKind::Cpu => sysmon.cpu.map(|usage| {
                 let percent = (usage * 100.0).round() as u32;
                 // the bar stays lean: the icon says CPU, the text only
@@ -652,13 +922,13 @@ impl ShellBar {
                 )
                 .cursor_pointer()
                 .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
-                    let scroll_y = match event.delta {
-                        gpui::ScrollDelta::Pixels(delta) => f32::from(delta.y),
-                        gpui::ScrollDelta::Lines(delta) => delta.y,
-                    };
-                    let delta = if scroll_y > 0. { 5 } else { -5 };
-                    this.sysmon
-                        .update(cx, |sysmon, cx| sysmon.request_volume(delta, cx));
+                    let steps =
+                        this.scroll
+                            .take(WidgetKind::Volume, event.delta, Swipe::Repeats, Instant::now());
+                    if steps != 0 {
+                        this.sysmon
+                            .update(cx, |sysmon, cx| sysmon.request_volume(steps * 5, cx));
+                    }
                 }))
                 .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                     // hang the mini panel under the pointer, i.e. under this widget
@@ -688,13 +958,13 @@ impl ShellBar {
                 )
                 .cursor_pointer()
                 .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
-                    let scroll_y = match event.delta {
-                        gpui::ScrollDelta::Pixels(delta) => f32::from(delta.y),
-                        gpui::ScrollDelta::Lines(delta) => delta.y,
-                    };
-                    let delta = if scroll_y > 0. { 5 } else { -5 };
-                    this.sysmon
-                        .update(cx, |sysmon, cx| sysmon.request_brightness(delta, cx));
+                    let steps =
+                        this.scroll
+                            .take(WidgetKind::Brightness, event.delta, Swipe::Repeats, Instant::now());
+                    if steps != 0 {
+                        this.sysmon
+                            .update(cx, |sysmon, cx| sysmon.request_brightness(steps * 5, cx));
+                    }
                 }))
                 .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                     let anchor = f32::from(event.position().x);
@@ -873,20 +1143,43 @@ impl ShellBar {
                 .into_any_element()
             }),
             WidgetKind::Media => sysmon.media.clone().map(|media| {
-                let text = if media.artist.is_empty() {
-                    media.title.clone()
-                } else {
-                    format!("{} – {}", media.artist, media.title)
-                };
-                let color = match media.status {
-                    Playback::Playing => crate::theme::current().accent,
-                    Playback::Paused | Playback::Stopped => crate::theme::current().text_dim,
-                };
+                let theme = crate::theme::current();
+                let playing = media.status == Playback::Playing;
+                let pass = self.marquee.clone();
+                let label = (widget.mode != WidgetMode::Icon).then(|| {
+                    crate::marquee::label(
+                        crate::marquee::Label {
+                            title: media.title,
+                            artist: media.artist,
+                            title_color: if playing { theme.text } else { theme.text_dim },
+                            artist_color: theme.text_dim,
+                        },
+                        pass,
+                    )
+                    .when(room.measuring, |el| el.max_w(px(TITLE_ROOM)))
+                });
+                let enabled = sysmon
+                    .media_player()
+                    .is_some_and(|player| player.can_play_pause);
+                // the button stands in for the icon, except in icon
+                // mode: something there must still open the panel
+                let icon = (widget.mode == WidgetMode::Icon)
+                    .then(|| widget_icon(kind))
+                    .flatten();
+                let body = div()
+                    .id("media-body")
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap(px(design::SPACE_SM))
+                    .child(media_button(playing, enabled, cx))
+                    .children(label);
                 sys_widget(
                     kind,
-                    widget.mode,
-                    Some(text),
-                    color,
+                    // the body replaces the widget's own text
+                    WidgetMode::Icon,
+                    None,
+                    if playing { theme.accent } else { theme.text_dim },
                     move |sysmon: &SysMon, _| {
                         let Some(media) = &sysmon.media else {
                             return "No media".into();
@@ -906,26 +1199,48 @@ impl ShellBar {
                             Playback::Stopped => format!("Stopped: {text}").into(),
                         }
                     },
-                    widget_icon(kind),
+                    icon,
                     tooltips_on,
                     self.sysmon.clone(),
-                    None,
+                    Some(body),
                 )
-                // it plays/pauses on click: the cursor says so
+                .min_w_0()
                 .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.sysmon
-                        .update(cx, |sysmon, cx| sysmon.request_play_pause(cx));
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if *hovered && this.marquee.is_none() {
+                        this.start_marquee(cx);
+                    }
+                }))
+                .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                    let anchor = f32::from(event.position().x);
+                    this.toggle_panel_anchored(crate::panel::PanelKind::Media, anchor, cx)
+                }))
+                .on_aux_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                    // aux clicks cover middle and right
+                    if matches!(
+                        event,
+                        gpui::ClickEvent::Mouse(event)
+                            if event.down.button == gpui::MouseButton::Middle
+                    ) {
+                        this.sysmon.update(cx, |sysmon, cx| {
+                            sysmon.request_media(crate::media::MediaAct::PlayPause, cx)
+                        });
+                    }
                 }))
                 .on_scroll_wheel(
                     cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
-                        let scroll_y = match event.delta {
-                            gpui::ScrollDelta::Pixels(delta) => f32::from(delta.y),
-                            gpui::ScrollDelta::Lines(delta) => delta.y,
+                        let steps =
+                            this.scroll
+                                .take(WidgetKind::Media, event.delta, Swipe::Once, Instant::now());
+                        let act = if steps > 0 {
+                            crate::media::MediaAct::Next
+                        } else {
+                            crate::media::MediaAct::Previous
                         };
-                        this.sysmon.update(cx, |sysmon, cx| {
-                            sysmon.request_skip(if scroll_y > 0. { 1 } else { -1 }, cx)
-                        });
+                        for _ in 0..steps.abs() {
+                            this.sysmon
+                                .update(cx, |sysmon, cx| sysmon.request_media(act, cx));
+                        }
                     }),
                 )
                 .into_any_element()
@@ -990,51 +1305,62 @@ impl ShellBar {
                 let state = self.weather.read(cx);
                 let weather_cfg = &self.settings.read(cx).weather;
                 let fahrenheit = weather_cfg.fahrenheit;
-                let _location = weather_cfg
-                    .resolved
-                    .as_ref()
-                    .map(|resolved| resolved.label.clone());
-                let stale = state.stale();
-                let color = if stale { crate::theme::current().text_dim } else { crate::theme::current().text };
-                // no location configured reads as a hidden widget until
-                // the settings page fills one in
-                let current = state.current.as_ref()?;
-                let text = match widget.mode {
-                    WidgetMode::Icon => None,
-                    WidgetMode::IconText => Some(
-                        WeatherState::format_temp(fahrenheit, current.temp_c)
-                            .trim_end_matches(['F', 'C'])
-                            .to_string(),
-                    ),
-                    WidgetMode::Text | WidgetMode::DateTime | WidgetMode::Time | WidgetMode::Date => {
-                        Some(WeatherState::format_temp(fahrenheit, current.temp_c))
+                // only weather gone old is dim: with no location yet,
+                // the cloud is there to be clicked
+                let dim = weather_cfg.resolved.is_some() && state.stale();
+                let color = if dim { crate::theme::current().text_dim } else { crate::theme::current().text };
+                let text = state.current.as_ref().and_then(|current| {
+                    let temp = WeatherState::format_temp(fahrenheit, current.temp_c);
+                    match widget.mode {
+                        WidgetMode::Icon => None,
+                        WidgetMode::IconText => {
+                            Some(temp.trim_end_matches(['F', 'C']).to_string())
+                        }
+                        WidgetMode::Text
+                        | WidgetMode::DateTime
+                        | WidgetMode::Time
+                        | WidgetMode::Date => Some(temp),
                     }
-                };
-                let (_, condition_icon) = WeatherState::condition(current.code);
+                });
+                // with nothing to say yet, there is always the icon
+                let mode = if text.is_some() { widget.mode } else { WidgetMode::Icon };
+                let condition_icon = state
+                    .current
+                    .as_ref()
+                    .map_or("icons/cloud.svg", |current| WeatherState::condition(current.code).1);
                 let weather_entity = self.weather.clone();
                 let settings_entity = self.settings.clone();
                 Some(
                     sys_widget(
                         kind,
-                        widget.mode,
+                        mode,
                         text,
                         color,
                         move |_: &SysMon, cx: &gpui::App| {
                             let state = weather_entity.read(cx);
                             let weather_cfg = &settings_entity.read(cx).weather;
                             match (&state.current, &weather_cfg.resolved) {
-                                (Some(current), Some(resolved)) => format!(
-                                    "{}: {}{}",
-                                    resolved.label,
-                                    WeatherState::format_temp(
-                                        weather_cfg.fahrenheit,
-                                        current.temp_c
-                                    ),
-                                    if state.stale() { " (stale)" } else { "" }
-                                )
-                                .into(),
-                                (_, None) => "Weather: no location set".into(),
-                                (None, Some(_)) => "Weather: waiting for first read".into(),
+                                (Some(current), Some(resolved)) => {
+                                    let temp = |celsius| {
+                                        WeatherState::format_temp(weather_cfg.fahrenheit, celsius)
+                                    };
+                                    format!(
+                                        "{}: {}, {}, feels like {}{}",
+                                        resolved.label,
+                                        WeatherState::condition(current.code).0,
+                                        temp(current.temp_c),
+                                        temp(current.feels_c),
+                                        if state.stale() { " (out of date)" } else { "" }
+                                    )
+                                    .into()
+                                }
+                                (_, None) => "Weather: choose a location".into(),
+                                (None, Some(resolved)) if state.failed => {
+                                    format!("{}: couldn't get the weather", resolved.label).into()
+                                }
+                                (None, Some(resolved)) => {
+                                    format!("{}: getting the weather", resolved.label).into()
+                                }
                             }
                         },
                         Some(WidgetIcon::Path(condition_icon)),
@@ -1056,22 +1382,28 @@ impl ShellBar {
             }
             WidgetKind::Clock => {
                 let locale = clock_locale();
-                let date = Local::now().format_localized("%A, %B %e", locale).to_string();
+                let date = Local::now().format_localized("%A, %B %-e", locale).to_string();
                 // the dial is what the clock says: the fuller face
                 // carries the compact day beside the time, the bare
                 // face the time alone, the date face the day alone,
                 // and none of them wears an icon. The date names
                 // follow the system locale like the time follows the
                 // system zone.
+                let twelve_hour = self.settings.read(cx).clock.twelve_hour;
+                let time = crate::settings::parse_hhmm(&self.clock)
+                    .map(|(hour, minute)| {
+                        crate::settings::format_time(hour, minute, twelve_hour)
+                    })
+                    .unwrap_or_default();
                 let text = match widget.mode {
-                    WidgetMode::Time => self.clock.clone(),
+                    WidgetMode::Time => time,
                     WidgetMode::Date => {
-                        Local::now().format_localized("%a %b %e", locale).to_string()
+                        Local::now().format_localized("%a %b %-e", locale).to_string()
                     }
                     _ => format!(
                         "{} · {}",
-                        Local::now().format_localized("%a %b %e", locale),
-                        self.clock.clone()
+                        Local::now().format_localized("%a %b %-e", locale),
+                        time
                     ),
                 };
                 Some(
@@ -1086,6 +1418,7 @@ impl ShellBar {
                         self.sysmon.clone(),
                     None,
                     )
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_panel(crate::panel::PanelKind::Calendar, cx)
@@ -1204,9 +1537,14 @@ impl ShellBar {
                 Some(
                     sys_widget(
                         kind,
-                        widget.mode,
-                        if lit { active } else { Some("off".into()) },
-                        if lit { crate::theme::current().text } else { crate::theme::TEXT_DIM },
+                        // off, the dim icon says it all
+                        if lit { widget.mode } else { WidgetMode::Icon },
+                        active,
+                        if lit {
+                            crate::theme::current().text
+                        } else {
+                            crate::theme::current().text_dim
+                        },
                         move |sysmon: &SysMon, _| match sysmon
                             .network
                             .as_ref()
@@ -1283,7 +1621,11 @@ impl ShellBar {
                         text,
                         color,
                         tooltip,
-                        widget_icon(kind),
+                        if dnd {
+                            Some(WidgetIcon::Path("icons/bell-off.svg"))
+                        } else {
+                            widget_icon(kind)
+                        },
                         tooltips_on,
                         self.sysmon.clone(),
                     None,
@@ -1310,13 +1652,15 @@ impl ShellBar {
                 if count == 0 && !state.stale {
                     return None;
                 }
-                let text = (count > 0).then(|| count.to_string());
-                // the accent means "there is work waiting for you"; once
-                // the build has staged it, the waiting is the machine's
+                // once the build has staged them, all that is left is the
+                // restart, whatever the last check said
                 let staged = matches!(state.applied, Some(crate::updates::ApplyOutcome::Staged));
-                let color = if state.stale {
+                let text = (count > 0 && !staged).then(|| count.to_string());
+                let color = if staged {
+                    crate::theme::current().accent
+                } else if state.stale {
                     crate::theme::current().text_dim
-                } else if state.security > 0 && !staged {
+                } else if state.security > 0 {
                     crate::theme::current().accent
                 } else {
                     crate::theme::current().text
@@ -1327,6 +1671,7 @@ impl ShellBar {
                     let staged =
                         matches!(state.applied, Some(crate::updates::ApplyOutcome::Staged));
                     match state.updates.len() {
+                        0 if staged => "Kuma Updates: restart to apply".into(),
                         0 if state.stale => "Kuma Updates: the last check failed".into(),
                         0 => "Kuma Updates: everything is current".into(),
                         n if staged => {
@@ -1346,7 +1691,11 @@ impl ShellBar {
                         text,
                         color,
                         tooltip,
-                        widget_icon(kind),
+                        if staged {
+                            Some(WidgetIcon::Path("icons/refresh.svg"))
+                        } else {
+                            widget_icon(kind)
+                        },
                         tooltips_on,
                         self.sysmon.clone(),
                         None,
@@ -1402,9 +1751,10 @@ impl ShellBar {
                 Some(
                     div()
                         .id("widget-tray")
+                        .h_full()
                         .flex()
                         .items_center()
-                        .gap_0p5()
+                        .px(px(BUTTON_ROOM - 1.))
                         .children(items.iter().map(|item| tray_icon(item, cx, tooltips_on)))
                         .into_any_element(),
                 )
@@ -1452,12 +1802,15 @@ impl ShellBar {
                 .or_else(|| crate::imaging::resolve(&key, 16))
         });
 
-        let element = div()
-            .id(SharedString::from(format!("widget-{}", widget.kind.key())))
-            .flex()
-            .items_center()
+        let element_id = SharedString::from(format!("widget-{}", widget.kind.key()));
+        let area = if manifest.click.is_some() {
+            bar_button(element_id)
+        } else {
+            bar_area(element_id)
+        };
+        let element = area
+            .flex_shrink(1.)
             .gap_1()
-            .when(manifest.click.is_some(), |el| el.cursor_pointer())
             .when(tooltips_on, |el| {
                 el.tooltip(text_tooltip(SharedString::from(tooltip)))
             })
@@ -1492,7 +1845,7 @@ impl ShellBar {
                         .items_center()
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(design::TEXT_BODY))
                                 .text_color(rgb(color))
                                 .truncate()
                                 .child(text),
@@ -1511,6 +1864,24 @@ impl ShellBar {
     }
 }
 
+/// The letter that stands in for a tray app's icon.
+fn first_letter(title: &str, tooltip: &str) -> String {
+    title
+        .chars()
+        .chain(tooltip.chars())
+        .find(|letter| letter.is_alphanumeric())
+        .map_or("?".to_string(), |letter| letter.to_uppercase().collect())
+}
+
+/// The workspace `steps` after the focused one, stopping at the ends.
+/// None when that is where it already is.
+fn workspace_after(workspaces: &[&crate::session::Workspace], steps: i32) -> Option<u64> {
+    let from = workspaces.iter().position(|workspace| workspace.is_focused)?;
+    let last = workspaces.len() as i32 - 1;
+    let to = (from as i32 + steps).clamp(0, last) as usize;
+    (to != from).then(|| workspaces[to].id)
+}
+
 /// One tray item: its icon, tooltip, and clicks. An item with a menu
 /// (the DBusMenu most SNI apps actually present) opens the tray menu
 /// panel; `ItemIsMenu` marks the menu-first applets whose left click
@@ -1526,12 +1897,9 @@ fn tray_icon(
     let has_menu = item.menu_path.is_some();
     let item_is_menu = item.is_menu;
     let tooltip = item.tooltip.clone().into();
-    div()
-        .id(gpui::SharedString::from(format!("tray-{}", item.service)))
-        .flex()
-        .items_center()
-        .px_0p5()
-        .cursor_pointer()
+    bar_button(gpui::SharedString::from(format!("tray-{}", item.service)))
+        // these are closer together
+        .px(px(3.))
         .when(tooltips_on, |el| el.tooltip(text_tooltip(tooltip)))
         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
             let x = f32::from(event.position().x);
@@ -1570,10 +1938,18 @@ fn tray_icon(
             Some(crate::imaging::IconImage::Svg(bytes)) => {
                 svg().data(bytes).size(px(16.)).into_any_element()
             }
+            // no picture of any kind: its first letter
             None => div()
-                .size(px(6.))
-                .rounded_full()
-                .bg(rgb(crate::theme::current().text_dim))
+                .size(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(4.))
+                .bg(rgb(crate::theme::current().surface))
+                .text_size(px(design::TEXT_LABEL))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(crate::theme::current().text))
+                .child(first_letter(&item.title, &item.tooltip))
                 .into_any_element(),
         })
 }
@@ -1585,6 +1961,47 @@ enum WidgetIcon {
 
 /// Registry → renderable icon. `Generated` icons resolve at their arm (they
 /// need the widget's snapshot data); asset paths resolve here, once.
+/// The status button's network icon and its color. Wi-Fi switched off
+/// on purpose is dim, and being offline otherwise is the alarm color.
+fn network_glyph(network: &crate::sysmon::NetworkState) -> (&'static str, u32) {
+    let theme = crate::theme::current();
+    match (network.online, network.wifi, network.wifi_enabled) {
+        (true, true, _) => ("icons/wifi.svg", theme.text),
+        (true, false, _) => ("icons/wired.svg", theme.text),
+        (false, _, true) => ("icons/wifi-off.svg", crate::theme::URGENT),
+        (false, _, false) => ("icons/wifi-off.svg", theme.text_dim),
+    }
+}
+
+/// What the status button's icons mean, in words, one to a line.
+fn status_tooltip(sysmon: &SysMon) -> String {
+    let mut lines = Vec::new();
+    if let Some(network) = &sysmon.network {
+        lines.push(match (network.online, network.wifi, network.ssid.as_deref()) {
+            (false, ..) if !network.wifi_enabled => "Wi-Fi: off".to_string(),
+            (false, ..) => "Network: offline".to_string(),
+            (true, true, Some(ssid)) if !ssid.is_empty() => format!("Wi-Fi: {ssid}"),
+            (true, true, _) => "Wi-Fi: connected".to_string(),
+            (true, false, _) => "Ethernet: connected".to_string(),
+        });
+    }
+    if let Some(volume) = sysmon.volume {
+        lines.push(if volume.muted {
+            "Volume: muted".to_string()
+        } else {
+            format!("Volume: {}%", volume.percent)
+        });
+    }
+    if let Some(battery) = sysmon.battery {
+        let charging = if battery.charging { " (charging)" } else { "" };
+        lines.push(format!("Battery: {}%{charging}", battery.percent.min(100)));
+    }
+    if lines.is_empty() {
+        lines.push("Quick settings".to_string());
+    }
+    lines.join("\n")
+}
+
 fn widget_icon(kind: WidgetKind) -> Option<WidgetIcon> {
     match kind.spec().icon {
         None | Some(WidgetIconSpec::Generated) => None,
@@ -1597,7 +2014,7 @@ fn widget_icon(kind: WidgetKind) -> Option<WidgetIcon> {
 /// on-ac) triple is rendered once and re-parsed never. The keys are
 /// bounded (101 x 2 x 2); a full map is smaller than one frame's
 /// string churn.
-fn battery_icon_svg(percent: u8, charging: bool, on_ac: bool) -> std::sync::Arc<[u8]> {
+pub(crate) fn battery_icon_svg(percent: u8, charging: bool, on_ac: bool) -> std::sync::Arc<[u8]> {
     static CACHE: std::sync::OnceLock<
         std::sync::Mutex<std::collections::HashMap<(u8, bool, bool), std::sync::Arc<[u8]>>>,
     > = std::sync::OnceLock::new();
@@ -1629,6 +2046,88 @@ fn render_battery_svg(percent: u8, charging: bool, on_ac: bool) -> std::sync::Ar
     svg.into_bytes().into()
 }
 
+/// The space on each side of a widget's contents, which is part of the
+/// widget: half the gap between two, so neighbors meet. (Negative
+/// margins would do it too, but gpui then measures the row as empty.)
+const BUTTON_ROOM: f32 = design::SPACE_MD / 2.;
+
+/// Something to click on the bar. It is as tall as the bar, so a click
+/// at the very edge of the screen still lands on it, and its highlight
+/// shows behind its contents.
+fn bar_button(id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
+    bar_area(id).cursor_pointer().group(BUTTON).child(Highlight)
+}
+
+/// The same space, for something there is no need to click.
+fn bar_area(id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .h_full()
+        .flex()
+        .flex_none()
+        .items_center()
+        .px(px(BUTTON_ROOM))
+}
+
+const BUTTON: &str = "bar-button";
+
+/// The Status widget's background, lighter under the pointer (see
+/// [`Highlight`]).
+#[derive(IntoElement)]
+struct StatusPill {
+    height: f32,
+    contents: Vec<AnyElement>,
+}
+
+impl gpui::RenderOnce for StatusPill {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let theme = crate::theme::current();
+        div()
+            .h(px(self.height))
+            .px(px(design::SPACE_MD))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .rounded_full()
+            .bg(rgb(theme.surface))
+            .when(window.is_window_hovered(), |el| {
+                el.group_hover(BUTTON, move |el| el.bg(rgb(theme.surface_hover)))
+            })
+            .children(self.contents)
+    }
+}
+
+/// What shows behind a [`bar_button`] under the pointer. It asks the
+/// window first: gpui keeps the last position after the pointer
+/// leaves the bar, which would leave this showing.
+#[derive(IntoElement)]
+struct Highlight;
+
+impl gpui::RenderOnce for Highlight {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let color = rgba((crate::theme::current().surface << 8) | 0xb0);
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(4.))
+            .bottom(px(4.))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .w_full()
+                    .h(px(28.))
+                    .max_h_full()
+                    .rounded_full()
+                    .when(window.is_window_hovered(), |el| {
+                        el.group_hover(BUTTON, move |el| el.bg(color))
+                    }),
+            )
+    }
+}
+
 fn sys_widget(
     kind: WidgetKind,
     mode: WidgetMode,
@@ -1640,13 +2139,12 @@ fn sys_widget(
     sysmon: Entity<SysMon>,
     extra: Option<gpui::Stateful<Div>>,
 ) -> gpui::Stateful<Div> {
-    div()
-        .id(SharedString::from(format!("widget-{kind:?}")))
-        .flex()
-        .items_center()
+    let text = text.filter(|text| mode != WidgetMode::Icon && !text.is_empty());
+    bar_button(SharedString::from(format!("widget-{kind:?}")))
+        .flex_shrink(1.)
         .gap_1()
         .when(tooltips_on, |el| {
-            el.tooltip(sysmon_tooltip(sysmon, tooltip))
+            el.tooltip(live_tooltip(sysmon, tooltip))
         })
         .when(mode != WidgetMode::Text, |el| match icon {
             Some(icon) => {
@@ -1654,12 +2152,16 @@ fn sys_widget(
                     WidgetIcon::Path(path) => svg().path(path).size(px(16.)),
                     WidgetIcon::Data(bytes) => svg().data(&bytes).size(px(16.)),
                 };
-                el.child(icon_element.text_color(rgb(color)))
+                // the text gives way on a crowded bar, never the icon:
+                // one squeezed to nothing cannot be drawn
+                el.child(icon_element.flex_none().text_color(rgb(color)))
             }
             None => el,
         })
         .when_some(extra, |el, extra| el.child(extra))
-        .when(mode != WidgetMode::Icon, |el| {
+        // with nothing to say (no count, no name) there is no box: an
+        // empty one would still take the gap, off-centering the icon
+        .when_some(text, |el, text| {
             el.child(
                 // a fixed 16px box with the text centered in it: the
                 // widget's text stands the same height as its icons
@@ -1676,13 +2178,66 @@ fn sys_widget(
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(design::TEXT_BODY))
                             .text_color(rgb(color))
                             .truncate()
-                            .children(text),
+                            .child(text),
                     ),
             )
         })
+}
+
+/// Whether a widget's text says something is wrong, so it stays on a
+/// crowded bar. The colors beside the text follow the same limits.
+fn needs_attention(kind: WidgetKind, sysmon: &SysMon) -> bool {
+    match kind {
+        WidgetKind::Temp => sysmon.temp.is_some_and(|temp| temp >= 85),
+        WidgetKind::Disk => sysmon.disk.as_ref().is_some_and(|disk| disk.percent >= 90),
+        WidgetKind::Volume => sysmon.volume.is_some_and(|volume| volume.muted),
+        WidgetKind::Mic => sysmon.mic.is_some_and(|mic| mic.muted),
+        WidgetKind::Internet => sysmon.network.as_ref().is_some_and(|net| !net.online),
+        WidgetKind::Battery => sysmon
+            .battery
+            .is_some_and(|battery| battery.percent <= 15 && !battery.on_ac),
+        _ => false,
+    }
+}
+
+/// The media widget's button, showing what a click does. Its clicks
+/// stop here, even when the player cannot play or pause: the widget
+/// under it opens the panel.
+fn media_button(
+    playing: bool,
+    enabled: bool,
+    cx: &Context<ShellBar>,
+) -> gpui::Stateful<Div> {
+    let theme = crate::theme::current();
+    div()
+        .id("media-play-pause")
+        .size(px(24.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .bg(rgb(theme.surface))
+        .when(enabled, |el| el.hover(|el| el.bg(rgb(theme.surface_hover))))
+        .when(!enabled, |el| el.cursor_default().opacity(0.4))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            if enabled {
+                this.sysmon.update(cx, |sysmon, cx| {
+                    sysmon.request_media(crate::media::MediaAct::PlayPause, cx)
+                });
+            }
+        }))
+        .child(
+            svg()
+                .path(if playing { "icons/pause.svg" } else { "icons/play.svg" })
+                .size(px(14.))
+                .flex_none()
+                .text_color(rgb(theme.accent)),
+        )
 }
 
 fn workspaces_widget(
@@ -1691,16 +2246,40 @@ fn workspaces_widget(
     tooltips_on: bool,
 ) -> Div {
     div()
+        .h_full()
         .flex()
         .flex_row()
         .items_center()
-        .gap_1()
+        .px(px(BUTTON_ROOM - 2.))
+        .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
+            let steps =
+                this.scroll
+                    .take(WidgetKind::Workspaces, event.delta, Swipe::Once, Instant::now());
+            let niri = this.niri.read(cx);
+            let output = niri.focused_output().unwrap_or_default();
+            // up is a step up the list
+            let target = workspace_after(&niri.workspaces_on(output), -steps);
+            if let Some(id) = target {
+                cx.background_spawn(async move {
+                    if let Err(err) = crate::session::focus_workspace(id) {
+                        error!("focus-workspace failed: {err:#}");
+                    }
+                })
+                .detach();
+            }
+        }))
         .children(items.iter().map(|workspace| {
             let workspace_id = workspace.id;
             // spacing is the section's gap, nothing per-widget: one
             // source of truth, so inter-widget rhythm cannot drift
-            div()
-                .id(workspace.id)
+            let area = if workspace.focused {
+                bar_area(workspace.id)
+            } else {
+                bar_button(workspace.id)
+            };
+            area
+                // these are closer together
+                .px(px(2.))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.background_spawn(async move {
                         if let Err(err) = crate::session::focus_workspace(workspace_id) {
@@ -1716,50 +2295,69 @@ fn workspaces_widget(
                 })
                 .child(
                     // the wide oval is only drawn on the focused workspace;
-                    // the rest stay compact, sharing the bar's 12px rhythm
+                    // the rest stay compact
                     div()
+                        .relative()
                         .flex()
                         .items_center()
                         .justify_center()
                         .py_0p5()
-                        .text_size(px(12.))
-                        // same 16px middle-aligned box every widget
-                        // stands on
-                        .h(px(16.))
+                        .text_size(px(design::TEXT_BODY))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .h(px(20.))
                         .when(workspace.focused, |el| {
-                            el.min_w(px(34.))
+                            el.min_w(px(32.))
                                 .px_2()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .rounded_full()
                                 .bg(rgb(crate::theme::current().accent))
                                 .text_color(rgb(crate::theme::current().accent_text))
                         })
                         .when(!workspace.focused, |el| {
-                            el.px_1().text_color(if workspace.active {
+                            el.px_1().text_color(if workspace.urgent {
+                                rgb(crate::theme::URGENT)
+                            } else if workspace.active {
                                 rgb(crate::theme::current().text)
                             } else {
                                 rgb(crate::theme::current().text_dim)
                             })
                         })
-                        .when(workspace.urgent, |el| el.text_color(rgb(crate::theme::URGENT)))
-                        .child(workspace.label.clone()),
+                        .child(workspace.label.clone())
+                        // the dock's mark: a window there wants attention
+                        .when(workspace.urgent, |el| {
+                            el.child(
+                                div()
+                                    .absolute()
+                                    // clear of the number
+                                    .top(px(0.))
+                                    .right(px(-3.))
+                                    .size(px(6.))
+                                    .rounded_full()
+                                    .bg(rgb(crate::theme::URGENT)),
+                            )
+                        }),
                 )
         }))
 }
 
 fn window_title_widget(title: &str, tooltips_on: bool) -> gpui::Stateful<Div> {
-    div()
-        .id("widget-window-title")
+    bar_area("widget-window-title")
+        // long before anything else does
+        .flex_shrink(1000.)
         .min_w_0()
-        .overflow_hidden()
-        // a 16px box with the text centered, like every widget's text
-        .h(px(16.))
-        .flex()
-        .items_center()
-        .text_size(px(12.))
-        .text_color(rgb(crate::theme::current().text))
         .when(tooltips_on, |el| el.tooltip(text_tooltip(title.into())))
-        .truncate()
-        .child(title.to_string())
+        .child(
+            // a 16px box with the text centered, like every widget's text
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .h(px(16.))
+                .flex()
+                .items_center()
+                .text_size(px(design::TEXT_BODY))
+                .text_color(rgb(crate::theme::current().text))
+                .child(div().truncate().child(title.to_string())),
+        )
 }
 
 fn recording_indicator(
@@ -1769,13 +2367,9 @@ fn recording_indicator(
 ) -> gpui::Stateful<Div> {
     let mins = rec.elapsed_secs / 60;
     let secs = rec.elapsed_secs % 60;
-    div()
-        .id("recording-indicator")
-        .flex()
-        .items_center()
+    bar_button("recording-indicator")
         .gap_1()
-        .px_1()
-        .cursor_pointer()
+        .px(px(BUTTON_ROOM + 4.))
         .when(tooltips_on, |el| {
             el.tooltip(text_tooltip("Screen recording: click to stop".into()))
         })
@@ -1796,7 +2390,7 @@ fn recording_indicator(
                 .h(px(16.))
                 .flex()
                 .items_center()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::URGENT))
                 .child(format!("{mins}:{secs:02}")),
         )
@@ -1858,13 +2452,9 @@ fn sharing_indicator(
     } else {
         "Screen sharing: click to stop"
     };
-    div()
-        .id("sharing-indicator")
-        .flex()
-        .items_center()
+    bar_button("sharing-indicator")
         .gap_1()
-        .px_1()
-        .cursor_pointer()
+        .px(px(BUTTON_ROOM + 4.))
         .when(tooltips_on, |el| el.tooltip(text_tooltip(tooltip.into())))
         .on_click(cx.listener({
             let sessions = sessions.clone();
@@ -1891,26 +2481,24 @@ fn sharing_indicator(
                 .h(px(16.))
                 .flex()
                 .items_center()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::SHARING))
                 .child(what.to_string()),
         )
 }
 
-fn gear_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Stateful<Div> {
-    div()
-        .id("settings-gear")
-        .cursor_pointer()
+fn quick_settings_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Stateful<Div> {
+    bar_button("quick-settings-button")
         .when(tooltips_on, |el| {
-            el.tooltip(text_tooltip("Settings".into()))
+            el.tooltip(text_tooltip("Quick settings".into()))
         })
+        // centered, as Settings is: one opens the other
         .on_click(cx.listener(|this, _, _, cx| {
-            // the settings panel opens onto its quick page
-            this.toggle_panel(crate::panel::PanelKind::Settings, cx)
+            this.toggle_panel(crate::panel::PanelKind::QuickSettings, cx)
         }))
         .child(
             svg()
-                .path("icons/gear.svg")
+                .path("icons/sliders.svg")
                 .size(px(16.))
                 .text_color(rgb(crate::theme::current().text)),
         )
@@ -1918,7 +2506,44 @@ fn gear_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Stateful<Div>
 
 #[cfg(test)]
 mod tests {
+    use super::{TOOLTIP_ROOM, first_letter, space_off_bar, workspace_after};
     use crate::calendar::{locale_from_name, locale_tag};
+    use crate::session::Workspace;
+
+    #[test]
+    fn scrolling_stops_at_the_first_and_last_workspace() {
+        let workspace = |id, is_focused| -> Workspace {
+            serde_json::from_value(serde_json::json!({"id": id, "is_focused": is_focused})).unwrap()
+        };
+        let all = [workspace(7, false), workspace(8, true), workspace(9, false)];
+        let all: Vec<&Workspace> = all.iter().collect();
+        assert_eq!(workspace_after(&all, 1), Some(9));
+        assert_eq!(workspace_after(&all, -1), Some(7));
+        assert_eq!(workspace_after(&all, 5), Some(9));
+        assert_eq!(workspace_after(&all, 0), None);
+        assert_eq!(workspace_after(&all[1..], -1), None);
+        // none of these has the focus
+        assert_eq!(workspace_after(&all[..1], 1), None);
+        assert_eq!(workspace_after(&[], 1), None);
+    }
+
+    #[test]
+    fn tooltips_stay_off_the_bar() {
+        // a 36px bar at the top: 4px under it, from anywhere on it
+        let height = TOOLTIP_ROOM + 36.;
+        assert_eq!(space_off_bar(0., height), (40., 0.));
+        assert_eq!(space_off_bar(35., height), (5., 0.));
+        // and at the bottom, 4px above it
+        assert_eq!(space_off_bar(TOOLTIP_ROOM, height), (0., 4.));
+        assert_eq!(space_off_bar(TOOLTIP_ROOM + 35., height), (0., 39.));
+    }
+
+    #[test]
+    fn a_tray_app_without_a_picture_has_a_letter() {
+        assert_eq!(first_letter("noscat", ""), "N");
+        assert_eq!(first_letter("", "(élan)"), "É");
+        assert_eq!(first_letter("", ""), "?");
+    }
 
     #[test]
     fn locale_tags_cut_encoding_and_modifier() {

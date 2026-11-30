@@ -1,3 +1,4 @@
+use kuma_platform::design;
 use gpui::{Context, Entity, Render, SharedString, Window, div, prelude::*, px, rgb, svg};
 
 use crate::panel_kit as kit;
@@ -38,7 +39,7 @@ impl Render for PowerProfileView {
                     .gap_2()
                     .px_3()
                     .py_2()
-                    .rounded_md()
+                    .rounded(px(design::RADIUS_CONTROL))
                     .cursor_pointer()
                     .bg(rgb(if active { crate::theme::current().surface } else { crate::theme::current().inset }))
                     .hover(|style| style.bg(rgb(crate::theme::current().surface)))
@@ -55,7 +56,7 @@ impl Render for PowerProfileView {
                     .child(
                         div()
                             .flex_1()
-                            .text_size(px(12.))
+                            .text_size(px(design::TEXT_BODY))
                             .text_color(rgb(if active { crate::theme::current().text } else { crate::theme::current().text_dim }))
                             .child(profile.title()),
                     )

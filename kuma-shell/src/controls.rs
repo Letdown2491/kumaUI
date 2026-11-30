@@ -1,6 +1,9 @@
 //! Shared interactive controls: the canvas-painted slider and its row, and
 //! the toggle pill. Quick settings and the per-widget mini panels use these.
 
+use kuma_platform::design;
+
+use crate::keys::KeyTarget as _;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -31,6 +34,16 @@ pub fn value_at(x: Pixels, bounds: Bounds<Pixels>) -> Option<u8> {
 /// the stash every frame (prepaint precedes dispatch), so drag math reads
 /// them from the shared cell.
 pub fn slider_track(value: u8, stash: TrackStash) -> Canvas<Bounds<Pixels>> {
+    slider_track_on(crate::theme::current().surface, value, stash)
+}
+
+/// The same slider with its own track color, for a card whose fill
+/// would hide the usual one.
+pub fn slider_track_on(
+    color: u32,
+    value: u8,
+    stash: TrackStash,
+) -> Canvas<Bounds<Pixels>> {
     let stash_painting = stash.clone();
     let value = f32::from(value) / 100.;
     canvas(
@@ -45,7 +58,7 @@ pub fn slider_track(value: u8, stash: TrackStash) -> Canvas<Bounds<Pixels>> {
             window.paint_quad(quad(
                 bounds,
                 px(3.),
-                rgb(crate::theme::current().surface),
+                rgb(color),
                 px(0.),
                 gpui::transparent_black(),
                 gpui::BorderStyle::default(),
@@ -111,7 +124,7 @@ pub fn slider_row(
         .child(
             div()
                 .w(px(32.))
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .text_align(TextAlign::Right)
                 .child(format!("{percent}%")),
@@ -127,6 +140,18 @@ pub fn toggle_row(
     enabled: bool,
     on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<Div> {
+    toggle_row_with_note(id, icon_path, label, "", enabled, on_click)
+}
+
+/// `toggle_row`, with a line under its label.
+pub fn toggle_row_with_note(
+    id: &str,
+    icon_path: &'static str,
+    label: &str,
+    note: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<Div> {
     div()
         .id(SharedString::from(id))
         .flex()
@@ -134,10 +159,11 @@ pub fn toggle_row(
         .gap_2()
         .px_3p5()
         .py_2p5()
-        .rounded_lg()
+        .rounded(px(design::RADIUS_INNER))
         .bg(rgb(crate::theme::current().surface))
         .cursor_pointer()
         .hover(|style| style.bg(rgb(crate::theme::current().surface_hover)))
+        .key_stop()
         .on_click(on_click)
         .child(
             svg()
@@ -148,11 +174,62 @@ pub fn toggle_row(
         .child(
             div()
                 .flex_1()
-                .text_size(px(12.))
+                .min_w_0()
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(if enabled { crate::theme::current().text } else { crate::theme::current().text_dim }))
-                .child(label.to_string()),
+                .child(label.to_string())
+                .when(!note.is_empty(), |el| {
+                    el.child(
+                        div()
+                            .text_size(px(design::TEXT_SMALL))
+                            .text_color(rgb(crate::theme::current().text_dim))
+                            .child(note),
+                    )
+                }),
         )
         .child(toggle_switch(enabled))
+}
+
+/// A row of choices, one of them picked.
+pub fn segmented(
+    id: &'static str,
+    options: &[&'static str],
+    current: usize,
+    on_pick: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
+) -> Div {
+    let theme = crate::theme::current();
+    div()
+        .flex()
+        .flex_none()
+        .gap(px(design::SPACE_XS))
+        .p(px(design::SPACE_XS))
+        .rounded(px(design::RADIUS_CONTROL))
+        .bg(rgb(theme.inset))
+        .children(options.iter().enumerate().map(|(index, option)| {
+            let on_pick = on_pick.clone();
+            div()
+                .id(SharedString::from(format!("{id}-{index}")))
+                .h(px(28.))
+                .px(px(10.))
+                .flex()
+                .items_center()
+                .rounded(px(design::RADIUS_CONTROL))
+                .text_size(px(design::TEXT_BODY))
+                .cursor_pointer()
+                .map(|el| {
+                    if index == current {
+                        el.bg(rgb(theme.accent))
+                            .text_color(rgb(theme.accent_text))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                    } else {
+                        el.text_color(rgb(theme.text))
+                            .hover(|el| el.bg(rgb(crate::theme::current().surface)))
+                    }
+                })
+                .key_stop()
+                .on_click(move |_, window, cx| on_pick(index, window, cx))
+                .child(*option)
+        }))
 }
 
 /// The pill-with-knob switch on the right of a toggle row. Public for the
@@ -176,6 +253,32 @@ pub fn toggle_switch(enabled: bool) -> Div {
         } else {
             crate::theme::current().text_dim
         })))
+}
+
+/// A page's own switch, for the end of its header. The header names
+/// it.
+pub fn header_switch(
+    id: &'static str,
+    enabled: bool,
+    on_click: impl Fn(&gpui::ClickEvent, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .w(px(52.))
+        .h(px(44.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(design::RADIUS_INNER))
+        .cursor_pointer()
+        .hover(|el| el.bg(rgb(crate::theme::current().surface)))
+        .tooltip(crate::panel_kit::text_tooltip(
+            if enabled { "Turn off" } else { "Turn on" }.into(),
+        ))
+        .key_stop()
+        .on_click(on_click)
+        .child(toggle_switch(enabled))
 }
 
 #[cfg(test)]

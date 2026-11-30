@@ -1,34 +1,34 @@
 # Session deployment
 
-What kumaOS needs from the session side of kumaUI, and what the
-image wires in. This is the counterpart of `greeter-deploy.md`:
-that doc covers the login screen, this one covers what the user
-lands in after it.
+How kumaOS starts the desktop after sign-in. For the login screen, see
+[greeter-deploy.md](greeter-deploy.md).
 
-## The blank-second problem
+## Avoiding a black screen
 
-After login the handoff is serial: the greeter exits (its niri
-dies), greetd starts `niri-session`, which imports the environment
-into the user manager, starts `niri.service`, waits for it, then
-starts `graphical-session.target`, and only then does
-`kuma-shell.service` (ordered `After=graphical-session.target`)
-come up. Every step is a systemctl round trip. During all of it
-the VT shows whatever niri paints, which is black.
+After sign-in, these start one after another:
 
-kumaUI cannot remove the chain, but it can make it invisible.
+1. The login screen and its niri close.
+2. greetd starts `niri-session`, which sets up the environment and starts
+   `niri.service`.
+3. When niri is ready, `graphical-session.target` starts.
+4. `kuma-shell.service` starts after that target.
 
-## What kumaUI ships
+Until the shell draws the wallpaper, the screen shows only niri's
+background, which is black by default. kumaUI cannot skip these steps, but
+it can match that background to its own colors.
+
+## What kumaUI provides
 
 - `/usr/share/kumaos/session-niri.kdl` (from `session-niri.kdl` in
   this repo): the stock session config plus `layout.background-color`
   set to the shell's wallpaper base (`#11111B`) and
   `hotkey-overlay.skip-at-startup`. The gap between niri coming up
-  and the shell painting the wallpaper reads as a solid fade
+  and the shell painting the wallpaper is a solid color
   instead of a black flash.
-- `greeter-niri.kdl` carries the same background color, so the
-  greeter-to-session handoff never changes shade either.
+- `greeter-niri.kdl`: the login screen's config, with the same background
+  color, so it does not change during sign-in.
 
-## What the image wires in
+## What kumaOS sets up
 
 A drop-in for `niri.service` that points the session compositor at
 the shipped config:
@@ -40,16 +40,14 @@ ExecStart=
 ExecStart=/usr/bin/niri --session -c /usr/share/kumaos/session-niri.kdl
 ```
 
-Everything else (`niri-session`, the narrowed `import-environment`
-sed, `kuma-shell.service` ordering) stays as is. If a later
-measurement pass shows the shell is gated behind the target for too
-long, the next step is re-anchoring `kuma-shell.service` to
-`niri.service` (`After=niri.service` instead of
-`After=graphical-session.target`), not bypassing systemd.
+Nothing else needs to change. If the shell turns out to wait too long for
+`graphical-session.target`, try `After=niri.service` in
+`kuma-shell.service` instead. Keep using systemd to start it.
 
-## Measuring the handoff
+## Measuring it
 
-To find where the seconds go, log in and read the timestamps:
+To see what takes the time, sign in and run this. If your user ID is not
+1000, change `user@1000.service` to match (`id -u` shows it):
 
 ```
 journalctl -b -o short-precise \
@@ -58,16 +56,20 @@ journalctl -b -o short-precise \
   -u kuma-shell.service
 ```
 
-The interesting spans: greetd `start_session` to `niri.service`
-active (the wrapper), niri active to `kuma-shell.service` started
-(the target chain), and kuma-shell start to its first surface
-(gpui init). If the first span dominates on the first login after
-boot, the user manager is starting cold and pre-warming it
-(linger or a system-side want) buys more than any ordering change.
+Compare three parts:
 
-Measured on motherbox (2026-10-04, warm re-login): the shell-side
-path (exec to surfaces up, read from the shell's own `boot:` phase
-logs) took 16 ms. The shell is not the blank-second cost; whatever
-the handoff chain spends, it spends before the shell execs, so
-re-anchoring and shell-side deferral are near-worthless warm. A
-cold-boot (first login) capture is the number still missing.
+- **greetd starting the session, to niri being ready.** If this is slow only
+  the first time you sign in after a restart, starting the user's systemd
+  earlier may help more than changing the order.
+- **niri being ready, to `kuma-shell.service` starting.** This is the wait
+  for `graphical-session.target`.
+- **`kuma-shell.service` starting, to the bar opening.** The shell logs
+  `boot: first bar up` at this point. To see it, set `RUST_LOG=info` for
+  the service.
+
+On the main test laptop, the bar opened 377 ms after the shell started
+(2026-11-30, restarting the service). Don't use `boot: setup done` for
+this. It is logged before any window opens, so it leaves out setting up the
+GPU. That is why an older measurement of 16 ms was wrong.
+
+The first sign-in after a restart has not been measured.

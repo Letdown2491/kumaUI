@@ -7,7 +7,7 @@ Status: accepted (2026-10-08)
 The 2026-10-08 RAM-focused architecture review (all file:line claims verified
 against the tree at 76bf810) found that ADR-0011's guarantee, "the atlas page
 count is bounded by the concurrent image set", holds in exactly one place:
-`notifications.rs::drop_icon`, then and still the only `drop_image` call in the
+`notifications.rs::drop_images`, then and still the only `drop_image` call in the
 repo. gpui paints a `RenderImage` as an atlas tile keyed by that instance's
 `image_id`, and nothing but an explicit `drop_image` ever frees it. Three
 surfaces never learned the rule:
@@ -45,7 +45,7 @@ pixels and their atlas tiles. Two functions carry the whole interface:
   The cache is LRU-capped at 256 (name, size) entries with negative caching
   kept; `cached_icon` and `resolve_icon` retire in favor of it.
 - `release(image, cx)`: the explicit tile drop, the formalized
-  `drop_icon` pattern, for caller-owned images whose asset is leaving: the
+  `drop_images` pattern, for caller-owned images whose asset is leaving: the
   tray's pixmap items (cached per item id, released on replacement), the
   wallpaper (released when a rotation's replacement decode lands), and
   Koguma's evicted thumbnails.

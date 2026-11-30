@@ -1,5 +1,8 @@
 # Phase-zero audit: what breaks when a second bar exists, 2026-11-20
 
+> **Historical:** these are research notes from when this work was done. They are not
+> kept up to date, so check the code before relying on them.
+
 The audit #72 asks for before per-output surfaces land: every path that
 assumes exactly one bar surface. Read against today's tree
 (b9181b5), with the lock screen as the in-house per-output reference

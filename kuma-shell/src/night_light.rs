@@ -4,7 +4,10 @@
 //! pattern: independent connection, no GUI state, and one honest
 //! logged line when the compositor lacks the protocol.
 
+use std::io::{Read, Write};
 use std::os::fd::{AsFd, AsRawFd, FromRawFd};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
 
 use gpui::{App, Entity};
 use wayland_client::{
@@ -19,14 +22,9 @@ use wayland_protocols_wlr::gamma_control::v1::client::{
 
 use crate::settings::{NightLightConfig, Settings};
 
-/// How often the loop wakes: fast enough that a settings change
-/// applies before the user notices a delay (well under a second),
-/// while the Wayland fd stays quiet between events.
-const LOOP_TICK_MS: i32 = 500;
-
 /// How often the schedule is re-evaluated and the ramp re-applied:
 /// the window's grain is a minute.
-const APPLY_TICK_SECS: u64 = 60;
+const APPLY_EVERY: Duration = Duration::from_secs(60);
 
 /// A Failed control's output re-asks after this long, doubling per
 /// failure to the cap: a compositor that rejects gamma outright (a
@@ -37,7 +35,7 @@ const REBIND_COOLDOWN_START_MS: u64 = 1_000;
 const REBIND_COOLDOWN_MAX_MS: u64 = 60_000;
 
 /// One Wayland connection for the shell's lifetime: the config
-/// arrives through shared state and the loop reads it each tick, so
+/// arrives through shared state and a byte wakes the loop, so
 /// a settings change never re-mints the client (a new connection
 /// would drop the output's exclusive gamma control for a moment,
 /// and niri restores neutral gamma in that gap: a visible flicker).
@@ -48,14 +46,25 @@ pub fn run(settings: &Entity<Settings>, cx: &mut App) {
         version: std::sync::atomic::AtomicU64::new(0),
     };
     let shared = std::sync::Arc::new(shared);
+    let (waker, wake) = wake_pair().expect("night light wake sockets");
 
     cx.observe(settings, {
         let shared = shared.clone();
         move |settings: Entity<Settings>, cx: &mut App| {
-            *shared.config.lock().unwrap() = settings.read(cx).night_light.clone();
+            let config = settings.read(cx).night_light.clone();
+            {
+                let mut known = shared.config.lock().unwrap();
+                if *known == config {
+                    return;
+                }
+                *known = config;
+            }
             shared
                 .version
                 .store(shared.version.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+            // a full socket already has a wake waiting, and a closed
+            // one means the thread stopped for good
+            let _ = (&waker).write(&[1]);
         }
     })
     .detach();
@@ -66,7 +75,7 @@ pub fn run(settings: &Entity<Settings>, cx: &mut App) {
             // a dead connection (compositor restart) retries rather
             // than ending the feature
             loop {
-                if let Err(err) = apply_loop(shared.clone()) {
+                if let Err(err) = apply_loop(shared.clone(), &wake) {
                     // a compositor without the gamma protocol is a
                     // permanent answer: one honest line, then the
                     // thread parks. Retrying would log the same error
@@ -94,7 +103,42 @@ struct NightShared {
 
 use std::sync::atomic::Ordering;
 
-fn apply_loop(shared: SharedConfig) -> anyhow::Result<()> {
+/// The settings' end and the loop's. Neither ever blocks.
+fn wake_pair() -> std::io::Result<(UnixStream, UnixStream)> {
+    let (waker, wake) = UnixStream::pair()?;
+    waker.set_nonblocking(true)?;
+    wake.set_nonblocking(true)?;
+    Ok((waker, wake))
+}
+
+/// Take every waiting byte, so the next wait is a real one.
+fn drain(mut wake: &UnixStream) {
+    let mut bytes = [0; 64];
+    while matches!(wake.read(&mut bytes), Ok(read) if read > 0) {}
+}
+
+/// How long the loop may sleep: until the schedule is due, or the first
+/// output is due another try.
+fn next_wake(since_apply: Duration, retries: impl Iterator<Item = Duration>) -> Duration {
+    retries.fold(APPLY_EVERY.saturating_sub(since_apply), Duration::min)
+}
+
+/// Wait for one of the two to have something. True when the first does:
+/// reading it when only the second does is an error.
+fn wait(connection: i32, wake: i32, timeout: Duration) -> bool {
+    let mut fds = [connection, wake].map(|fd| libc::pollfd {
+        fd,
+        events: libc::POLLIN,
+        revents: 0,
+    });
+    // rounded up: a wait cut short by under a millisecond would spin
+    let millis = timeout.as_millis() as i32 + 1;
+    // SAFETY: `fds` is a live array of the length passed with it.
+    let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, millis) };
+    ready > 0 && fds[0].revents != 0
+}
+
+fn apply_loop(shared: SharedConfig, wake: &UnixStream) -> anyhow::Result<()> {
     let mut last_version = shared.version.load(Ordering::Relaxed);
     let _config = shared.config.lock().unwrap().clone();
     let connection = Connection::connect_to_env()?;
@@ -142,7 +186,7 @@ fn apply_loop(shared: SharedConfig) -> anyhow::Result<()> {
             last_version = version;
             needs_apply = true;
         }
-        if last_tick.elapsed() >= std::time::Duration::from_secs(APPLY_TICK_SECS) {
+        if last_tick.elapsed() >= APPLY_EVERY {
             // the schedule clock moved: the window may have opened
             // or closed with no settings change to announce it
             needs_apply = true;
@@ -158,23 +202,14 @@ fn apply_loop(shared: SharedConfig) -> anyhow::Result<()> {
         }
 
         connection.flush()?;
-        match connection.prepare_read() {
-            Some(guard) => {
-                let mut fds = [libc::pollfd {
-                    fd: guard.connection_fd().as_raw_fd(),
-                    events: libc::POLLIN,
-                    revents: 0,
-                }];
-                let ready = unsafe { libc::poll(fds.as_mut_ptr(), 1, LOOP_TICK_MS) };
-                if ready > 0 {
-                    guard.read()?;
-                }
+        // none when events came in already: handle those first
+        if let Some(guard) = connection.prepare_read() {
+            let timeout = next_wake(last_tick.elapsed(), app.retries());
+            let fd = guard.connection_fd().as_raw_fd();
+            if wait(fd, wake.as_raw_fd(), timeout) {
+                guard.read()?;
             }
-            None => {
-                std::thread::sleep(std::time::Duration::from_millis(
-                    LOOP_TICK_MS as u64,
-                ));
-            }
+            drain(wake);
         }
     }
 }
@@ -271,6 +306,14 @@ impl NightApp {
         }
     }
 
+    /// How long until each output without a control may be asked again.
+    fn retries(&self) -> impl Iterator<Item = Duration> + '_ {
+        self.rebind_at
+            .iter()
+            .filter(|(output, _, _)| !self.controls.iter().any(|(known, _, _)| known == output))
+            .map(|(_, at, wait)| Duration::from_millis(*wait).saturating_sub(at.elapsed()))
+    }
+
     /// Push the ramp for `kelvin` to every output. The first GammaSize
     /// event settles the ramp size; outputs report the same size, so
     /// one is enough.
@@ -309,7 +352,7 @@ fn memfd(bytes: &[u8]) -> anyhow::Result<std::fs::File> {
     if fd < 0 {
         anyhow::bail!("memfd_create failed");
     }
-    use std::io::{Seek, Write};
+    use std::io::Seek;
     let mut file = std::fs::File::from(unsafe {
         std::os::fd::OwnedFd::from_raw_fd(fd)
     });
@@ -432,5 +475,56 @@ impl Dispatch<ZwlrGammaControlV1, ()> for NightApp {
             }
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const NONE: std::iter::Empty<Duration> = std::iter::empty();
+
+    #[test]
+    fn it_sleeps_until_the_schedule_or_the_next_retry() {
+        assert_eq!(next_wake(Duration::ZERO, NONE), APPLY_EVERY);
+        assert_eq!(
+            next_wake(Duration::from_secs(45), NONE),
+            Duration::from_secs(15)
+        );
+        // overdue, as after a busy spell
+        assert_eq!(next_wake(Duration::from_secs(90), NONE), Duration::ZERO);
+
+        let retries = [Duration::from_secs(8), Duration::from_secs(2)];
+        assert_eq!(
+            next_wake(Duration::ZERO, retries.into_iter()),
+            Duration::from_secs(2)
+        );
+        // a retry later than the schedule waits its turn
+        assert_eq!(
+            next_wake(Duration::from_secs(59), retries.into_iter()),
+            Duration::from_secs(1)
+        );
+    }
+
+    #[test]
+    fn a_settings_change_ends_the_wait_without_a_wayland_event() {
+        // the far end stays open, so the stand-in connection is quiet
+        let (connection, _server) = UnixStream::pair().unwrap();
+        let (waker, wake) = wake_pair().unwrap();
+        let (fd, wake_fd) = (connection.as_raw_fd(), wake.as_raw_fd());
+
+        (&waker).write_all(&[1, 1]).unwrap();
+        let started = std::time::Instant::now();
+        assert!(!wait(fd, wake_fd, Duration::from_secs(30)));
+        assert!(started.elapsed() < Duration::from_secs(10));
+
+        // drained, the next wait is a real one
+        drain(&wake);
+        let started = std::time::Instant::now();
+        assert!(!wait(fd, wake_fd, Duration::from_millis(50)));
+        assert!(started.elapsed() >= Duration::from_millis(50));
+
+        (&_server).write_all(&[1]).unwrap();
+        assert!(wait(fd, wake_fd, Duration::from_secs(30)));
     }
 }

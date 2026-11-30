@@ -1,6 +1,6 @@
 # ADR-0011: The Shell returns memory to the OS at two seams
 
-Status: accepted (2026-10-03)
+Status: accepted (2026-10-03), amended 2026-11-29 (the arena cap, below)
 
 ## Context
 
@@ -27,7 +27,7 @@ Memory is returned at two seams, both inside kuma-shell, no vendor patch:
 - **Icon death drops atlas tiles.** Wherever a notification leaves the
   history (dismiss, clear, cap eviction, id replacement with a different
   image), its raster icon's tiles are dropped via `App::drop_image`
-  (`notifications.rs::drop_icon`). The atlas page then empties and the
+  (`notifications.rs::drop_images`). The atlas page then empties and the
   next image reuses it instead of pushing a new one. `insert_notification`
   returns the entries the cap pushed out so the callers own the drop.
 - **A 30 s background trim.** A detached task calls `malloc_trim(0)`,
@@ -47,3 +47,24 @@ Memory is returned at two seams, both inside kuma-shell, no vendor patch:
 - The atlas page count is bounded by the concurrent image set, not the
   lifetime image set. Emoji and glyph tiles still live forever (a
   bounded, zed-level design choice; not touched).
+
+## Amendment: the Shell caps its own arenas (2026-11-29)
+
+The trim was not enough on its own. Under headless sway, five visits to
+the settings' Backgrounds page (twenty 4K wallpapers) took the Shell's
+private memory from about 90 MB to a 432 MB peak. 374 MB was still there
+70 seconds after the panel closed, which is two trims later. With
+`MALLOC_ARENA_MAX=2` the same build settled at 89 MB. What exactly holds
+the pages in the uncapped arenas was not tracked down.
+
+Commit b5a1b89 says the live service's override supplied the cap. That
+setting is gone, and the memory probe went on exporting the variable for
+itself, so it measured a Shell that session was not running. `main` now
+calls `mallopt(M_ARENA_MAX, 2)` before any thread starts, and nothing
+outside the binary has to set it. With no variable set, a build with
+that call peaked at 219 MB and settled at 87 MB. A `MALLOC_ARENA_MAX` in
+the environment still wins, to compare values. The probe leaves it unset
+and visits the Backgrounds page.
+
+Fewer arenas mean threads can wait on each other to allocate. That cost
+has not been measured. The trim stays.
