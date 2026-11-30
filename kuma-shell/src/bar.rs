@@ -232,7 +232,10 @@ impl Render for ShellBar {
             self.suppress_tooltips_requested = false;
             self.tooltips_suppressed_at = Some(window.mouse_position());
         }
-        let tooltips_on = self.tooltips_suppressed_at.is_none();
+        // gpui keeps the last position after the pointer leaves, and a
+        // tooltip with it
+        let tooltips_on =
+            self.tooltips_suppressed_at.is_none() && window.is_window_hovered();
 
         // Sync the window with the configured bar geometry: the surface stays
         // stretched full-width and transparent; width/align/offset are applied
@@ -315,6 +318,8 @@ impl Render for ShellBar {
             self.applied_geometry = Some(geometry);
         }
 
+        let section = || div().h_full().min_w_0().overflow_hidden();
+
         // relative root gives the absolutely-positioned content a containing
         // block; offsets on the root element itself would be ignored
         let content = apply_corner_radii(
@@ -327,7 +332,7 @@ impl Render for ShellBar {
                 .grid()
                 .grid_cols(3)
                 .items_center()
-                .px(px(design::SPACE_LG))
+                .px(px(design::SPACE_LG - BUTTON_ROOM))
                 .bg(rgba(crate::theme::current().panel_bg)),
             bar.radius,
             bar.corners,
@@ -336,18 +341,15 @@ impl Render for ShellBar {
         // one does: one overflowing widget (a long title, a pile of
         // tray icons) costs itself some pixels, never the bar's layout
         .child(
-            div()
-                .min_w_0()
-                .overflow_hidden()
+            section()
                 .child(self.render_section(Section::Left, cx, tooltips_on)),
         )
         .child(
-            div()
-                .min_w_0()
+            section()
                 .flex()
+                .items_center()
                 .justify_center()
-                .gap(px(design::SPACE_LG))
-                .overflow_hidden()
+                .gap(px(design::SPACE_LG - 2. * BUTTON_ROOM))
                 .children(
                     bar.center
                         .iter()
@@ -355,12 +357,10 @@ impl Render for ShellBar {
                 ),
         )
         .child(
-            div()
-                .min_w_0()
+            section()
                 .flex()
+                .items_center()
                 .justify_end()
-                .gap(px(design::SPACE_MD))
-                .overflow_hidden()
                 .child(self.render_section(Section::Right, cx, tooltips_on))
                 .when_some(self.sysmon.read(cx).recording.clone(), |el, rec| {
                     el.child(recording_indicator(&rec, cx, tooltips_on))
@@ -474,25 +474,64 @@ fn live_tooltip<T: 'static>(
     text: impl Fn(&T, &App) -> SharedString + 'static,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let text = Rc::new(text);
-    move |_, cx| {
+    move |window, cx| {
         let source = source.clone();
         let text = text.clone();
-        cx.new(|cx| {
+        let tooltip = cx.new(|cx| {
             cx.observe(&source, |_, _, cx| cx.notify()).detach();
             LiveTooltip { source, text }
-        })
-        .into()
+        });
+        clear_of_bar(tooltip.into(), window, cx)
     }
 }
 
-pub use crate::panel_kit::text_tooltip;
+fn text_tooltip(text: SharedString) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let tooltip = crate::panel_kit::text_tooltip(text);
+    move |window, cx| {
+        let tooltip = tooltip(window, cx);
+        clear_of_bar(tooltip, window, cx)
+    }
+}
+
+/// gpui puts a tooltip at the pointer, where it would cover the widget
+/// it describes. Empty space between the two moves it off the bar.
+struct ClearOfBar {
+    tooltip: AnyView,
+    above: Pixels,
+    below: Pixels,
+}
+
+impl Render for ClearOfBar {
+    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        div().pt(self.above).pb(self.below).child(self.tooltip.clone())
+    }
+}
+
+fn clear_of_bar(tooltip: AnyView, window: &Window, cx: &mut App) -> AnyView {
+    let (above, below) = space_off_bar(
+        window.mouse_position().y.into(),
+        window.viewport_size().height.into(),
+    );
+    cx.new(|_| ClearOfBar { tooltip, above: px(above), below: px(below) }).into()
+}
+
+/// The space to leave above a tooltip (below a bar at the top) or
+/// below one (above a bar at the bottom), from where the pointer is in
+/// the bar's window. The room for tooltips is on one side of the bar.
+fn space_off_bar(pointer: f32, window_height: f32) -> (f32, f32) {
+    if pointer < TOOLTIP_ROOM {
+        ((window_height - TOOLTIP_ROOM - pointer + design::SPACE_XS).max(0.), 0.)
+    } else {
+        (0., pointer - TOOLTIP_ROOM + design::SPACE_XS)
+    }
+}
 
 impl ShellBar {
     fn render_section(&self, section: Section, cx: &Context<Self>, tooltips_on: bool) -> Div {
         // the settings' own slice, borrowed: the widgets clone was a
         // per-render copy of a Vec that never changed between frames
         let settings = self.settings.read(cx);
-        div().flex().flex_row().items_center().gap(px(design::SPACE_MD)).children(
+        div().h_full().flex().flex_row().items_center().children(
             settings
                 .widgets(section)
                 .iter()
@@ -553,12 +592,8 @@ impl ShellBar {
                     .cloned()
                     .unwrap_or_default();
                 Some(
-                    div()
-                        .id("widget-keyboard-layout")
-                        .flex()
-                        .items_center()
+                    bar_button("widget-keyboard-layout")
                         .gap_1()
-                        .cursor_pointer()
                         .on_click(cx.listener(|_, _, _, cx| {
                             // the click cycles: the compositor's own
                             // next is the native model for an ordered
@@ -602,11 +637,7 @@ impl ShellBar {
                 )
             }
             WidgetKind::Apps => Some(
-                div()
-                    .id("widget-apps")
-                    .flex()
-                    .items_center()
-                    .cursor_pointer()
+                bar_button("widget-apps")
                     .when(tooltips_on, |el| el.tooltip(text_tooltip("Apps".into())))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_panel(crate::panel::PanelKind::Launcher, cx)
@@ -749,29 +780,29 @@ impl ShellBar {
                 // the mockup's 28px, on the bars with room for it
                 let height = (self.settings.read(cx).bar.height - 8.).clamp(16., 28.);
                 Some(
-                    div()
-                        .id("widget-Status")
-                        .h(px(height))
-                        .px(px(design::SPACE_MD))
+                    // a pill of its own, which the highlight lightens
+                    bar_area("widget-Status")
                         .flex_none()
-                        .flex()
-                        .items_center()
-                        .gap(px(5.))
-                        .rounded_full()
-                        .bg(rgb(theme.surface))
-                        .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
                         .cursor_pointer()
+                        .group(BUTTON)
                         .when(tooltips_on, |el| {
                             el.tooltip(live_tooltip(
                                 self.sysmon.clone(),
                                 |sysmon: &SysMon, _| status_tooltip(sysmon).into(),
                             ))
                         })
-                        .children(network)
-                        .children(volume)
-                        .children(battery)
-                        .when(empty, |el| {
-                            el.child(glyph(svg().path("icons/sliders.svg"), theme.text))
+                        .child(StatusPill {
+                            height,
+                            contents: network
+                                .map(IntoElement::into_any_element)
+                                .into_iter()
+                                .chain(volume.map(IntoElement::into_any_element))
+                                .chain(battery.map(IntoElement::into_any_element))
+                                .chain(empty.then(|| {
+                                    glyph(svg().path("icons/sliders.svg"), theme.text)
+                                        .into_any_element()
+                                }))
+                                .collect(),
                         })
                         // centered, as Settings is: one opens the other
                         .on_click(cx.listener(|this, _, _, cx| {
@@ -1694,9 +1725,10 @@ impl ShellBar {
                 Some(
                     div()
                         .id("widget-tray")
+                        .h_full()
                         .flex()
                         .items_center()
-                        .gap_0p5()
+                        .px(px(BUTTON_ROOM - 1.))
                         .children(items.iter().map(|item| tray_icon(item, cx, tooltips_on)))
                         .into_any_element(),
                 )
@@ -1744,12 +1776,14 @@ impl ShellBar {
                 .or_else(|| crate::imaging::resolve(&key, 16))
         });
 
-        let element = div()
-            .id(SharedString::from(format!("widget-{}", widget.kind.key())))
-            .flex()
-            .items_center()
+        let element_id = SharedString::from(format!("widget-{}", widget.kind.key()));
+        let area = if manifest.click.is_some() {
+            bar_button(element_id)
+        } else {
+            bar_area(element_id)
+        };
+        let element = area
             .gap_1()
-            .when(manifest.click.is_some(), |el| el.cursor_pointer())
             .when(tooltips_on, |el| {
                 el.tooltip(text_tooltip(SharedString::from(tooltip)))
             })
@@ -1803,11 +1837,6 @@ impl ShellBar {
     }
 }
 
-/// One tray item: its icon, tooltip, and clicks. An item with a menu
-/// (the DBusMenu most SNI apps actually present) opens the tray menu
-/// panel; `ItemIsMenu` marks the menu-first applets whose left click
-/// IS the menu. Menuless items keep the classic pair: Activate on the
-/// left, SecondaryActivate on the right.
 /// The letter that stands in for a tray app's icon.
 fn first_letter(title: &str, tooltip: &str) -> String {
     title
@@ -1826,6 +1855,11 @@ fn workspace_after(workspaces: &[&crate::session::Workspace], steps: i32) -> Opt
     (to != from).then(|| workspaces[to].id)
 }
 
+/// One tray item: its icon, tooltip, and clicks. An item with a menu
+/// (the DBusMenu most SNI apps actually present) opens the tray menu
+/// panel; `ItemIsMenu` marks the menu-first applets whose left click
+/// IS the menu. Menuless items keep the classic pair: Activate on the
+/// left, SecondaryActivate on the right.
 fn tray_icon(
     item: &crate::tray::TrayItem,
     cx: &Context<ShellBar>,
@@ -1836,12 +1870,9 @@ fn tray_icon(
     let has_menu = item.menu_path.is_some();
     let item_is_menu = item.is_menu;
     let tooltip = item.tooltip.clone().into();
-    div()
-        .id(gpui::SharedString::from(format!("tray-{}", item.service)))
-        .flex()
-        .items_center()
-        .px_0p5()
-        .cursor_pointer()
+    bar_button(gpui::SharedString::from(format!("tray-{}", item.service)))
+        // these are closer together
+        .px(px(3.))
         .when(tooltips_on, |el| el.tooltip(text_tooltip(tooltip)))
         .on_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
             let x = f32::from(event.position().x);
@@ -1988,6 +2019,87 @@ fn render_battery_svg(percent: u8, charging: bool, on_ac: bool) -> std::sync::Ar
     svg.into_bytes().into()
 }
 
+/// The space on each side of a widget's contents, which is part of the
+/// widget: half the gap between two, so neighbors meet. (Negative
+/// margins would do it too, but gpui then measures the row as empty.)
+const BUTTON_ROOM: f32 = design::SPACE_MD / 2.;
+
+/// Something to click on the bar. It is as tall as the bar, so a click
+/// at the very edge of the screen still lands on it, and its highlight
+/// shows behind its contents.
+fn bar_button(id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
+    bar_area(id).cursor_pointer().group(BUTTON).child(Highlight)
+}
+
+/// The same space, for something there is no need to click.
+fn bar_area(id: impl Into<gpui::ElementId>) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
+        .relative()
+        .h_full()
+        .flex()
+        .items_center()
+        .px(px(BUTTON_ROOM))
+}
+
+const BUTTON: &str = "bar-button";
+
+/// The Status widget's background, lighter under the pointer (see
+/// [`Highlight`]).
+#[derive(IntoElement)]
+struct StatusPill {
+    height: f32,
+    contents: Vec<AnyElement>,
+}
+
+impl gpui::RenderOnce for StatusPill {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let theme = crate::theme::current();
+        div()
+            .h(px(self.height))
+            .px(px(design::SPACE_MD))
+            .flex()
+            .items_center()
+            .gap(px(5.))
+            .rounded_full()
+            .bg(rgb(theme.surface))
+            .when(window.is_window_hovered(), |el| {
+                el.group_hover(BUTTON, move |el| el.bg(rgb(theme.surface_hover)))
+            })
+            .children(self.contents)
+    }
+}
+
+/// What shows behind a [`bar_button`] under the pointer. It asks the
+/// window first: gpui keeps the last position after the pointer
+/// leaves the bar, which would leave this showing.
+#[derive(IntoElement)]
+struct Highlight;
+
+impl gpui::RenderOnce for Highlight {
+    fn render(self, window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        let color = rgba((crate::theme::current().surface << 8) | 0xb0);
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(4.))
+            .bottom(px(4.))
+            .flex()
+            .items_center()
+            .child(
+                div()
+                    .w_full()
+                    .h(px(28.))
+                    .max_h_full()
+                    .rounded_full()
+                    .when(window.is_window_hovered(), |el| {
+                        el.group_hover(BUTTON, move |el| el.bg(color))
+                    }),
+            )
+    }
+}
+
 fn sys_widget(
     kind: WidgetKind,
     mode: WidgetMode,
@@ -2000,10 +2112,7 @@ fn sys_widget(
     extra: Option<gpui::Stateful<Div>>,
 ) -> gpui::Stateful<Div> {
     let text = text.filter(|text| mode != WidgetMode::Icon && !text.is_empty());
-    div()
-        .id(SharedString::from(format!("widget-{kind:?}")))
-        .flex()
-        .items_center()
+    bar_button(SharedString::from(format!("widget-{kind:?}")))
         .gap_1()
         .when(tooltips_on, |el| {
             el.tooltip(live_tooltip(sysmon, tooltip))
@@ -2092,10 +2201,11 @@ fn workspaces_widget(
     tooltips_on: bool,
 ) -> Div {
     div()
+        .h_full()
         .flex()
         .flex_row()
         .items_center()
-        .gap_1()
+        .px(px(BUTTON_ROOM - 2.))
         .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
             let steps =
                 this.scroll
@@ -2117,8 +2227,14 @@ fn workspaces_widget(
             let workspace_id = workspace.id;
             // spacing is the section's gap, nothing per-widget: one
             // source of truth, so inter-widget rhythm cannot drift
-            div()
-                .id(workspace.id)
+            let area = if workspace.focused {
+                bar_area(workspace.id)
+            } else {
+                bar_button(workspace.id)
+            };
+            area
+                // these are closer together
+                .px(px(2.))
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.background_spawn(async move {
                         if let Err(err) = crate::session::focus_workspace(workspace_id) {
@@ -2180,19 +2296,21 @@ fn workspaces_widget(
 }
 
 fn window_title_widget(title: &str, tooltips_on: bool) -> gpui::Stateful<Div> {
-    div()
-        .id("widget-window-title")
+    bar_area("widget-window-title")
         .min_w_0()
-        .overflow_hidden()
-        // a 16px box with the text centered, like every widget's text
-        .h(px(16.))
-        .flex()
-        .items_center()
-        .text_size(px(design::TEXT_BODY))
-        .text_color(rgb(crate::theme::current().text))
         .when(tooltips_on, |el| el.tooltip(text_tooltip(title.into())))
-        .truncate()
-        .child(title.to_string())
+        .child(
+            // a 16px box with the text centered, like every widget's text
+            div()
+                .min_w_0()
+                .overflow_hidden()
+                .h(px(16.))
+                .flex()
+                .items_center()
+                .text_size(px(design::TEXT_BODY))
+                .text_color(rgb(crate::theme::current().text))
+                .child(div().truncate().child(title.to_string())),
+        )
 }
 
 fn recording_indicator(
@@ -2202,13 +2320,9 @@ fn recording_indicator(
 ) -> gpui::Stateful<Div> {
     let mins = rec.elapsed_secs / 60;
     let secs = rec.elapsed_secs % 60;
-    div()
-        .id("recording-indicator")
-        .flex()
-        .items_center()
+    bar_button("recording-indicator")
         .gap_1()
-        .px_1()
-        .cursor_pointer()
+        .px(px(BUTTON_ROOM + 4.))
         .when(tooltips_on, |el| {
             el.tooltip(text_tooltip("Screen recording: click to stop".into()))
         })
@@ -2291,13 +2405,9 @@ fn sharing_indicator(
     } else {
         "Screen sharing: click to stop"
     };
-    div()
-        .id("sharing-indicator")
-        .flex()
-        .items_center()
+    bar_button("sharing-indicator")
         .gap_1()
-        .px_1()
-        .cursor_pointer()
+        .px(px(BUTTON_ROOM + 4.))
         .when(tooltips_on, |el| el.tooltip(text_tooltip(tooltip.into())))
         .on_click(cx.listener({
             let sessions = sessions.clone();
@@ -2331,9 +2441,7 @@ fn sharing_indicator(
 }
 
 fn quick_settings_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Stateful<Div> {
-    div()
-        .id("quick-settings-button")
-        .cursor_pointer()
+    bar_button("quick-settings-button")
         .when(tooltips_on, |el| {
             el.tooltip(text_tooltip("Quick settings".into()))
         })
@@ -2351,7 +2459,7 @@ fn quick_settings_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Sta
 
 #[cfg(test)]
 mod tests {
-    use super::{first_letter, workspace_after};
+    use super::{TOOLTIP_ROOM, first_letter, space_off_bar, workspace_after};
     use crate::calendar::{locale_from_name, locale_tag};
     use crate::session::Workspace;
 
@@ -2370,6 +2478,17 @@ mod tests {
         // none of these has the focus
         assert_eq!(workspace_after(&all[..1], 1), None);
         assert_eq!(workspace_after(&[], 1), None);
+    }
+
+    #[test]
+    fn tooltips_stay_off_the_bar() {
+        // a 36px bar at the top: 4px under it, from anywhere on it
+        let height = TOOLTIP_ROOM + 36.;
+        assert_eq!(space_off_bar(0., height), (40., 0.));
+        assert_eq!(space_off_bar(35., height), (5., 0.));
+        // and at the bottom, 4px above it
+        assert_eq!(space_off_bar(TOOLTIP_ROOM, height), (0., 4.));
+        assert_eq!(space_off_bar(TOOLTIP_ROOM + 35., height), (0., 39.));
     }
 
     #[test]

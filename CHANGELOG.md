@@ -30,6 +30,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- Everything you can click on the bar responds across the bar's full height, so with no offset, clicks at the very edge of the screen count. It also shows a highlight under the pointer, except the workspace you are on. Nothing on the bar moves.
 - Notifications, Nostr Signer, and Kuma Updates always show a count when something is waiting, so they no longer offer an icon-only display. One set to icon only now shows its count.
 - The Notifications icon is a crossed-out bell while Do Not Disturb is on, even with unread notifications.
 - Kuma Updates shows a restart icon once updates are ready and only a restart is left.
@@ -68,6 +69,8 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Bar tooltips go away when the pointer leaves the bar, and no longer cover it. The keyboard layout's stays up to date while it shows.
+- A window title too long for the bar ends in "…" instead of partway through a letter.
 - Icons that were blank now show: Keyboard layout, the arrow on an open group of notifications, and the Nostr backup buttons.
 - The Keyboard layout widget works on sway. kumaUI asked sway for the wrong information, so the widget never showed.
 - The bar always takes the screen edge, with the dock inside it. At startup the dock came first, so with both at the top, panels covered the bar, and beside a side dock, the bar did not run the full width.
