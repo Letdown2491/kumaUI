@@ -1000,6 +1000,19 @@ impl SettingsView {
                 ),
             ))
             .child(kit::setting_row("Rounded corners", self.corner_toggles(cx)))
+            .child(crate::controls::toggle_row(
+                "toggle-quick-settings",
+                "icons/gear.svg",
+                "Quick settings button",
+                bar.quick_settings,
+                cx.listener(|this, _, _, cx| {
+                    this.settings
+                        .update(cx, |settings, cx| settings.toggle_quick_settings(cx));
+                }),
+            ))
+            .child(div().px_3p5().child(kit::card_note(
+                "Without the button, Settings opens with Mod+S (the kumaOS shortcut) or the command: kuma-shell msg settings",
+            )))
     }
 
     fn corner_toggles(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {

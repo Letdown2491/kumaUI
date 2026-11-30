@@ -476,6 +476,9 @@ impl Default for CornerRounding {
 pub struct BarConfig {
     pub height: f32,
     pub offset_top: f32,
+    /// Whether the quick settings button ends the bar. Without it,
+    /// `kuma-shell msg settings` still opens Settings.
+    pub quick_settings: bool,
     pub width: BarWidth,
     pub align: BarAlign,
     pub position: BarPosition,
@@ -491,6 +494,7 @@ impl Default for BarConfig {
         Self {
             height: 36.0,
             offset_top: 0.0,
+            quick_settings: true,
             width: BarWidth::default(),
             align: BarAlign::default(),
             position: BarPosition::default(),
@@ -1029,13 +1033,14 @@ impl Default for Settings {
         // The shipped arrangement: apps and workspaces on the left, the
         // clock alone in the center, and the status cluster on the right
         // (tray, notifications, volume, internet, battery), the gear
-        // after it as the bar's fixed last element. Simple and fully
+        // after it as the bar's last element. Simple and fully
         // functional out of the box; a user's first settings commit
         // takes over from there.
         Self {
             bar: BarConfig {
                 height: 32.0,
                 offset_top: 0.0,
+                quick_settings: true,
                 width: BarWidth::TwoThirds,
                 align: BarAlign::Center,
                 position: BarPosition::Top,
@@ -1375,6 +1380,11 @@ impl Settings {
 
     pub fn set_offset_top(&mut self, offset: f32, cx: &mut Context<Self>) {
         self.bar.offset_top = offset;
+        self.commit(cx);
+    }
+
+    pub fn toggle_quick_settings(&mut self, cx: &mut Context<Self>) {
+        self.bar.quick_settings = !self.bar.quick_settings;
         self.commit(cx);
     }
 
@@ -2079,6 +2089,24 @@ kind = \"nostr\"
         assert_eq!(settings.idle.lock_timeout, 900);
         assert_eq!(settings.idle.screen_off_timeout, 960);
         assert!(settings.idle.lock_before_suspend);
+    }
+
+    #[test]
+    fn the_quick_settings_button_stays_until_it_is_turned_off() {
+        // a config from before the setting keeps its button
+        let old: BarConfig = toml::from_str("height = 36.0\n").unwrap();
+        assert!(old.quick_settings);
+        // and turning it off survives a save, widgets and all
+        let off = BarConfig {
+            quick_settings: false,
+            center: vec![WidgetConfig {
+                kind: WidgetRef::Builtin(WidgetKind::Clock),
+                mode: WidgetMode::DateTime,
+            }],
+            ..BarConfig::default()
+        };
+        let saved = toml::to_string(&off).unwrap();
+        assert_eq!(toml::from_str::<BarConfig>(&saved).unwrap(), off);
     }
 
     #[test]

@@ -6,6 +6,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Added
 
+- The quick settings button at the end of the bar can be turned off, on the Bar page in Settings. It stays on until you turn it off. Without it, Settings opens with Mod+S (the kumaOS shortcut) or `kuma-shell msg settings`.
 - A media panel: album art, a progress bar that seeks with a click, play/pause, next, and previous, and with several players open, a list to pick from (#137). A pick lasts until that player closes or a different one starts playing. Web album art loads over https only, while the panel is open, and is kept only in memory.
 - The Bluetooth panel shows when a connected device is untrusted (before, only a disconnected one said so) and offers a Trust button on paired, untrusted devices. A trusted device can reconnect without a permission prompt. Devices that are already paired are never trusted without that press.
 - The tray speaks DBusMenu (#136): an item's real menu opens as a panel now instead of every click firing Activate. Separators, checkmark and radio toggles, submenus (entered in place, a Back row returns), entry icons, and disabled entries render; ItemIsMenu applets open the menu on left click, any menu on right click, and menuless items keep the classic Activate/SecondaryActivate pair. The tree refetches on the item's AboutToShow and LayoutUpdated, so toggles repaint and silent menu changes land. Menu tooltips still show on hover.

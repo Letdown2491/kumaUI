@@ -368,7 +368,9 @@ impl Render for ShellBar {
                 .when_some(sharing_state(self, cx), |el, (casts, what)| {
                     el.child(sharing_indicator(&casts, &what, cx, tooltips_on))
                 })
-                .child(gear_button(cx, tooltips_on)),
+                .when(bar.quick_settings, |el| {
+                    el.child(gear_button(cx, tooltips_on))
+                }),
         );
 
         div()
@@ -2046,7 +2048,7 @@ fn gear_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Stateful<Div>
         .id("settings-gear")
         .cursor_pointer()
         .when(tooltips_on, |el| {
-            el.tooltip(text_tooltip("Settings".into()))
+            el.tooltip(text_tooltip("Quick settings".into()))
         })
         .on_click(cx.listener(|this, _, _, cx| {
             // the settings panel opens onto its quick page
