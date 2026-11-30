@@ -842,6 +842,13 @@ pub fn toggle_panel_at(
 }
 
 fn open_panel(kind: PanelKind, target: Option<String>, cx: &mut App) {
+    // a panel would open over a window lock, where the launcher could
+    // start an app with no password, or wait under a session lock. Every
+    // way to open one comes through here
+    if crate::surfaces::locked(cx) {
+        log::info!("the session is locked: not opening {kind:?}");
+        return;
+    }
     // a session whose surfaces the compositor closed (its output went
     // away) reads as closed: running the stale close would only log
     // "window not found", and the toggle would eat its own press

@@ -786,8 +786,20 @@ pub fn connect(state: &Entity<LockState>, cx: &mut App) {
     })
     .detach();
 
+    // every way to lock or unlock changes the state, so the hint follows
+    // it. The first one clears what an earlier run left behind
+    let _ = hint_tx.try_send(state.read(cx).is_locked());
+    let mut hinted = state.read(cx).is_locked();
+    cx.observe(state, move |state, cx| {
+        let locked = state.read(cx).is_locked();
+        if locked != hinted {
+            hinted = locked;
+            let _ = hint_tx.try_send(locked);
+        }
+    })
+    .detach();
+
     let state = state.clone();
-    let lock_hint = hint_tx.clone();
     cx.spawn(async move |cx| {
         while let Ok(event) = rx.recv().await {
             cx.update(|cx| match event {
@@ -795,16 +807,13 @@ pub fn connect(state: &Entity<LockState>, cx: &mut App) {
                     let before_suspend = state.read(cx).settings.read(cx).idle.lock_before_suspend;
                     if before_suspend {
                         engage(&state, cx);
-                        let _ = lock_hint.try_send(true);
                     }
                 }
                 LockEvent::Lock => {
                     engage(&state, cx);
-                    let _ = lock_hint.try_send(true);
                 }
                 LockEvent::Unlock => {
                     state.update(cx, |state, cx| state.unlock(cx));
-                    let _ = lock_hint.try_send(false);
                 }
             });
         }

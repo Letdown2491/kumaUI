@@ -6,7 +6,6 @@ use gpui::{
 use crate::keys::{Follow, KeyTarget as _};
 use crate::controls;
 use crate::panel_kit as kit;
-use crate::paste;
 use crate::sysmon::{AccessPoint, SysMon};
 
 /// The Wi-Fi panel: the radio toggle, the network we are on, and the
@@ -136,24 +135,11 @@ impl WifiPanelView {
                 cx.stop_propagation();
                 return;
             }
-            "backspace" => {
-                edit.text.pop();
-            }
-            "space" => {
-                edit.text.push(' ');
-            }
-            "v" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
-                if let Some(text) = paste::pasted_text(cx) {
-                    edit.text.push_str(&text);
+            _ => {
+                if !crate::typing::edit(&mut edit.text, &event.keystroke, cx) {
+                    return;
                 }
             }
-            "u" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
-                edit.text.clear();
-            }
-            other if other.chars().count() == 1 && !event.keystroke.modifiers.modified() => {
-                edit.text.push_str(other);
-            }
-            _ => return,
         }
         cx.notify();
     }

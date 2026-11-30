@@ -91,6 +91,12 @@ impl SurfaceHost {
     }
 }
 
+/// Whether the session is locked. False before the surfaces exist.
+pub fn locked(cx: &App) -> bool {
+    cx.try_global::<SurfaceHost>()
+        .is_some_and(|host| host.deps.lock.read(cx).is_locked())
+}
+
 /// The map key for a display: the compositor's own output name when
 /// gpui carries one (the spelling the session mirror reports for niri
 /// and sway), else a stable fallback spelled from the display id.

@@ -87,6 +87,9 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Panels no longer open while the screen is locked. The launcher used to open over the lock screen, where it could start an app without a password.
+- Wi-Fi passwords and launcher searches accept capitals, symbols that need Shift, and accented letters. Only pasting them worked before.
+- The session's locked state (`LockedHint`) is right however the screen is locked or unlocked. An idle lock never set it, and a password or fingerprint never cleared it.
 - Escape closes a panel as soon as it opens, such as quick settings. Some panels needed a click first.
 - Changing the weather location no longer shows the old place's weather under the new name.
 - The Do Not Disturb button in quick settings follows quiet hours: it shows when they are on, and a click turns Do Not Disturb off until they end.
