@@ -36,6 +36,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Bar widgets with nothing to write beside their icon no longer leave a gap after it: Nostr Signer and Notifications without a count, Bluetooth with nothing connected, and Internet without a Wi-Fi name. The space on both sides of the icon is even now.
 - Notifications no longer cut a line of their message in half, and one waiting for an answer shows all five lines it has room for. The height limits assumed a smaller line height than the text had, so the fifth line was hidden.
 - Nostr profile picture downloads no longer follow a redirect away from https. The picture's own address already had to be https.
 - Scrolling on the bar with a touchpad or a high-resolution wheel no longer takes a step for every small movement. One swipe could skip 20 tracks or move the volume or brightness all the way. A swipe on the media widget now skips one track, one on the volume or brightness moves it 5% for about every 30px, and a wheel still takes one step per notch. Sideways scrolling, which counted as down, does nothing.

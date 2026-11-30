@@ -1806,6 +1806,7 @@ fn sys_widget(
     sysmon: Entity<SysMon>,
     extra: Option<gpui::Stateful<Div>>,
 ) -> gpui::Stateful<Div> {
+    let text = text.filter(|text| mode != WidgetMode::Icon && !text.is_empty());
     div()
         .id(SharedString::from(format!("widget-{kind:?}")))
         .flex()
@@ -1827,7 +1828,9 @@ fn sys_widget(
             None => el,
         })
         .when_some(extra, |el, extra| el.child(extra))
-        .when(mode != WidgetMode::Icon, |el| {
+        // with nothing to say (no count, no name) there is no box: an
+        // empty one would still take the gap, off-centering the icon
+        .when_some(text, |el, text| {
             el.child(
                 // a fixed 16px box with the text centered in it: the
                 // widget's text stands the same height as its icons
@@ -1847,7 +1850,7 @@ fn sys_widget(
                             .text_size(px(design::TEXT_BODY))
                             .text_color(rgb(color))
                             .truncate()
-                            .children(text),
+                            .child(text),
                     ),
             )
         })
