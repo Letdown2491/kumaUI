@@ -87,6 +87,8 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- The lock screen is a real session lock, held by the compositor. It stays locked if kuma-shell crashes or restarts, and the lock screen comes back when kuma-shell does. A display connected while locked is covered too, and compositor shortcuts stop unless they are allowed while locked. Before, a crash removed the lock. Notifications and the volume and brightness messages no longer show while locked.
+- Lock and unlock requests that arrive together keep their order, so a lock right after an unlock is no longer lost.
 - Panels no longer open while the screen is locked. The launcher used to open over the lock screen, where it could start an app without a password.
 - Wi-Fi passwords and launcher searches accept capitals, symbols that need Shift, and accented letters. Only pasting them worked before.
 - The session's locked state (`LockedHint`) is right however the screen is locked or unlocked. An idle lock never set it, and a password or fingerprint never cleared it.

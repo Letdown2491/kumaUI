@@ -101,6 +101,15 @@ local patches, which should be recorded here.
   claims its edge can never shrink: a side dock kept the screen's full
   height under the bar and ran past both ends of its space. Found by
   the crowded dock.
+- `crates/gpui/src/platform.rs`, `crates/gpui/src/app.rs`,
+  `crates/gpui_linux/src/linux/platform.rs`, and the Wayland backend's
+  `client.rs` and `window.rs`: the session lock (ext-session-lock-v1,
+  ADR-0020). `App::lock_session()` returns a stream of
+  `SessionLockEvent`, `App::unlock_session()` works only after `Locked`,
+  and `WindowKind::SessionLock` is a display's lock surface. Breaking the
+  protocol's rules is fatal, so the backend keeps them: it skips the
+  first commit, keeps the configured size, refuses a second surface for
+  an output, and closes a surface when its output's global goes.
 
 ## Behaviors to know (no patch, but they shape app code)
 

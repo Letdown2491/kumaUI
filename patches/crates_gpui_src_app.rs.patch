@@ -1,6 +1,31 @@
 --- a/vendor/zed/crates/gpui/src/app.rs
 +++ b/vendor/zed/crates/gpui/src/app.rs
-@@ -2023,7 +2023,7 @@
+@@ -1426,6 +1426,24 @@
+         self.platform.unhide_other_apps();
+     }
+ 
++    /// Asks the compositor to lock the session (Wayland's
++    /// ext-session-lock-v1), for [`crate::WindowKind::SessionLock`] windows
++    /// to cover. It stays locked if this process dies, and a new process can
++    /// then take the lock over. Fails if there is no support for it, or this
++    /// app already holds a lock.
++    pub fn lock_session(
++        &self,
++    ) -> Result<futures::channel::mpsc::UnboundedReceiver<crate::SessionLockEvent>> {
++        self.platform.lock_session()
++    }
++
++    /// Unlocks the session. False, with nothing done, unless this app's lock
++    /// has had [`crate::SessionLockEvent::Locked`]: before that, unlocking is
++    /// a protocol error.
++    pub fn unlock_session(&self) -> bool {
++        self.platform.unlock_session()
++    }
++
+     /// Returns the list of currently active displays.
+     pub fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
+         self.platform.displays()
+@@ -2023,7 +2041,7 @@
                  drop(result.take());
              }
          });
@@ -9,7 +34,7 @@
      }
  
      /// Creates an `AsyncApp`, which can be cloned and has a static lifetime
-@@ -2961,6 +2961,7 @@
+@@ -2961,6 +2979,7 @@
                  cx.window_update_stack.pop();
  
                  if window.removed {

@@ -127,6 +127,7 @@ fn main() {
             // the shell deliberately takes no part in the suspend path)
             // while the watch brings the surfaces back when outputs do.
             // Exit is the compositor's death, which is session end.
+            let lock_state = lock.clone();
             kuma_shell::surfaces::init(
                 kuma_shell::surfaces::SurfaceDeps {
                     niri,
@@ -142,6 +143,7 @@ fn main() {
                 },
                 cx,
             );
+            kuma_shell::lock::resume(&lock_state, cx);
             kuma_shell::surfaces::ensure(cx);
             kuma_shell::surfaces::watch(cx);
             log::info!("boot: surfaces up, {}ms", started.elapsed().as_millis());

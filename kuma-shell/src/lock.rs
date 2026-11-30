@@ -1,8 +1,15 @@
-//! The lock screen: opaque, wallpaper-backed surfaces on every output with
-//! exclusive keyboard, one shared password field, and PAM authentication
-//! (pam-client2, greetd's own lineage). Triggered by logind's session
-//! `Lock` signal, so `loginctl lock-session` is the universal keybind and
-//! any future idle daemon rides the same seam.
+//! The lock screen: opaque, wallpaper-backed surfaces on every output,
+//! one shared password field, and PAM authentication (pam-client2,
+//! greetd's own lineage). Triggered by logind's session `Lock` signal, so
+//! `loginctl lock-session` is the universal keybind, by the idle timeout,
+//! and by sleep.
+//!
+//! The compositor holds the lock (ext-session-lock-v1): it hides
+//! everything else, blocks its own shortcuts, covers new outputs, and
+//! stays locked if the shell dies. The next shell then takes the lock
+//! over ([`resume`]). Without that protocol, or if the lock is refused,
+//! the surfaces are ordinary windows, which are easier to get around but
+//! better than no lock.
 
 use std::ffi::{CStr, CString};
 use std::sync::Arc;
@@ -13,8 +20,8 @@ use futures_lite::StreamExt;
 use zeroize::Zeroize;
 use gpui::{
     App, AppContext, Context, DisplayId, Entity, FocusHandle, Focusable, KeyDownEvent,
-    ObjectFit, Render, RenderImage, SharedString, Window, WindowBackgroundAppearance,
-    WindowHandle, WindowOptions, div, img,
+    ObjectFit, Render, RenderImage, SessionLockEvent, SharedString, Window,
+    WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, div, img,
     layer_shell::KeyboardInteractivity,
     prelude::*,
     px, rgb, rgba,
@@ -269,11 +276,37 @@ pub enum AuthNote {
     Failure(SharedString),
 }
 
+/// What holds the lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Hold {
+    Nothing,
+    /// The compositor was asked, and has not answered yet.
+    Requested,
+    /// The compositor.
+    Session,
+    /// Only the surfaces, as ordinary windows.
+    Windows,
+}
+
+impl Hold {
+    /// Whether surfaces belong to a session lock, and not to layer-shell.
+    fn is_session(self) -> bool {
+        matches!(self, Hold::Requested | Hold::Session)
+    }
+}
+
 /// The whole lock state: locked or not, the shared password field, one
 /// surface per display, the decoded wallpaper. Views observe this; key
 /// events from whichever surface has the keyboard all feed into it.
 pub struct LockState {
     locked: bool,
+    hold: Hold,
+    /// Unlocked before the compositor answered. It may not be told until
+    /// it has, so the unlock waits for it.
+    unlock_pending: bool,
+    /// Which lock this is, so an earlier one's events are not taken for
+    /// its own.
+    generation: u64,
     password: String,
     /// Set while a PAM attempt is in flight: the field shows "checking".
     busy: bool,
@@ -281,7 +314,7 @@ pub struct LockState {
     message: Option<AuthNote>,
     wallpaper: Option<Arc<RenderImage>>,
     wallpaper_path: Option<std::path::PathBuf>,
-    surfaces: Vec<WindowHandle<LockView>>,
+    surfaces: Vec<(DisplayId, WindowHandle<LockView>)>,
     settings: Entity<Settings>,
 }
 
@@ -289,6 +322,9 @@ impl LockState {
     pub fn new(settings: Entity<Settings>) -> Self {
         Self {
             locked: false,
+            hold: Hold::Nothing,
+            unlock_pending: false,
+            generation: 0,
             password: String::new(),
             busy: false,
             message: None,
@@ -433,6 +469,17 @@ impl LockState {
         if !self.locked {
             return;
         }
+        if self.hold == Hold::Requested {
+            self.unlock_pending = true;
+            return;
+        }
+        if self.hold == Hold::Session && !cx.unlock_session() {
+            log::warn!("the compositor had already ended the session lock");
+        }
+        // after the unlock: a crash in between only locks again
+        crate::lock_record::clear();
+        self.hold = Hold::Nothing;
+        self.unlock_pending = false;
         self.locked = false;
         self.password.zeroize();
         self.busy = false;
@@ -443,8 +490,11 @@ impl LockState {
         self.wallpaper = None;
         self.wallpaper_path = None;
         cx.notify();
-        let surfaces = std::mem::take(&mut self.surfaces);
-        for handle in surfaces {
+        self.close_surfaces(cx);
+    }
+
+    fn close_surfaces(&mut self, cx: &mut Context<Self>) {
+        for (_, handle) in std::mem::take(&mut self.surfaces) {
             crate::panel::defer_close(
                 Box::new(move |cx| {
                     if let Err(err) = handle.update(cx, |_, window, _| window.remove_window()) {
@@ -690,17 +740,22 @@ impl Render for LockView {
     }
 }
 
-/// One lock surface: fullscreen on its display, above everything (overlay
-/// layer, created last), opaque, keyboard-exclusive.
-fn lock_window_options(display_id: DisplayId) -> WindowOptions {
-    crate::surfaces::layer_shell_window(crate::surfaces::LayerSurfaceSpec {
+/// One lock surface: fullscreen on its display, and opaque. It is part of
+/// the session lock, or else above everything (overlay layer, created
+/// last) and keyboard-exclusive.
+fn lock_window_options(display_id: DisplayId, session: bool) -> WindowOptions {
+    let mut options = crate::surfaces::layer_shell_window(crate::surfaces::LayerSurfaceSpec {
         namespace: "kuma-lock".into(),
         app_id: "kuma-shell-lock".into(),
         background: WindowBackgroundAppearance::Opaque,
         keyboard: KeyboardInteractivity::Exclusive,
         display_id: Some(display_id),
         ..Default::default()
-    })
+    });
+    if session {
+        options.kind = WindowKind::SessionLock;
+    }
+    options
 }
 
 /// What logind told us. Copy: both listeners may fire it repeatedly.
@@ -713,60 +768,117 @@ enum LockEvent {
     Sleep,
 }
 
-/// Open one opaque lock surface per display. Runs OUTSIDE any
-/// `LockState` update: opening a window paints its first frame, and the
-/// lock view's render reads the state; reading it mid-update would panic.
-fn open_lock_surfaces(state: &Entity<LockState>, cx: &mut App) {
-    let mut surfaces = Vec::new();
-    for display in cx.displays() {
-        match cx.open_window(lock_window_options(display.id()), |window, cx| {
+/// The one lock path every trigger shares: logind's Lock signal, idle
+/// reaching its timeout, sleep coming, and a restart while locked. An
+/// already-locked session only drops an unlock that was still waiting.
+pub fn engage(state: &Entity<LockState>, cx: &mut App) {
+    if state.read(cx).is_locked() {
+        state.update(cx, |state, _| state.unlock_pending = false);
+        return;
+    }
+    // the state flips inside the update; the surfaces open
+    // outside it (see ensure_surfaces)
+    state.update(cx, |state, cx| state.lock(cx));
+    hold_session(state, cx);
+    ensure_surfaces(state, cx);
+}
+
+/// Lock again if the last shell stopped while locked: the compositor is
+/// still locked, and only a new lock can unlock it.
+pub fn resume(state: &Entity<LockState>, cx: &mut App) {
+    if crate::lock_record::left_locked() {
+        log::warn!("the shell stopped while locked: locking again");
+        engage(state, cx);
+    }
+}
+
+/// Ask the compositor to hold the lock.
+fn hold_session(state: &Entity<LockState>, cx: &mut App) {
+    crate::lock_record::write();
+    let (hold, events) = match cx.lock_session() {
+        Ok(events) => (Hold::Requested, Some(events)),
+        Err(err) => {
+            log::error!("no session lock, so the lock is only windows: {err:#}");
+            (Hold::Windows, None)
+        }
+    };
+    let generation = state.update(cx, |state, _| {
+        state.hold = hold;
+        state.generation += 1;
+        state.generation
+    });
+    if let Some(mut events) = events {
+        let state = state.clone();
+        cx.spawn(async move |cx| {
+            while let Some(event) = events.next().await {
+                cx.update(|cx| session_lock_event(&state, generation, event, cx));
+            }
+        })
+        .detach();
+    }
+}
+
+fn session_lock_event(
+    state: &Entity<LockState>,
+    generation: u64,
+    event: SessionLockEvent,
+    cx: &mut App,
+) {
+    if !state.read(cx).locked || state.read(cx).generation != generation {
+        return;
+    }
+    state.update(cx, |state, cx| {
+        match event {
+            SessionLockEvent::Locked => {
+                log::info!("the compositor locked the session");
+                state.hold = Hold::Session;
+            }
+            SessionLockEvent::Finished => {
+                // another locker may hold it. Under that one or not, stay
+                // locked until there is a password
+                log::error!("the compositor refused or ended the session lock: using windows");
+                state.hold = Hold::Windows;
+                state.close_surfaces(cx);
+            }
+        }
+        if state.unlock_pending {
+            state.unlock(cx);
+        }
+    });
+    ensure_surfaces(state, cx);
+}
+
+/// While locked, open a surface on every display without one: all of them
+/// at first, and later any that connect. Runs OUTSIDE any `LockState`
+/// update: opening a window paints its first frame, and the lock view's
+/// render reads the state; reading it mid-update would panic.
+///
+/// A surface counts until its window closes, not until its display is
+/// missing from the list: a session lock takes one surface per display, so
+/// one closed too soon could not be replaced.
+pub fn ensure_surfaces(state: &Entity<LockState>, cx: &mut App) {
+    if !state.read(cx).locked {
+        return;
+    }
+    let session = state.read(cx).hold.is_session();
+    let mut surfaces = state.read(cx).surfaces.clone();
+    surfaces.retain(|(_, surface)| surface.update(cx, |_, _, _| {}).is_ok());
+    let covered: Vec<DisplayId> = surfaces.iter().map(|(display, _)| *display).collect();
+    let displays: Vec<DisplayId> = cx.displays().iter().map(|display| display.id()).collect();
+    for display in uncovered(&displays, &covered) {
+        match cx.open_window(lock_window_options(display, session), |window, cx| {
             cx.new(|cx| LockView::new(state.clone(), window, cx))
         }) {
-            Ok(handle) => surfaces.push(handle),
+            Ok(handle) => surfaces.push((display, handle)),
             Err(err) => log::error!("failed to open lock surface: {err:#}"),
         }
     }
     state.update(cx, |state, _| state.surfaces = surfaces);
 }
 
-/// The one lock path every trigger shares: logind's Lock signal, idle
-/// reaching its timeout, sleep coming. Idempotent: an already-locked
-/// session does nothing, so an idle watcher firing under the lock
-/// screen is noise, not a second lock.
-pub fn engage(state: &Entity<LockState>, cx: &mut App) {
-    // the state flips inside the update; the surfaces open
-    // outside it (see open_lock_surfaces)
-    let needs_lock = !state.read(cx).is_locked();
-    if needs_lock {
-        state.update(cx, |state, cx| state.lock(cx));
-        open_lock_surfaces(state, cx);
-    }
-}
-
-/// The surfaces watch's lock arm: a locked session whose surfaces died
-/// with their outputs gets them back when displays exist again. An
-/// unlocked session needs nothing; its surfaces arrive with the next
-/// [`engage`].
-pub fn ensure_surfaces(state: &Entity<LockState>, cx: &mut App) {
-    let locked = state.read(cx).is_locked();
-    if !locked {
-        return;
-    }
-    let surfaces = state.read(cx).surfaces.clone();
-    let live = surfaces
-        .iter()
-        .filter(|surface| surface.update(cx, |_, _, _| {}).is_ok())
-        .count();
-    if needs_lock_surfaces(locked, live, cx.displays().len()) {
-        open_lock_surfaces(state, cx);
-    }
-}
-
-/// Whether the lock surface pass should run. Pinned by test: outputs
-/// returning while locked must bring the lock screen back, and nothing
-/// else recreates it.
-fn needs_lock_surfaces(locked: bool, live_surfaces: usize, displays: usize) -> bool {
-    locked && live_surfaces == 0 && displays > 0
+/// The displays that need a lock surface.
+fn uncovered<T: Copy + PartialEq>(displays: &[T], covered: &[T]) -> Vec<T> {
+    displays.iter().copied().filter(|display| !covered.contains(display)).collect()
 }
 
 /// Listen for logind's session Lock/Unlock signals and drive the state.
@@ -868,21 +980,25 @@ async fn run_lock_listener(tx: Sender<LockEvent>, hint_rx: Receiver<bool>) -> an
     })
     .detach();
 
-    for (signal, event) in [("Lock", LockEvent::Lock), ("Unlock", LockEvent::Unlock)] {
-        let session = session.clone();
-        let tx = tx.clone();
-        smol::spawn(async move {
-            match session.receive_signal(signal).await {
-                Ok(mut stream) => {
-                    while stream.next().await.is_some() {
-                        let _ = tx.try_send(event);
-                    }
+    // one stream for both: in two, a lock could overtake the unlock before
+    // it, and leave the session open
+    let signal_tx = tx.clone();
+    smol::spawn(async move {
+        match session.receive_all_signals().await {
+            Ok(mut stream) => {
+                while let Some(message) = stream.next().await {
+                    let event = match message.header().member().map(|member| member.as_str()) {
+                        Some("Lock") => LockEvent::Lock,
+                        Some("Unlock") => LockEvent::Unlock,
+                        _ => continue,
+                    };
+                    let _ = signal_tx.try_send(event);
                 }
-                Err(err) => log::error!("subscribing to session {signal} failed: {err:#}"),
             }
-        })
-        .detach();
-    }
+            Err(err) => log::error!("subscribing to session signals failed: {err:#}"),
+        }
+    })
+    .detach();
 
     // PrepareForSleep is the manager's signal, not the session's: the
     // machine going under, not this session being told to lock. The
@@ -914,7 +1030,7 @@ async fn run_lock_listener(tx: Sender<LockEvent>, hint_rx: Receiver<bool>) -> an
 
 #[cfg(test)]
 mod tests {
-    use super::{has_auth_stack, needs_lock_surfaces, AuthError, FingerConversation,
+    use super::{has_auth_stack, uncovered, AuthError, FingerConversation,
         PasswordConversation};
     use std::ffi::CString;
 
@@ -989,15 +1105,15 @@ mod tests {
     }
 
     #[test]
-    fn locked_sessions_get_surfaces_back_only_when_displays_exist() {
-        // outputs returned while locked: the lock screen comes back
-        assert!(needs_lock_surfaces(true, 0, 1));
-        // unlocked: surfaces arrive with the next engage, not the watch
-        assert!(!needs_lock_surfaces(false, 0, 1));
-        // live surfaces: leave them alone
-        assert!(!needs_lock_surfaces(true, 2, 1));
-        // displayless: there is nothing to attach to; wait
-        assert!(!needs_lock_surfaces(true, 0, 0));
+    fn every_display_gets_one_lock_surface() {
+        // all of them at first, then only ones that connect
+        assert_eq!(uncovered(&[1, 2], &[]), [1, 2]);
+        assert_eq!(uncovered(&[1, 2, 3], &[1, 2]), [3]);
+        // never a second one, and one for a display that is gone is no
+        // reason for another
+        assert!(uncovered(&[1], &[1, 2]).is_empty());
+        // nothing to cover: wait
+        assert!(uncovered::<u64>(&[], &[]).is_empty());
     }
 
     #[test]

@@ -21,6 +21,7 @@ pub mod keyboard;
 pub mod keys;
 pub mod launcher;
 pub mod lock;
+pub mod lock_record;
 pub mod marquee;
 pub mod media;
 pub mod media_art;
