@@ -93,6 +93,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Koguma opens quickly on folders with thousands of files in list view. It used to build a row for every file before showing anything, which could take many seconds and gigabytes of memory.
 - The bar and wallpaper no longer sometimes appear 2 seconds late after signing in.
 - The dock opens once at startup, instead of opening, closing, and opening again. A new account no longer logs an error about its missing settings file.
 - Password prompts and the lock screen now wait for the fingerprint reader if kumaUI is still using it for an earlier check. A prompt opened soon after you unlocked with a password could send an empty password, and then stop trying the reader.
