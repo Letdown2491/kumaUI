@@ -621,6 +621,65 @@ impl ShellBar {
                     )
                     .into_any_element(),
             ),
+            WidgetKind::System => {
+                let theme = crate::theme::current();
+                let parts = sysmon.system_text(widget.mode != WidgetMode::Icon);
+                let warns = !sysmon.system_alerts.is_empty();
+                let body = (!parts.is_empty()).then(|| {
+                    div()
+                        .id("system-text")
+                        .min_w_0()
+                        .overflow_hidden()
+                        .h(px(16.))
+                        .flex()
+                        .items_center()
+                        .gap(px(design::SPACE_SM))
+                        .text_size(px(design::TEXT_BODY))
+                        .whitespace_nowrap()
+                        .children(parts.into_iter().map(|(text, warns)| {
+                            div()
+                                .text_color(rgb(if warns {
+                                    crate::theme::WARNING
+                                } else {
+                                    theme.text
+                                }))
+                                .when(warns, |el| {
+                                    el.font_weight(gpui::FontWeight::SEMIBOLD)
+                                })
+                                .child(text)
+                        }))
+                });
+                Some(
+                    sys_widget(
+                        kind,
+                        // the body stands in for the widget's own text
+                        WidgetMode::Icon,
+                        None,
+                        if warns { crate::theme::WARNING } else { theme.text },
+                        |sysmon: &SysMon, _| {
+                            if sysmon.system_alerts.is_empty() {
+                                return "System: all fine".into();
+                            }
+                            let lines: Vec<_> = sysmon
+                                .system_alerts
+                                .iter()
+                                .map(crate::system_alert::Alert::text)
+                                .collect();
+                            lines.join("\n").into()
+                        },
+                        widget_icon(kind),
+                        tooltips_on,
+                        self.sysmon.clone(),
+                        body,
+                    )
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                        let anchor = f32::from(event.position().x);
+                        this.toggle_panel_anchored(crate::panel::PanelKind::System, anchor, cx)
+                    }))
+                    .into_any_element(),
+                )
+            }
             WidgetKind::Cpu => sysmon.cpu.map(|usage| {
                 let percent = (usage * 100.0).round() as u32;
                 // the bar stays lean: the icon says CPU, the text only

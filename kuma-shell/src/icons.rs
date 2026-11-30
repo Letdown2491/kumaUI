@@ -13,6 +13,7 @@ impl AssetSource for KumaAssets {
             "icons/calendar.svg" => Some(include_bytes!("../icons/calendar.svg").as_slice()),
             "icons/gear.svg" => Some(include_bytes!("../icons/gear.svg").as_slice()),
             "icons/apps.svg" => Some(include_bytes!("../icons/apps.svg").as_slice()),
+            "icons/system.svg" => Some(include_bytes!("../icons/system.svg").as_slice()),
             "icons/media.svg" => Some(include_bytes!("../icons/media.svg").as_slice()),
             "icons/play.svg" => Some(include_bytes!("../icons/play.svg").as_slice()),
             "icons/pause.svg" => Some(include_bytes!("../icons/pause.svg").as_slice()),

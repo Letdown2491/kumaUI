@@ -323,6 +323,7 @@ pub enum PanelKind {
     Mic,
     PowerProfile,
     Media,
+    System,
     Cpu,
     Ram,
     Temp,
@@ -351,6 +352,8 @@ impl PanelKind {
             PanelKind::PowerProfile => (280., 182., KeyboardInteractivity::OnDemand),
             // measured height refines this: the player list sets it
             PanelKind::Media => (392., 274., KeyboardInteractivity::OnDemand),
+            // measured height refines this
+            PanelKind::System => (392., 440., KeyboardInteractivity::OnDemand),
             PanelKind::Cpu => (320., 220., KeyboardInteractivity::OnDemand),
             PanelKind::Ram | PanelKind::Temp | PanelKind::Disk => {
                 (320., 220., KeyboardInteractivity::OnDemand)
@@ -380,6 +383,7 @@ impl PanelKind {
             PanelKind::Mic => "mic",
             PanelKind::PowerProfile => "power-profile",
             PanelKind::Media => "media",
+            PanelKind::System => "system",
             PanelKind::Cpu => "cpu",
             PanelKind::Ram => "ram",
             PanelKind::Temp => "temp",
@@ -480,6 +484,9 @@ impl PanelKind {
                 .into(),
             PanelKind::Media => cx
                 .new(|cx| crate::media_panel::MediaPanelView::new(sysmon, window, cx, geometry))
+                .into(),
+            PanelKind::System => cx
+                .new(|cx| crate::system_panel::SystemPanelView::new(sysmon, cx, geometry))
                 .into(),
             PanelKind::Cpu => cx
                 .new(|cx| {

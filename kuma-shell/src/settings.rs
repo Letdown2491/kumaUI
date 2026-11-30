@@ -19,6 +19,9 @@ pub enum WidgetKind {
     Workspaces,
     WindowTitle,
     Apps,
+    /// CPU, memory, temperature and disk in one: quiet until one of
+    /// them needs attention.
+    System,
     Cpu,
     Ram,
     Temp,
@@ -92,6 +95,14 @@ pub const WIDGETS: &[WidgetSpec] = &[
         label: "Apps",
         icon: Some(WidgetIconSpec::Path("icons/apps.svg")),
         modes: &[WidgetMode::Icon],
+    },
+    WidgetSpec {
+        kind: WidgetKind::System,
+        label: "System",
+        icon: Some(WidgetIconSpec::Path("icons/system.svg")),
+        // the icon alone still shows warnings; with text, the numbers
+        // are always there
+        modes: MODES_CHIP,
     },
     WidgetSpec {
         kind: WidgetKind::Cpu,
@@ -240,7 +251,7 @@ impl WidgetKind {
     pub fn default_mode(self) -> WidgetMode {
         match self {
             WidgetKind::Clock => WidgetMode::DateTime,
-            WidgetKind::Apps => WidgetMode::Icon,
+            WidgetKind::Apps | WidgetKind::System => WidgetMode::Icon,
             WidgetKind::WindowTitle => WidgetMode::Text,
             _ => WidgetMode::default(),
         }
@@ -1138,6 +1149,16 @@ impl Settings {
     /// The built-in kinds placed on the bar, first seen, all sections.
     /// The sysmon poll gates its expensive passes on this: a pass
     /// feeding no placed widget is subprocess work for nobody.
+    /// Whether a System widget always shows its numbers.
+    pub fn system_numbers(&self) -> bool {
+        SECTIONS.iter().any(|&section| {
+            self.widgets(section).iter().any(|widget| {
+                widget.kind == WidgetRef::Builtin(WidgetKind::System)
+                    && widget.mode != WidgetMode::Icon
+            })
+        })
+    }
+
     pub fn placed_builtin_kinds(&self) -> Vec<WidgetKind> {
         let mut kinds: Vec<WidgetKind> = Vec::new();
         for config in self
@@ -2060,7 +2081,7 @@ kind = \"nostr\"
             WidgetKind::Cpu.icon_spec(),
             Some(WidgetIconSpec::Path("icons/cpu.svg"))
         );
-        assert_eq!(WIDGETS.len(), 23);
+        assert_eq!(WIDGETS.len(), 24);
 
         // every widget's default mode is one its own dial offers, and
         // the dials read as designed: the apps button is icon-only
@@ -2074,6 +2095,12 @@ kind = \"nostr\"
             );
         }
         assert_eq!(WidgetKind::Apps.modes(), &[WidgetMode::Icon]);
+        // System is quiet unless its numbers are asked for
+        assert_eq!(WidgetKind::System.default_mode(), WidgetMode::Icon);
+        assert_eq!(
+            WidgetKind::System.modes(),
+            &[WidgetMode::Icon, WidgetMode::IconText]
+        );
         assert_eq!(
             WidgetKind::Clock.modes(),
             &[WidgetMode::DateTime, WidgetMode::Time, WidgetMode::Date]

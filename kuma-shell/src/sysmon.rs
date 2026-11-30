@@ -299,6 +299,9 @@ pub struct SysMon {
     /// idle desktop never repaints the bar on a two-second
     /// metronome.
     last_system: Option<SystemReading>,
+    /// What the System widget warns about, most important first.
+    pub system_alerts: Vec<crate::system_alert::Alert>,
+    alert_tracks: crate::system_alert::Alerts,
     /// When the last audio/brightness request was stamped: the fast
     /// poll skips those fields while one is still landing, so a
     /// mid-flight read can't revert the optimistic value.
@@ -1325,7 +1328,7 @@ const RECORDING_ACTIVE: Duration = Duration::from_secs(1);
 
 /// The sysinfo widgets' sparkline depth: one sample per system pass,
 /// so this is the recent window the little graphs show.
-const HISTORY_LEN: usize = 60;
+pub(crate) const HISTORY_LEN: usize = 60;
 /// When a poll read differs from the state and waits for the next
 /// read to confirm it (the confirm gate), the re-check rides a short
 /// timer instead of the next full tick: an outside change should not
@@ -1658,7 +1661,10 @@ fn spawn_system_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>
                     break;
                 };
             } else if gates.system {
-                let disk_mount = cx.update(|app| settings.read(app).sysinfo.disk_mount.clone());
+                let (disk_mount, numbers) = cx.update(|app| {
+                    let settings = settings.read(app);
+                    (settings.sysinfo.disk_mount.clone(), settings.system_numbers())
+                });
                 let (reading, sample) = cx
                     .background_spawn(async move {
                         let usage = sample_cpu_usage(&mut previous);
@@ -1668,7 +1674,15 @@ fn spawn_system_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>
                     .await;
                 previous = sample;
                 let Ok(()) = state.update(cx, |sysmon, cx| {
+                    // a warning can come due with no new reading
+                    let before = sysmon.system_text(numbers);
+                    let battery_moved = sysmon.battery != reading.battery;
+                    sysmon.system_alerts =
+                        sysmon.alert_tracks.feed(reading.metrics(), Instant::now());
                     if sysmon.last_system.as_ref() == Some(&reading) {
+                        if sysmon.system_text(numbers) != before {
+                            cx.notify();
+                        }
                         return;
                     }
                     sysmon.last_system = Some(reading.clone());
@@ -1707,7 +1721,12 @@ fn spawn_system_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>
                     sysmon.ram = reading.ram;
                     sysmon.temp = reading.temp;
                     sysmon.disk = reading.disk;
-                    cx.notify();
+                    if gates.system_shown
+                        || battery_moved
+                        || sysmon.system_text(numbers) != before
+                    {
+                        cx.notify();
+                    }
                 }) else {
                     break;
                 };
@@ -1806,6 +1825,9 @@ fn spawn_streams_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings
 struct PassGates {
     /// cpu, cores, loadavg, uptime, ram, temp, disk, battery
     system: bool,
+    /// something shows those readings in full, so each new one
+    /// repaints. The System widget does not: see `bar_text`.
+    system_shown: bool,
     /// the battery widget: the battery alone, unless `system` is on
     /// and already reads it
     battery: bool,
@@ -1818,9 +1840,10 @@ struct PassGates {
 }
 
 /// The sysmon-relevant panel kinds, the ones a pass's gate reads.
-const GATED_PANELS: [PanelKind; 8] = [
+const GATED_PANELS: [PanelKind; 9] = [
     PanelKind::Settings,
     PanelKind::Volume,
+    PanelKind::System,
     PanelKind::Cpu,
     PanelKind::Ram,
     PanelKind::Temp,
@@ -1832,21 +1855,24 @@ const GATED_PANELS: [PanelKind; 8] = [
 fn pass_gates(placed: &[WidgetKind], open: &[PanelKind]) -> PassGates {
     let widget_placed = |kinds: &[WidgetKind]| kinds.iter().any(|kind| placed.contains(kind));
     let panel_open = |kind: PanelKind| open.contains(&kind);
+    let system_shown = widget_placed(&[
+        WidgetKind::Cpu,
+        WidgetKind::Ram,
+        WidgetKind::Temp,
+        WidgetKind::Disk,
+    ]) || [
+        PanelKind::System,
+        PanelKind::Cpu,
+        PanelKind::Ram,
+        PanelKind::Temp,
+        PanelKind::Disk,
+        PanelKind::Battery,
+    ]
+    .iter()
+    .any(|kind| panel_open(*kind));
     PassGates {
-        system: widget_placed(&[
-            WidgetKind::Cpu,
-            WidgetKind::Ram,
-            WidgetKind::Temp,
-            WidgetKind::Disk,
-        ]) || [
-            PanelKind::Cpu,
-            PanelKind::Ram,
-            PanelKind::Temp,
-            PanelKind::Disk,
-            PanelKind::Battery,
-        ]
-        .iter()
-        .any(|kind| panel_open(*kind)),
+        system: system_shown || widget_placed(&[WidgetKind::System]),
+        system_shown,
         battery: widget_placed(&[WidgetKind::Battery]),
         network: widget_placed(&[WidgetKind::Internet, WidgetKind::Vpn])
             || panel_open(PanelKind::Settings)
@@ -1880,7 +1906,23 @@ struct SystemReading {
     uptime: Option<u64>,
     ram: Option<Ram>,
     temp: Option<u32>,
+    /// Where the temperature warns.
+    temp_limit: u32,
     disk: Option<Disk>,
+}
+
+impl SystemReading {
+    /// The System widget's readings and their limits, in
+    /// `Metric::ALL`'s order.
+    fn metrics(&self) -> [Option<(u32, u32)>; 4] {
+        let percent = |value: u32| (value, crate::system_alert::PERCENT_LIMIT);
+        [
+            self.temp.map(|temp| (temp, self.temp_limit)),
+            self.ram.as_ref().map(|ram| percent(u32::from(ram.percent))),
+            self.disk.as_ref().map(|disk| percent(u32::from(disk.percent))),
+            self.cpu.map(|usage| percent((usage * 100.).round() as u32)),
+        ]
+    }
 }
 
 /// The system pass's read: proc/sysfs walks and one stat per disk.
@@ -1896,11 +1938,23 @@ fn refresh_system(disk_mount: std::path::PathBuf, usage: Option<CpuUsage>) -> Sy
         uptime: read_uptime(),
         ram: read_ram(),
         temp: read_cpu_temp(),
+        // after the read, which is what finds the sensor
+        temp_limit: cpu_temp_limit(),
         disk: read_disk(&disk_mount),
     }
 }
 
 impl SysMon {
+    /// What the System widget writes beside its icon.
+    pub fn system_text(&self, numbers: bool) -> Vec<(String, bool)> {
+        crate::system_alert::bar_text(
+            &self.system_alerts,
+            self.cpu.map(|usage| (usage * 100.).round() as u32),
+            self.ram.as_ref().map(|ram| u32::from(ram.percent)),
+            numbers,
+        )
+    }
+
     fn push_battery_sample(&mut self, battery: &Battery) {
         self.battery_history.push(u32::from(battery.percent));
         if self.battery_history.len() > HISTORY_LEN {
@@ -2558,7 +2612,8 @@ fn parse_meminfo(text: &str) -> Option<Ram> {
 static CPU_SENSOR: Mutex<Option<CpuSensor>> = Mutex::new(None);
 
 enum CpuSensor {
-    Found(PathBuf),
+    /// The sensor, and the temperature to warn at.
+    Found(PathBuf, u32),
     /// No sensor answered; re-probe no faster than the retry clock.
     Absent(Instant),
 }
@@ -2568,7 +2623,7 @@ const CPU_SENSOR_RETRY: Duration = Duration::from_secs(60);
 fn read_cpu_temp() -> Option<u32> {
     let mut resolved = CPU_SENSOR.lock().ok()?;
     match &*resolved {
-        Some(CpuSensor::Found(path)) => {
+        Some(CpuSensor::Found(path, _)) => {
             if let Some(temp) = kuma_platform::sysfs::read_temp_input(path) {
                 return Some(temp);
             }
@@ -2588,8 +2643,22 @@ fn read_cpu_temp() -> Option<u32> {
         return None;
     };
     let temp = kuma_platform::sysfs::read_temp_input(&path);
-    *resolved = Some(CpuSensor::Found(path));
+    // the limits sit beside the reading: temp1_input, temp1_max
+    let named = ["max", "crit"].map(|limit| {
+        let input = path.to_str()?.strip_suffix("input")?;
+        kuma_platform::sysfs::read_temp_input(std::path::Path::new(&format!("{input}{limit}")))
+    });
+    let limit = crate::system_alert::temp_limit(&named);
+    *resolved = Some(CpuSensor::Found(path, limit));
     temp
+}
+
+/// Where the CPU's temperature warns, for the sensor last read.
+fn cpu_temp_limit() -> u32 {
+    match CPU_SENSOR.lock().as_deref() {
+        Ok(Some(CpuSensor::Found(_, limit))) => *limit,
+        _ => crate::system_alert::TEMP_LIMIT,
+    }
 }
 
 
@@ -2855,6 +2924,15 @@ mod tests {
         let gates = pass_gates(&[], &opened);
         assert!(gates.streams);
         assert!(!gates.system && !gates.network);
+
+        // the System widget wakes the readings without showing each
+        // one; its panel, or a widget that does, shows them all
+        let gates = pass_gates(&[WidgetKind::System], &[]);
+        assert!(gates.system && !gates.system_shown);
+        let gates = pass_gates(&[WidgetKind::System], &[PanelKind::System]);
+        assert!(gates.system && gates.system_shown);
+        let gates = pass_gates(&[WidgetKind::System, WidgetKind::Ram], &[]);
+        assert!(gates.system && gates.system_shown);
 
         // a sysinfo panel stands in for its widget
         let opened = [PanelKind::Cpu];

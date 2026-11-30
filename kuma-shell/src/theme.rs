@@ -94,6 +94,9 @@ pub const URGENT: u32 = 0xF38BA8;
 // the sharing indicator's amber: a screencast is attention, not the
 // recording dot's alarm, and both can run at once
 pub const SHARING: u32 = 0xFAB387;
+// a system reading over its limit: the same amber, for the same kind
+// of attention
+pub const WARNING: u32 = SHARING;
 
 pub const TEXT_SIZE: f32 = 12.;
 pub const TEXT_SIZE_SMALL: f32 = 11.;

@@ -403,7 +403,7 @@ pub fn reap(mut child: std::process::Child) {
 /// in app.slice) survives shell restarts. The move races the child's
 /// exit, which is fine: a dead pid fails the scope call and the empty
 /// unit is collected, and a failed scoping never fails the launch.
-fn scope_and_reap(mut child: std::process::Child, exec: &str) {
+pub(crate) fn scope_and_reap(mut child: std::process::Child, exec: &str) {
     let pid = child.id();
     let name = scope_name(exec, pid);
     std::thread::spawn(move || {
