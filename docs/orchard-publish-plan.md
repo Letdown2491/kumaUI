@@ -1,5 +1,8 @@
 # Publishing Higuma and Koguma to Orchard
 
+> **Historical:** this plan is not kept up to date. Check the details again before
+> using it.
+
 A plan for publishing Higuma (kuma-term) and Koguma (kuma-files) to
 [Orchard](https://github.com/Letdown2491/orchard), a permissionless Flatpak
 store: publishers push deterministic OCI artifacts to their own registry and

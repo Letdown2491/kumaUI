@@ -1,8 +1,10 @@
 # The rehearsal greetd config: a second greeter on VT2, next to the
 # live session, touching nothing in /etc/greetd/config.toml. Launch:
-#   sudo systemd-run greetd --config <this file>
-# Tear down: sudo pkill greetd (kills only this instance; the boot
-# one runs under systemd as greetd.service, leave it alone).
+#   sudo systemd-run --unit=kuma-greeter-test greetd --config <this file>
+# Stop it: sudo systemctl stop kuma-greeter-test
+# Never use pkill greetd: it also stops the greetd for your own desktop.
+# The paths and user below are for one laptop, so change them first. See
+# docs/greeter-deploy.md.
 [terminal]
 vt = 2
 

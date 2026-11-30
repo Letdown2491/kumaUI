@@ -39,3 +39,7 @@ and double-count failures for any module that tracks them.
   stack: `auth include system-auth`, `account required pam_permit.so`)
   makes the first chain entry real with no code change; audit logs then
   name `kuma-lock` instead of borrowing `vlock`'s.
+- Update 2026-11-30: kumaOS now has `/etc/pam.d/kuma-lock`, so it uses that
+  instead of `vlock`. The shell also looks for services in
+  `/usr/lib/pam.d`. If the system has `password-auth`, a typed password is
+  checked with that (ADR-0019).

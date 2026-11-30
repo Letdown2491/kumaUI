@@ -1,5 +1,8 @@
 # Handoff: kumaOS ships ddcutil and the i2c access for DDC brightness
 
+> **Historical:** this was a request for a change to kumaOS. It is not kept up to
+> date, so check kumaOS before using it.
+
 For a kumaOS session. kumaUI (this repo) never edits kumaOS; the owner
 lands this change there. The prompt below is the whole job.
 

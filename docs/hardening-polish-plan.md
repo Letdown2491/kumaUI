@@ -1,5 +1,8 @@
 # The hardening and polish release
 
+> **Historical:** this was the plan for kumaUI 0.5.1, released on 2026-10-21. It is not
+> kept up to date. For the results, see [CHANGELOG.md](../CHANGELOG.md).
+
 A plan for the next release cycle: a hardening and security review across
 the whole family, then a polish sweep over every widget and every binary.
 No new features unless one makes a fix natural. Decisions below were made
