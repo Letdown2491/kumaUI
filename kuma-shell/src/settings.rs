@@ -1283,6 +1283,12 @@ fn config_path() -> PathBuf {
         .join("config.toml")
 }
 
+/// Whether there is no config at all, as on a new account. A link to
+/// nothing is a config that cannot be read.
+fn is_missing(path: &std::path::Path) -> bool {
+    fs::symlink_metadata(path).is_err_and(|err| err.kind() == std::io::ErrorKind::NotFound)
+}
+
 /// Copy an unparsable config beside itself under a name that keeps the
 /// bytes reachable: `config.toml.invalid-<unix-secs>`. None means the
 /// file does not exist (a first boot has nothing to back up) or could
@@ -1300,6 +1306,10 @@ fn backup_unreadable_config(path: &std::path::Path) -> Option<PathBuf> {
 
 impl Settings {
     pub fn load() -> Settings {
+        if is_missing(&config_path()) {
+            log::info!("no config yet, using defaults");
+            return Settings::default();
+        }
         match Settings::try_load() {
             Ok(settings) => settings,
             Err(err) => {
@@ -1315,7 +1325,7 @@ impl Settings {
                         "loading config from {path:?} failed, using defaults; the unreadable file is backed up at {backup:?}: {err:#}"
                     ),
                     None => error!(
-                        "loading config from {path:?} failed, using defaults (no backup made: the file is missing or unreadable): {err:#}"
+                        "loading config from {path:?} failed, using defaults (no backup made: the file could not be read): {err:#}"
                     ),
                 }
                 Settings::default()
@@ -2004,6 +2014,22 @@ mod tests {
             mode: Default::default(),
         });
         assert_eq!(settings.placed_builtin_kinds().len(), 8);
+    }
+
+    #[test]
+    fn only_a_config_that_is_not_there_is_missing() {
+        let dir = std::env::temp_dir().join(format!("kuma-config-missing-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        assert!(is_missing(&path));
+        assert!(is_missing(&dir.join("no-folder/config.toml")));
+        // a link to nothing is broken, not missing
+        std::os::unix::fs::symlink(dir.join("gone"), &path).unwrap();
+        assert!(!is_missing(&path));
+        std::fs::remove_file(&path).unwrap();
+        std::fs::write(&path, "this is not toml [[").unwrap();
+        assert!(!is_missing(&path));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

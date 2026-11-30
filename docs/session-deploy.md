@@ -65,9 +65,12 @@ active (the wrapper), niri active to `kuma-shell.service` started
 boot, the user manager is starting cold and pre-warming it
 (linger or a system-side want) buys more than any ordering change.
 
-Measured on motherbox (2026-10-04, warm re-login): the shell-side
-path (exec to surfaces up, read from the shell's own `boot:` phase
-logs) took 16 ms. The shell is not the blank-second cost; whatever
-the handoff chain spends, it spends before the shell execs, so
-re-anchoring and shell-side deferral are near-worthless warm. A
+The shell's own part ends at `boot: first bar up`. An earlier
+measurement here (2026-10-04, 16 ms to `boot: surfaces up`) was wrong
+about that: the marker, now `boot: setup done`, is logged before any
+surface opens, so it left out the GPU setup. On motherbox (2026-11-30,
+a service restart) the bar opened 377 ms after exec, against 34 ms for
+that marker. The shell could also wait 2 s for its next surface check
+if the event that opens the bar came before the compositor had
+described its outputs; it now checks every 25 ms until then. A
 cold-boot (first login) capture is the number still missing.

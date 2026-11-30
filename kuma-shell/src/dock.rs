@@ -386,7 +386,8 @@ impl DockHost {
         self.windows = live;
         self.shape = Some(shape);
         for (name, display_id) in displays {
-            if self.windows.contains_key(&name) {
+            // it opens behind the bar (see `ensure`), so not before it
+            if self.windows.contains_key(&name) || !crate::surfaces::has_bar(&name, cx) {
                 continue;
             }
             log::info!("dock: opening window on {name} at {:?}", shape.position);

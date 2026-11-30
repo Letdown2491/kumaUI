@@ -141,12 +141,15 @@ fn main() {
                     updates,
                     lock,
                 },
+                started,
                 cx,
             );
             kuma_shell::lock::resume(&lock_state, cx);
             kuma_shell::surfaces::ensure(cx);
             kuma_shell::surfaces::watch(cx);
-            log::info!("boot: surfaces up, {}ms", started.elapsed().as_millis());
+            // the bar opens later, once the compositor has named its
+            // outputs: "boot: first bar up" is the one to compare
+            log::info!("boot: setup done, {}ms", started.elapsed().as_millis());
 
             // Hand freed heap back to the OS on a slow cadence. glibc's
             // per-thread arenas never shrink on their own: weeks of panel
