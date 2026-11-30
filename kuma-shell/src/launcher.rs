@@ -409,6 +409,34 @@ pub fn launch_app(app: &AppEntry) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Run one of an app's own shortcuts. It counts as a use of the app.
+pub fn launch_action(app: &AppEntry, exec: &str) -> anyhow::Result<()> {
+    launch(exec, app.terminal)?;
+    record_usage(&app.desktop_path);
+    Ok(())
+}
+
+/// Open another window: the app's own shortcut for one if it has it,
+/// since some apps answer a plain launch by raising the window they
+/// have. Names are read untranslated, so the match holds in any
+/// language.
+pub fn launch_new_window(app: &AppEntry) -> anyhow::Result<()> {
+    match app.new_window() {
+        Some(exec) => launch_action(app, exec),
+        None => launch_app(app),
+    }
+}
+
+impl AppEntry {
+    /// The command of the app's own New window shortcut.
+    pub fn new_window(&self) -> Option<&str> {
+        self.actions
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case("new window"))
+            .map(|(_, exec)| exec.as_str())
+    }
+}
+
 pub fn launch(exec: &str, terminal: bool) -> anyhow::Result<()> {
     use std::process::Command;
 

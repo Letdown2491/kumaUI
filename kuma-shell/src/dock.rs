@@ -17,7 +17,8 @@ use gpui::{
 };
 
 use crate::imaging::IconImage;
-use crate::launcher::{AppEntry, launch_app, load_apps_by_id};
+use crate::launcher::{AppEntry, launch_app, launch_new_window, load_apps_by_id};
+use crate::scroll::{ScrollSteps, Swipe};
 use crate::surfaces::display_key;
 use crate::session::{SessionState, SessionWindow};
 use crate::settings::{DockPosition, Settings, pin_index};
@@ -31,6 +32,9 @@ const PADDING: f32 = 8.;
 const ICON_RESOLVE_SIZE: u32 = 64;
 /// The window's fixed axis (64 = 48 + 2×8 padding).
 const STRIP: f32 = CELL + 2. * PADDING;
+
+/// The most windows an app's marks count.
+const MAX_MARKS: usize = 3;
 
 /// How much of a missing app's icon shows.
 const MISSING_OPACITY: f32 = 0.35;
@@ -109,6 +113,10 @@ pub struct DockEntry {
     pub windows: Vec<u64>,
     /// The window of this entry that currently holds focus, if any.
     pub focused_window: Option<u64>,
+    /// The window of this entry that had focus last.
+    pub recent_window: Option<u64>,
+    /// One of its windows wants attention.
+    pub urgent: bool,
     pub pinned: bool,
     /// The installed app; None for a window that matches none, and for
     /// a pin whose app is gone.
@@ -127,16 +135,30 @@ impl DockEntry {
     }
 }
 
-/// Which window a click should focus: the app's first window, unless one of
-/// its windows already holds focus, then the next around the cycle.
-fn cycle_target(windows: &[u64], focused: Option<u64>) -> Option<u64> {
+/// Which window to go to: the one used last, unless one of them has
+/// focus already, then the one `steps` further around. A click is one
+/// step.
+fn cycle_target(
+    windows: &[u64],
+    focused: Option<u64>,
+    recent: Option<u64>,
+    steps: i32,
+) -> Option<u64> {
     let first = windows.first().copied()?;
-    Some(
-        match focused.and_then(|current| windows.iter().position(|&id| id == current)) {
-            Some(position) => windows[(position + 1) % windows.len()],
-            None => first,
-        },
-    )
+    let position = |id: Option<u64>| windows.iter().position(|&window| Some(window) == id);
+    Some(match position(focused) {
+        Some(at) => windows[(at as i64 + i64::from(steps)).rem_euclid(windows.len() as i64) as usize],
+        None => position(recent).map_or(first, |at| windows[at]),
+    })
+}
+
+fn focus_window(id: u64, cx: &mut App) {
+    cx.background_spawn(async move {
+        if let Err(err) = crate::session::focus_window(id) {
+            log::error!("focus-window failed: {err:#}");
+        }
+    })
+    .detach();
 }
 
 /// The dock's list: pinned apps in pin order first (present even when not
@@ -161,6 +183,8 @@ pub fn dock_entries(
                 label: app.map_or(pin, |app| &app.name).clone(),
                 windows: Vec::new(),
                 focused_window: None,
+                recent_window: None,
+                urgent: false,
                 pinned: true,
                 app: app.cloned(),
             });
@@ -191,6 +215,7 @@ pub fn dock_entries(
         match entries.iter().position(|entry| entry.key == key) {
             Some(index) => {
                 entries[index].windows.push(window.id);
+                entries[index].urgent |= window.is_urgent;
                 if focused_window == Some(window.id) {
                     entries[index].focused_window = Some(window.id);
                 }
@@ -200,6 +225,8 @@ pub fn dock_entries(
                 label,
                 windows: vec![window.id],
                 focused_window: focused_window.filter(|id| *id == window.id),
+                recent_window: None,
+                urgent: window.is_urgent,
                 pinned: false,
                 app,
             }),
@@ -423,6 +450,8 @@ pub struct DockView {
     /// The card's last-known rect (offset along the stretch axis, length):
     /// gates the input region update.
     applied_card: Option<(f32, f32)>,
+    /// The scroll over the dock so far, by the app's key.
+    scroll: ScrollSteps<String>,
 }
 
 /// Resolve a batch of (desktop ID, icon-name) pairs through the image
@@ -494,6 +523,7 @@ impl DockView {
             fruitless_scans: 0,
             last_unmatched: Vec::new(),
             applied_card: None,
+            scroll: ScrollSteps::default(),
         }
     }
 
@@ -568,11 +598,19 @@ impl Render for DockView {
         let windows = niri.windows();
         let focused = niri.focused_window().map(|window| window.id);
 
-        let entries = if self.scanned {
+        let mut entries = if self.scanned {
             dock_entries(&self.apps, &windows, focused, &pinned)
         } else {
             Vec::new()
         };
+        for entry in &mut entries {
+            entry.recent_window = entry
+                .windows
+                .iter()
+                .copied()
+                .filter(|&id| niri.focus_rank(id) > 0)
+                .max_by_key(|&id| niri.focus_rank(id));
+        }
         let count = entries.len() + 1; // the launcher fixture leads, always
         let mut all_entries = vec![launcher_entry()];
         all_entries.extend(entries);
@@ -659,6 +697,8 @@ fn launcher_entry() -> DockEntry {
         label: "Apps".to_string(),
         windows: Vec::new(),
         focused_window: None,
+        recent_window: None,
+        urgent: false,
         pinned: false,
         app: None,
     }
@@ -796,8 +836,32 @@ pub fn open_dock_menu(
     );
 }
 
-/// One dock cell: icon, running dot, click-to-cycle-or-launch, right-click
-/// for the pin menu, drag to reorder. The launcher fixture is a special
+/// Under the icon: a dot for each window, up to three, or a bar for the
+/// app in use. It sits outside the flow, so icons never shift.
+fn window_marks(focused: bool, windows: usize) -> gpui::Div {
+    let mark = || div().h(px(4.)).rounded_full();
+    div()
+        .absolute()
+        .bottom(px(2.))
+        .left(px(0.))
+        .right(px(0.))
+        .flex()
+        .justify_center()
+        .gap(px(3.))
+        .map(|el| {
+            if focused {
+                el.child(mark().w(px(16.)).bg(rgb(crate::theme::current().accent)))
+            } else {
+                el.children((0..windows.min(MAX_MARKS)).map(|_| {
+                    mark().w(px(4.)).bg(rgb(crate::theme::current().text))
+                }))
+            }
+        })
+}
+
+/// One dock cell: icon, window marks, click to switch windows or launch,
+/// middle-click for a new window, scroll to switch, right-click for the
+/// pin menu, drag to reorder. The launcher fixture is a special
 /// cell: it opens the launcher panel and neither drags nor receives drops.
 fn dock_icon(
     entry: DockEntry,
@@ -811,16 +875,22 @@ fn dock_icon(
         label,
         windows,
         focused_window,
+        recent_window,
+        urgent,
         pinned,
         app,
     } = entry;
     let is_fixture = key == LAUNCHER_KEY;
-    let running = !windows.is_empty();
+    let window_count = windows.len();
+    let running = window_count > 0;
     let focused = focused_window.is_some();
     let icon = icons.get(&key).cloned().flatten();
 
     let click_windows = windows.clone();
     let click_focused = focused_window;
+    let aux_app = app.clone();
+    let scroll_windows = windows.clone();
+    let scroll_key = key.clone();
     // a window that matches no app has nothing to pin, by menu or drag
     let can_pin = app.is_some() || pinned;
     let click_app = app;
@@ -855,6 +925,7 @@ fn dock_icon(
 
     let mut cell = div()
         .id(gpui::SharedString::from(format!("dock-{key}")))
+        .relative()
         .flex()
         .flex_col()
         .items_center()
@@ -868,13 +939,10 @@ fn dock_icon(
         .on_click(cx.listener(move |this, _, _, cx| {
             if is_fixture {
                 crate::panel::toggle_panel_on(&this.output, crate::panel::PanelKind::Launcher, cx);
-            } else if let Some(target) = cycle_target(&click_windows, click_focused) {
-                cx.background_spawn(async move {
-                    if let Err(err) = crate::session::focus_window(target) {
-                        log::error!("focus-window failed: {err:#}");
-                    }
-                })
-                .detach();
+            } else if let Some(target) =
+                cycle_target(&click_windows, click_focused, recent_window, 1)
+            {
+                focus_window(target, cx);
             } else if let Some(app) = &click_app
                 && let Err(err) = launch_app(app)
             {
@@ -882,13 +950,19 @@ fn dock_icon(
             }
         }))
         .on_aux_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-            // aux covers middle and right; only right opens the menu, and
+            let gpui::ClickEvent::Mouse(mouse) = event else {
+                return;
+            };
+            if mouse.down.button == gpui::MouseButton::Middle {
+                if let Some(app) = &aux_app
+                    && let Err(err) = launch_new_window(app)
+                {
+                    log::error!("launching {} failed: {err:#}", app.name);
+                }
+                return;
+            }
             // raw unmatched entries have no desktop file to pin
-            if !matches!(
-                event,
-                gpui::ClickEvent::Mouse(e) if e.down.button == gpui::MouseButton::Right
-            ) || !can_pin
-            {
+            if mouse.down.button != gpui::MouseButton::Right || !can_pin {
                 return;
             }
             let context = DockMenuContext {
@@ -903,6 +977,18 @@ fn dock_icon(
             // centers on depends on the dock's edge. The menu opens on
             // the dock's own output.
             open_dock_menu(context, &this.output, x, y, pin_dock, cx);
+        }))
+        .on_scroll_wheel(cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+            let key = scroll_key.clone();
+            // down is the next window, as a click is
+            let steps = -this.scroll.take(key, event.delta, Swipe::Once, Instant::now());
+            if steps != 0
+                && let Some(target) =
+                    cycle_target(&scroll_windows, focused_window, recent_window, steps)
+                && focused_window != Some(target)
+            {
+                focus_window(target, cx);
+            }
         }))
         .child(div().when(missing, |el| el.opacity(MISSING_OPACITY)).child(match icon {
             _ if is_fixture => svg()
@@ -922,11 +1008,21 @@ fn dock_icon(
         }));
 
     if running {
-        cell = cell.child(div().size(px(4.)).rounded_full().bg(rgb(if focused {
-            crate::theme::current().accent
-        } else {
-            crate::theme::current().text_dim
-        })));
+        cell = cell.child(window_marks(focused, window_count));
+    }
+    if urgent {
+        // the ring keeps it apart from the icon under it
+        cell = cell.child(
+            div()
+                .absolute()
+                .top(px(0.))
+                .right(px(0.))
+                .size(px(16.))
+                .rounded_full()
+                .border_2()
+                .border_color(rgb(crate::theme::current().panel_bg >> 8))
+                .bg(rgb(crate::theme::URGENT)),
+        );
     }
 
     // drag to reorder (fixture cells don't participate)
@@ -984,6 +1080,7 @@ mod tests {
             workspace_id: Some(1),
             is_focused: focused,
             is_urgent: false,
+            focus_timestamp: None,
         }
     }
 
@@ -1099,12 +1196,17 @@ mod tests {
     #[test]
     fn click_cycles_through_an_apps_windows() {
         let windows = vec![10, 11, 12];
-        assert_eq!(cycle_target(&windows, None), Some(10));
-        assert_eq!(cycle_target(&windows, Some(10)), Some(11));
-        assert_eq!(cycle_target(&windows, Some(12)), Some(10)); // wraps
-        assert_eq!(cycle_target(&[], None), None);
+        // from another app: the window used last, or the first
+        assert_eq!(cycle_target(&windows, None, Some(11), 1), Some(11));
+        assert_eq!(cycle_target(&windows, None, Some(11), -1), Some(11));
+        assert_eq!(cycle_target(&windows, None, None, 1), Some(10));
+        assert_eq!(cycle_target(&windows, Some(10), Some(10), 1), Some(11));
+        assert_eq!(cycle_target(&windows, Some(12), Some(12), 1), Some(10)); // wraps
+        assert_eq!(cycle_target(&windows, Some(10), Some(10), -1), Some(12));
+        assert_eq!(cycle_target(&windows, Some(10), Some(10), -5), Some(11));
+        assert_eq!(cycle_target(&[], None, None, 1), None);
         // focused window not in the list: fall back to first
-        assert_eq!(cycle_target(&windows, Some(99)), Some(10));
+        assert_eq!(cycle_target(&windows, Some(99), None, 1), Some(10));
     }
 
     #[test]

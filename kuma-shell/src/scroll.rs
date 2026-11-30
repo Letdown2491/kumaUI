@@ -1,4 +1,4 @@
-//! Scrolling over a bar widget, turned into whole steps. A wheel
+//! Scrolling over a bar widget or a dock app, turned into whole steps. A wheel
 //! notch, a fraction of one from a high-resolution wheel, and each of
 //! the many small moves in a touchpad swipe all arrive as the same
 //! event, so acting once per event made one swipe dozens of steps.
@@ -29,23 +29,29 @@ pub enum Swipe {
     Once,
 }
 
-/// The gesture so far. One is enough for a bar: the pointer is over
-/// one widget at a time, and moving to another starts over.
-#[derive(Default)]
-pub struct ScrollSteps {
-    source: Option<(WidgetKind, bool)>,
+/// The gesture so far. One is enough for a bar or a dock: the pointer
+/// is over one thing (a `K`) at a time, and moving to another starts
+/// over.
+pub struct ScrollSteps<K = WidgetKind> {
+    source: Option<(K, bool)>,
     last: Option<Instant>,
     /// Steps not yet taken, as a signed fraction of one.
     travel: f32,
     stepped: bool,
 }
 
-impl ScrollSteps {
+impl<K> Default for ScrollSteps<K> {
+    fn default() -> Self {
+        Self { source: None, last: None, travel: 0., stepped: false }
+    }
+}
+
+impl<K: PartialEq> ScrollSteps<K> {
     /// The steps this event completes: positive is up, zero is most
     /// of a swipe. Sideways movement never steps.
     pub fn take(
         &mut self,
-        widget: WidgetKind,
+        over: K,
         delta: ScrollDelta,
         swipe: Swipe,
         now: Instant,
@@ -61,11 +67,12 @@ impl ScrollSteps {
         let paused = self
             .last
             .is_none_or(|last| now.duration_since(last) >= GESTURE_GAP);
-        if paused || self.source != Some((widget, touchpad)) {
+        let source = Some((over, touchpad));
+        if paused || self.source != source {
             self.travel = 0.;
             self.stepped = false;
         }
-        self.source = Some((widget, touchpad));
+        self.source = source;
         // sideways movement still keeps a swipe going
         self.last = Some(now);
         if y.abs() <= x.abs() {

@@ -333,6 +333,8 @@ impl SwayContainer {
             workspace_id: None,
             is_focused: self.focused,
             is_urgent: self.urgent,
+            // sway keeps none: the mirror's own order is the record
+            focus_timestamp: None,
         }
     }
 
@@ -402,6 +404,12 @@ pub fn focus_workspace_index(index: u32) -> Result<()> {
 pub fn focus_window(id: u64) -> Result<()> {
     let mut ipc = Ipc::connect()?;
     run_command(&mut ipc, &format!("[con_id={id}] focus"))
+}
+
+/// Close one window: the dock menu's action.
+pub fn close_window(id: u64) -> Result<()> {
+    let mut ipc = Ipc::connect()?;
+    run_command(&mut ipc, &format!("[con_id={id}] kill"))
 }
 
 /// Power the monitors off: the idle watcher's ScreenOff clause, the

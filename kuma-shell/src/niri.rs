@@ -35,6 +35,12 @@ struct WindowFocusChangedEvent {
 }
 
 #[derive(Deserialize)]
+struct UrgencyChangedEvent {
+    id: u64,
+    urgent: bool,
+}
+
+#[derive(Deserialize)]
 struct CastStoppedEvent {
     stream_id: u64,
 }
@@ -212,6 +218,14 @@ fn parse_event(line: &str) -> Result<Option<SessionEvent>> {
         "WindowFocusChanged" => SessionEvent::WindowFocusChanged(
             serde_json::from_value::<WindowFocusChangedEvent>(payload.clone())?.id,
         ),
+        "WindowUrgencyChanged" => {
+            let event: UrgencyChangedEvent = serde_json::from_value(payload.clone())?;
+            SessionEvent::WindowUrgencyChanged { id: event.id, urgent: event.urgent }
+        }
+        "WorkspaceUrgencyChanged" => {
+            let event: UrgencyChangedEvent = serde_json::from_value(payload.clone())?;
+            SessionEvent::WorkspaceUrgencyChanged { id: event.id, urgent: event.urgent }
+        }
         "CastsChanged" => SessionEvent::Casts(serde_json::from_value(payload["casts"].clone())?),
         "CastStartedOrChanged" => SessionEvent::CastStartedOrChanged(serde_json::from_value(
             payload["cast"].clone(),
@@ -258,6 +272,11 @@ pub fn focus_window(id: u64) -> Result<()> {
     send_action(json!({"FocusWindow": {"id": id}}))
 }
 
+/// Close one window: the dock menu's action.
+pub fn close_window(id: u64) -> Result<()> {
+    send_action(json!({"CloseWindow": {"id": id}}))
+}
+
 /// Force-stop a screencast session: the bar's sharing indicator click.
 /// Niri stops PipeWire sessions only; a wlr-screencopy consumer owns
 /// its stream, and the indicator never offers the click for one.
@@ -294,6 +313,27 @@ fn switch_layout_action(target: crate::session::LayoutTarget) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_urgency_and_focus_times() {
+        assert!(matches!(
+            parse_event(r#"{"WindowUrgencyChanged":{"id":7,"urgent":true}}"#).unwrap(),
+            Some(SessionEvent::WindowUrgencyChanged { id: 7, urgent: true })
+        ));
+        assert!(matches!(
+            parse_event(r#"{"WorkspaceUrgencyChanged":{"id":2,"urgent":false}}"#).unwrap(),
+            Some(SessionEvent::WorkspaceUrgencyChanged { id: 2, urgent: false })
+        ));
+        let event = parse_event(
+            r#"{"WindowsChanged":{"windows":[{"id":1,"focus_timestamp":{"secs":5,"nanos":6}},{"id":2,"focus_timestamp":null}]}}"#,
+        );
+        let Some(SessionEvent::Windows(windows)) = event.unwrap() else {
+            panic!("expected windows");
+        };
+        let time = crate::session::FocusTime { secs: 5, nanos: 6 };
+        assert_eq!(windows[&1].focus_timestamp, Some(time));
+        assert_eq!(windows[&2].focus_timestamp, None);
+    }
 
     #[test]
     fn reads_a_line_and_reports_the_clean_eof() {
