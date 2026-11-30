@@ -1750,7 +1750,9 @@ fn sys_widget(
                     WidgetIcon::Path(path) => svg().path(path).size(px(16.)),
                     WidgetIcon::Data(bytes) => svg().data(&bytes).size(px(16.)),
                 };
-                el.child(icon_element.text_color(rgb(color)))
+                // the text gives way on a crowded bar, never the icon:
+                // one squeezed to nothing cannot be drawn
+                el.child(icon_element.flex_none().text_color(rgb(color)))
             }
             None => el,
         })
