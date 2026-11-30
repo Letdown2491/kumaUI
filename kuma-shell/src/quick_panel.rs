@@ -2,14 +2,16 @@
 //! most, with the Wi-Fi, Bluetooth and power pages opening in place.
 
 use std::rc::Rc;
+use std::time::Duration;
 
 use gpui::{
     App, ClickEvent, Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Render, SharedString, Stateful, Window, div, prelude::*, px, rgb, svg,
+    MouseMoveEvent, Render, SharedString, Stateful, Task, Window, div, prelude::*, px, rgb, svg,
 };
 use kuma_platform::design;
 use log::error;
 
+use crate::audio_devices::{self, AudioDevice, Direction};
 use crate::bluetooth_panel::BluetoothPanelView;
 use crate::controls;
 use crate::dnd_options::{DndOptions, hours_label, quiet_hours};
@@ -23,6 +25,7 @@ use crate::wifi_panel::WifiPanelView;
 
 /// The square buttons, the slider rows, and the profile choices.
 const TARGET: f32 = 44.;
+const DEVICES_EVERY: Duration = Duration::from_secs(2);
 const TILE: f32 = 64.;
 /// Narrow enough to leave "Do not disturb" its room.
 const TILE_ARROW: f32 = 36.;
@@ -45,6 +48,7 @@ enum Page {
     Bluetooth(Entity<BluetoothPanelView>),
     Dnd(Entity<DndOptions>),
     NightLight(Entity<NightOptions>),
+    Sound(Direction),
     Power,
 }
 
@@ -129,6 +133,14 @@ pub struct QuickPanelView {
     /// The power action waiting for its answer.
     asking: Option<PowerAct>,
     dragging: Option<(Slider, controls::TrackStash)>,
+    devices: Vec<AudioDevice>,
+    /// Choices still being made, and a count that moves as each starts
+    /// and ends: a list read before or during one must not undo it on
+    /// screen.
+    choosing: usize,
+    chosen: usize,
+    /// Reads the devices every `DEVICES_EVERY` while the panel is open.
+    _devices: Task<()>,
 }
 
 impl QuickPanelView {
@@ -151,7 +163,57 @@ impl QuickPanelView {
             page: Page::Main,
             asking: None,
             dragging: None,
+            devices: Vec::new(),
+            choosing: 0,
+            chosen: 0,
+            _devices: Self::watch_devices(cx),
         }
+    }
+
+    fn watch_devices(cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Ok(chosen) = this.read_with(cx, |this, _| this.chosen) {
+                let devices = cx.background_spawn(async { audio_devices::list() }).await;
+                let _ = this.update(cx, |this, cx| match devices {
+                    Ok(devices)
+                        if this.choosing == 0
+                            && chosen == this.chosen
+                            && devices != this.devices =>
+                    {
+                        this.devices = devices;
+                        cx.notify();
+                    }
+                    Ok(_) => {}
+                    Err(err) => log::info!("listing audio devices failed: {err:#}"),
+                });
+                cx.background_executor().timer(DEVICES_EVERY).await;
+            }
+        })
+    }
+
+    fn choose_device(&mut self, id: u32, direction: Direction, cx: &mut Context<Self>) {
+        self.choosing += 1;
+        self.chosen += 1;
+        for device in self.devices.iter_mut().filter(|device| device.direction == direction) {
+            device.current = device.id == id;
+        }
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { audio_devices::choose(id) }).await;
+            if let Err(err) = result {
+                error!("choosing an audio device failed: {err:#}");
+                cx.update(|cx| crate::osd::say("That device couldn't be used", cx));
+            }
+            let _ = this.update(cx, |this, _| {
+                this.choosing -= 1;
+                this.chosen += 1;
+            });
+        })
+        .detach();
+    }
+
+    fn devices(&self, direction: Direction) -> impl Iterator<Item = &AudioDevice> {
+        self.devices.iter().filter(move |device| device.direction == direction)
     }
 
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -261,6 +323,95 @@ impl QuickPanelView {
                     .text_color(rgb(theme.text))
                     .child(format!("{percent}%")),
             )
+            .children(self.device_arrow(which, cx))
+    }
+
+    /// Leads to the devices, when there are some to choose between. A
+    /// slider beside one with an arrow keeps the same room free, so
+    /// their tracks line up.
+    fn device_arrow(&self, which: Slider, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        let several = |direction| self.devices(direction).nth(1).is_some();
+        if !several(Direction::Output) && !several(Direction::Input) {
+            return None;
+        }
+        let (direction, label) = match which {
+            Slider::Volume => (Direction::Output, "Choose where sound plays"),
+            Slider::Mic => (Direction::Input, "Choose a microphone"),
+            Slider::Brightness => return Some(div().w(px(TILE_ARROW)).flex_none().into_any_element()),
+        };
+        let space = div().w(px(TILE_ARROW)).flex_none();
+        if !several(direction) {
+            return Some(space.into_any_element());
+        }
+        Some(
+            space
+                .id(label)
+                .h(px(TARGET))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(design::RADIUS_CONTROL))
+                .cursor_pointer()
+                .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                .tooltip(kit::text_tooltip(label.into()))
+                .child(
+                    svg()
+                        .path("icons/chevron-right.svg")
+                        .size(px(16.))
+                        .text_color(rgb(crate::theme::current().text)),
+                )
+                .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Sound(direction), cx)))
+                .into_any_element(),
+        )
+    }
+
+    fn sound_page(&self, direction: Direction, cx: &mut Context<Self>) -> Div {
+        let theme = crate::theme::current();
+        let (title, kind) = match direction {
+            Direction::Output => ("Sound output", "icons/volume.svg"),
+            Direction::Input => ("Microphone", "icons/mic.svg"),
+        };
+        let rows: Vec<_> = self
+            .devices(direction)
+            .map(|device| {
+                let (id, current) = (device.id, device.current);
+                let color = rgb(if current { theme.accent } else { theme.text });
+                let icon = |path| svg().path(path).size(px(18.)).flex_none().text_color(color);
+                div()
+                    .id(SharedString::from(format!("device-{id}")))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap(px(design::SPACE_MD))
+                    .min_h(px(52.))
+                    .px(px(design::SPACE_LG))
+                    .py(px(design::SPACE_SM))
+                    .rounded(px(design::RADIUS_INNER))
+                    .bg(rgb(theme.surface))
+                    .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                    .cursor_pointer()
+                    .text_size(px(design::TEXT_BODY))
+                    .text_color(color)
+                    .when(current, |el| el.font_weight(FontWeight::SEMIBOLD))
+                    .child(icon(kind))
+                    .child(div().flex_1().min_w_0().child(device.name.clone()))
+                    .when(current, |el| el.child(icon("icons/check.svg")))
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.choose_device(id, direction, cx)),
+                    )
+            })
+            .collect();
+        page().child(kit::back_header(title, Self::back(cx))).child(
+            div()
+                .id("sound-devices")
+                .flex()
+                .flex_col()
+                .gap(px(design::SPACE_SM))
+                .max_h(px(400.))
+                .overflow_y_scroll()
+                .when(rows.is_empty(), |el| el.child(kit::card_note("No devices found.")))
+                .children(rows),
+        )
     }
 
     fn tiles(&self, cx: &mut Context<Self>) -> Vec<Div> {
@@ -445,6 +596,7 @@ impl QuickPanelView {
             );
         }
 
+        let arrows = self.device_arrow(Slider::Brightness, cx).is_some();
         let mut sliders = Vec::new();
         if let Some(volume) = volume {
             sliders.push(self.slider(Slider::Volume, volume.percent, Some(volume.muted), cx));
@@ -470,7 +622,8 @@ impl QuickPanelView {
                         .flex()
                         .flex_col()
                         .p(px(design::SPACE_XS))
-                        .pr(px(design::SPACE_LG))
+                        // an arrow at the end has its own room
+                        .when(!arrows, |el| el.pr(px(design::SPACE_LG)))
                         .rounded(px(design::RADIUS_INNER))
                         .bg(rgb(crate::theme::current().surface))
                         .children(sliders),
@@ -841,6 +994,7 @@ impl Render for QuickPanelView {
             Page::Bluetooth(page) => div().child(page),
             Page::Dnd(options) => self.dnd_page(options, cx),
             Page::NightLight(page) => div().child(page),
+            Page::Sound(direction) => self.sound_page(direction, cx),
             Page::Power => self.power_page(cx),
         };
         let content = content
