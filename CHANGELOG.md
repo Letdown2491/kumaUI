@@ -8,10 +8,12 @@ Entries land with the change they describe; the next tag takes this section as i
 
 - The dock's menu lists the app's open windows, its own shortcuts (such as New Private Window), New window, and Close window or Close all windows. Windows that match no app have a menu too.
 - Right-click an app in the launcher to open it, or to pin it to the dock or unpin it.
+- Drag an app into a gap between the dock's pins to pin or move it there, with a line showing where it will land. Drag a pinned app off the dock to unpin it.
+- Dock size, on the Dock page in Settings: small, medium (the default, today's size), or large.
 - In the dock, middle-click opens a new window, scrolling switches between an app's windows, and a red dot marks an app that wants attention.
 - A System widget that combines CPU, memory, temperature, and disk. It is one icon until something needs attention, then says what, such as "Memory 93%". CPU, memory, and disk warn after 10 seconds at 90% or more, and clear at 85% or less. The CPU temperature warns a little below the limit its sensor names, or at 90°C when it names none, and clears 5°C lower. Choose icon+text on the Widgets page to always show the CPU and memory numbers. A click opens one panel for all four, with any problem at the top and a button for the system monitor when it is installed. Add it on the Widgets page: existing bars do not change, and the separate widgets stay.
 - The quick settings button at the end of the bar can be turned off, on the Bar page in Settings. It stays on until you turn it off. Without it, `kuma-shell msg quick-settings` opens the panel.
-- Attach panels to bar and dock, on the Bar page in Settings. It is on by default, which keeps today's look. Off, panels and dock menus are cards with four rounded corners and a small gap around them.
+- Attach panels to bar and dock, on the Bar page in Settings. It is on by default, which keeps today's look. Off, the dock, panels, and dock menus are cards with four rounded corners and a small gap around them.
 - A 12-hour or 24-hour choice under the calendar (click the clock). The bar, the lock screen, quiet hours, the night light schedule, and the Nostr activity times all follow it. It starts on 24-hour, so the night light schedule no longer shows AM and PM until you choose 12-hour. The login screen stays on 24-hour.
 - A Status widget that combines the network, volume, and battery in one button, which opens quick settings and replaces the quick settings button while it is on the bar. It shows when you are offline, when sound is muted, and when the battery is low. Scrolling over its volume icon changes the volume. The battery number always shows, and icon+text adds the volume's. Add it on the Widgets page: existing bars do not change, and the separate widgets stay.
 - A quick settings panel, which the button at the end of the bar now opens instead of Settings. That button is now a sliders icon: a gear always means Settings. One click turns Wi-Fi, Bluetooth, Do Not Disturb, or the night light on or off, and an arrow beside Wi-Fi and Bluetooth opens their lists in the same panel. Below are the volume, brightness, and microphone sliders (the volume and microphone icons mute), the power profile, the battery, an All settings button, and the power options. Open it from a shortcut with `kuma-shell msg quick-settings`.
@@ -23,6 +25,8 @@ Entries land with the change they describe; the next tag takes this section as i
 ### Changed
 
 - The bar and the dock no longer share an edge. The Dock page does not offer the bar's edge, and a dock on it moves to the opposite edge, such as when you move the bar there. The bar stays where you put it.
+- The dock has no border, rounds only the corners away from the screen edge, and has a line between pinned and running apps. Clicks at the very edge of the screen reach its apps.
+- A dock with too many apps for its edge uses smaller icons, and then scrolls. While it scrolls, the wheel moves the dock instead of switching windows.
 - The dock's menu fits its contents. One too long to join the dock opens as a separate card. It used to stick out past the end of a small dock.
 - Clicking an app in the dock goes to the window you used last, and each further click to its next one. It used to start from the oldest. A dot shows for each open window, up to three, and a bar marks the app in use.
 - Until you change the dock's pins, it shows the first installed terminal (Higuma first), the first installed browser (Zen first), and Koguma, and follows what is installed. It used to choose once, could not choose Higuma or Zen, and kept an empty list if it found nothing. Pins you already have stay as they are.
@@ -53,6 +57,7 @@ Entries land with the change they describe; the next tag takes this section as i
 - The dock's menu opens in the right place when the bar is on the same edge or the dock is on a side. A side dock's menu no longer has its text too high, and tooltips no longer cover the menu.
 - The shell notices right away when a window or workspace wants attention, or no longer does, on niri. It used to wait until something else about it changed.
 - Dock pins stay when an app moves to another folder, its file changes between upper and lower case, or another copy of it is used more. Pins are saved by app ID instead of by path, and existing ones are converted. An app that is not installed stays pinned, dimmed, with Remove from dock in its menu. It used to disappear.
+- A dock on the side no longer runs past the space under the bar.
 - Moving a dock pin one place to the right, or to the end, works. Dropping an app on one that is not pinned no longer pins it.
 - The dock matches windows to apps that name their window class (`StartupWMClass`).
 - Tray apps that send their icon as an image, rather than by name, show it instead of a dot. One that sends no image, or only a block of color, shows its app's icon when there is one. Tooltips that tray apps send show too.

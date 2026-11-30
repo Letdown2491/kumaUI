@@ -1,6 +1,47 @@
 --- a/vendor/zed/crates/gpui_linux/src/linux/wayland/window.rs
 +++ b/vendor/zed/crates/gpui_linux/src/linux/wayland/window.rs
-@@ -543,6 +543,14 @@
+@@ -196,6 +196,8 @@
+             return Ok(WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState {
+                 layer_surface,
+                 anchor: options.anchor,
++                stretch_width: width as u32 == 0,
++                stretch_height: height as u32 == 0,
+             }));
+         }
+ 
+@@ -306,6 +308,9 @@
+ pub struct WaylandLayerSurfaceState {
+     layer_surface: zwlr_layer_surface_v1::ZwlrLayerSurfaceV1,
+     anchor: Anchor,
++    // The axes created at 0, whose size is the compositor's.
++    stretch_width: bool,
++    stretch_height: bool,
+ }
+ 
+ pub struct WaylandPopupSurfaceState {
+@@ -425,9 +430,18 @@
+             WaylandSurfaceState::Xdg(WaylandXdgSurfaceState { xdg_surface, .. }) => {
+                 xdg_surface.set_window_geometry(x, y, width, height);
+             }
+-            WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState { layer_surface, .. }) => {
+-                // cannot set window position of a layer surface
+-                layer_surface.set_size(width as u32, height as u32);
++            WaylandSurfaceState::LayerShell(WaylandLayerSurfaceState {
++                layer_surface,
++                stretch_width,
++                stretch_height,
++                ..
++            }) => {
++                // cannot set window position of a layer surface. Asking for the size a
++                // stretched axis was given would fix it there.
++                layer_surface.set_size(
++                    if *stretch_width { 0 } else { width as u32 },
++                    if *stretch_height { 0 } else { height as u32 },
++                );
+             }
+             WaylandSurfaceState::Popup(WaylandPopupSurfaceState { xdg_surface, .. }) => {
+                 xdg_surface.set_window_geometry(x, y, width, height);
+@@ -543,6 +557,14 @@
      callbacks: Rc<RefCell<Callbacks>>,
      frame_loop: Rc<Cell<FrameLoop>>,
      frame_ping: Ping,
@@ -15,7 +56,7 @@
  }
  
  impl WaylandWindowState {
-@@ -756,6 +764,7 @@
+@@ -756,6 +778,7 @@
  
  impl Drop for WaylandWindow {
      fn drop(&mut self) {
@@ -23,7 +64,7 @@
          self.0.frame_loop.set(FrameLoop::Parked);
  
          let mut state = self.0.state.borrow_mut();
-@@ -864,6 +873,7 @@
+@@ -864,6 +887,7 @@
              callbacks: Rc::new(RefCell::new(Callbacks::default())),
              frame_loop: Rc::new(Cell::new(FrameLoop::Unconfigured)),
              frame_ping,
@@ -31,7 +72,7 @@
          });
  
          // Kick things off
-@@ -1496,6 +1506,12 @@
+@@ -1496,6 +1520,12 @@
          {
              let state = self.state.borrow();
              if let Some(viewport) = &state.viewport {
@@ -44,7 +85,7 @@
                  viewport
                      .set_destination(f32::from(size.width) as i32, f32::from(size.height) as i32);
              }
-@@ -1532,7 +1548,7 @@
+@@ -1532,7 +1562,7 @@
      }
  
      pub fn handle_input(&self, input: PlatformInput) {
@@ -53,7 +94,7 @@
              return;
          }
          let callback = self.callbacks.borrow_mut().input.take();
-@@ -1557,6 +1573,9 @@
+@@ -1557,6 +1587,9 @@
      }
  
      pub fn set_focused(&self, focus: bool) {
@@ -63,7 +104,7 @@
          self.state.borrow_mut().active = focus;
          let callback = self.callbacks.borrow_mut().active_status_change.take();
          if let Some(mut fun) = callback {
-@@ -1569,6 +1588,9 @@
+@@ -1569,6 +1602,9 @@
      }
  
      pub fn set_hovered(&self, focus: bool) {
@@ -73,7 +114,7 @@
          let callback = self.callbacks.borrow_mut().hover_status_change.take();
          if let Some(mut fun) = callback {
              fun(focus);
-@@ -1577,6 +1599,9 @@
+@@ -1577,6 +1613,9 @@
      }
  
      fn report_visibility(&self, visibility: WindowVisibility) {
@@ -83,7 +124,7 @@
          let callback = self.callbacks.borrow_mut().visibility_change.take();
          if let Some(mut callback) = callback {
              callback(visibility);
-@@ -1585,6 +1610,9 @@
+@@ -1585,6 +1624,9 @@
      }
  
      pub fn set_appearance(&mut self, appearance: WindowAppearance) {
@@ -93,7 +134,7 @@
          self.state.borrow_mut().appearance = appearance;
  
          let callback = self.callbacks.borrow_mut().appearance_changed.take();
-@@ -1595,6 +1623,9 @@
+@@ -1595,6 +1637,9 @@
      }
  
      pub fn set_button_layout(&self) {

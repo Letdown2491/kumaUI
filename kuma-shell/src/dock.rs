@@ -16,6 +16,7 @@ use gpui::{
     px, rgb, rgba, size, svg,
 };
 
+use crate::dock_layout::{DIVIDER, Layout, PADDING, Shape, Spot, strip};
 use crate::imaging::IconImage;
 use crate::launcher::{
     AppEntry, launch_action, launch_app, launch_new_window, load_apps_by_id,
@@ -24,17 +25,18 @@ use crate::panel_kit as kit;
 use crate::scroll::{ScrollSteps, Swipe};
 use crate::surfaces::display_key;
 use crate::session::{SessionState, SessionWindow};
-use crate::settings::{DockPosition, Settings, pin_index};
-
-/// Icon cell and gutter: the dock's size language.
-const CELL: f32 = 48.;
-const GAP: f32 = 8.;
-const PADDING: f32 = 8.;
+use crate::settings::{DockPosition, DockSize, Settings, pin_index};
 
 /// Dock icons decode at twice the painted size for hidpi screens.
-const ICON_RESOLVE_SIZE: u32 = 64;
-/// The window's fixed axis (64 = 48 + 2×8 padding).
-const STRIP: f32 = CELL + 2. * PADDING;
+fn icon_pixels(size: DockSize) -> u32 {
+    // the sizes up to medium share one copy
+    2 * size.icon().max(DockSize::Medium.icon()) as u32
+}
+
+/// How much of each end a crowded dock fades, where there is more.
+const FADE: f32 = 48.;
+/// The line that shows where a dragged app will land.
+const DROP_LINE: f32 = 3.;
 
 /// The most windows an app's marks count.
 const MAX_MARKS: usize = 3;
@@ -64,44 +66,39 @@ const APP_SCAN_GIVE_UP: usize = 3;
 struct DockDrag {
     key: String,
     label: String,
+    pinned: bool,
     icon: Option<IconImage>,
 }
 
-/// What follows the cursor during a dock drag: the app's icon and label.
-struct DragGhost {
+/// The drag over the dock so far.
+#[derive(Clone, Debug, PartialEq)]
+struct DragState {
+    key: String,
     label: String,
+    /// Where the pointer is along the edge: where the label goes.
+    along: f32,
+    spot: Spot,
+}
+
+/// What follows the cursor during a dock drag: the app's icon. The
+/// dock shows the label beside itself, where it is never cut off.
+struct DragGhost {
     icon: Option<IconImage>,
 }
 
 impl Render for DragGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .py_1()
-            .rounded(px(design::RADIUS_CONTROL))
-            .bg(rgba(crate::theme::current().panel_bg))
-            .border_1()
-            .border_color(rgb(crate::theme::current().divider))
-            .child(match &self.icon {
-                Some(IconImage::Raster(raster)) => img(ImageSource::Render(raster.clone()))
-                    .size(px(24.))
-                    .into_any_element(),
-                Some(IconImage::Svg(bytes)) => svg().data(bytes).size(px(24.)).into_any_element(),
-                None => svg()
-                    .path("icons/dock.svg")
-                    .size(px(24.))
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .into_any_element(),
-            })
-            .child(
-                div()
-                    .text_size(px(design::TEXT_SMALL))
-                    .text_color(rgb(crate::theme::current().text))
-                    .child(self.label.clone()),
-            )
+        match &self.icon {
+            Some(IconImage::Raster(raster)) => img(ImageSource::Render(raster.clone()))
+                .size(px(24.))
+                .into_any_element(),
+            Some(IconImage::Svg(bytes)) => svg().data(bytes).size(px(24.)).into_any_element(),
+            None => svg()
+                .path("icons/dock.svg")
+                .size(px(24.))
+                .text_color(rgb(crate::theme::current().text_dim))
+                .into_any_element(),
+        }
     }
 }
 
@@ -277,18 +274,19 @@ fn unmatched_app_ids<'a>(
 /// coordinates, which the context menu's placement depends on). The visible
 /// card is centered by the view; the input region covers only the card.
 /// A 0 dimension on the doubly-anchored axis lets the compositor stretch.
-pub fn dock_window_options(position: DockPosition, display_id: DisplayId) -> WindowOptions {
-    let (anchor, width, height) = match position {
-        DockPosition::Bottom => (Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT, 0., STRIP),
-        DockPosition::Top => (Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, 0., STRIP),
-        DockPosition::Left => (Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM, STRIP, 0.),
-        DockPosition::Right => (Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM, STRIP, 0.),
+fn dock_window_options(shape: Shape, display_id: DisplayId) -> WindowOptions {
+    let across = shape.surface();
+    let (anchor, width, height) = match shape.position {
+        DockPosition::Bottom => (Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT, 0., across),
+        DockPosition::Top => (Anchor::TOP | Anchor::LEFT | Anchor::RIGHT, 0., across),
+        DockPosition::Left => (Anchor::LEFT | Anchor::TOP | Anchor::BOTTOM, across, 0.),
+        DockPosition::Right => (Anchor::RIGHT | Anchor::TOP | Anchor::BOTTOM, across, 0.),
     };
     crate::surfaces::layer_shell_window(crate::surfaces::LayerSurfaceSpec {
         namespace: "kuma-shell-dock".into(),
         app_id: "kuma-shell-dock".into(),
         layer: Layer::Top,
-        exclusive_zone: Some(px(STRIP)),
+        exclusive_zone: Some(px(strip(shape.size) + shape.float())),
         anchor,
         size: size(px(width), px(height)),
         display_id: Some(display_id),
@@ -298,11 +296,11 @@ pub fn dock_window_options(position: DockPosition, display_id: DisplayId) -> Win
 
 /// Owns the dock's windows' lifecycle: one per output (keyed by the
 /// compositor's output name, the surfaces map's own key), opened iff
-/// enabled, recreated when the position changes (a layer surface's
-/// anchor is fixed at creation).
+/// enabled, recreated when its shape changes (a layer surface's anchor
+/// is fixed at creation, and so is this one's size).
 pub struct DockHost {
     windows: HashMap<String, WindowHandle<DockView>>,
-    position: DockPosition,
+    shape: Option<Shape>,
 }
 
 impl DockHost {
@@ -312,9 +310,9 @@ impl DockHost {
         settings: &Entity<Settings>,
         cx: &mut Context<Self>,
     ) {
-        let (enabled, position) = {
+        let (enabled, shape) = {
             let settings = settings.read(cx);
-            (settings.dock.enabled, settings.dock.position)
+            (settings.dock.enabled, settings.dock_shape())
         };
         // with no displays there is nothing to attach to: the compositor
         // closes the surfaces immediately, so wait for the surfaces watch
@@ -332,9 +330,9 @@ impl DockHost {
             .iter()
             .map(|display| (display_key(display), display.id()))
             .collect();
-        // a position change invalidates every surface (anchors are fixed
-        // at creation): close them all and reopen on the new edge
-        if self.position != position {
+        // a new shape invalidates every surface: close them all and
+        // reopen them
+        if self.shape != Some(shape) {
             self.close(cx);
         }
         // prune: dead handles (the output went away and the compositor
@@ -353,16 +351,16 @@ impl DockHost {
             }
         }
         self.windows = live;
-        self.position = position;
+        self.shape = Some(shape);
         for (name, display_id) in displays {
             if self.windows.contains_key(&name) {
                 continue;
             }
-            log::info!("dock: opening window on {name} at {position:?}");
+            log::info!("dock: opening window on {name} at {:?}", shape.position);
             let niri = niri.clone();
             let settings = settings.clone();
-            match cx.open_window(dock_window_options(position, display_id), |_, cx| {
-                cx.new(|cx| DockView::new(name.clone(), niri, settings, cx))
+            match cx.open_window(dock_window_options(shape, display_id), |_, cx| {
+                cx.new(|cx| DockView::new(name.clone(), niri, settings, shape, cx))
             }) {
                 Ok(handle) => {
                     self.windows.insert(name, handle);
@@ -408,7 +406,7 @@ pub fn run(niri: Entity<SessionState>, settings: Entity<Settings>, cx: &mut App)
         .detach();
         DockHost {
             windows: HashMap::new(),
-            position: DockPosition::default(),
+            shape: None,
         }
     });
     // the windows open with the first surfaces check, after the bar's
@@ -469,9 +467,14 @@ pub struct DockView {
     /// an app that actually installs still gets its scan.
     fruitless_scans: usize,
     last_unmatched: Vec<String>,
-    /// The card's last-known rect (offset along the stretch axis, length):
-    /// gates the input region update.
-    applied_card: Option<(f32, f32)>,
+    /// The shape this surface was opened for.
+    shape: Shape,
+    /// The last layout given to the compositor: gates the input region
+    /// and the space kept clear of windows.
+    applied: Option<Layout>,
+    /// How far a crowded dock is scrolled.
+    scrolled: f32,
+    drag: Option<DragState>,
     /// A menu was opened here: no tooltip until the pointer is back
     /// from it, or it would cover the menu.
     menu_open: bool,
@@ -482,10 +485,10 @@ pub struct DockView {
 /// Resolve a batch of (desktop ID, icon-name) pairs through the image
 /// registry: stable Arcs, one atlas tile per icon, shared with every other
 /// resolver of the same name (ADR-0016).
-fn decode_icons(keys: Vec<(String, String)>) -> Vec<(String, Option<IconImage>)> {
+fn decode_icons(keys: Vec<(String, String)>, pixels: u32) -> Vec<(String, Option<IconImage>)> {
     keys.into_iter()
         .map(|(id, icon)| {
-            let icon = crate::imaging::resolve(&icon, ICON_RESOLVE_SIZE)
+            let icon = crate::imaging::resolve(&icon, pixels)
                 .map(|shared| shared.clone_shared());
             (id, icon)
         })
@@ -497,6 +500,7 @@ impl DockView {
         output: String,
         niri: Entity<SessionState>,
         settings: Entity<Settings>,
+        shape: Shape,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&niri, |_, _, cx| cx.notify()).detach();
@@ -505,6 +509,7 @@ impl DockView {
         let changes = crate::app_watch::changes(cx);
         cx.observe(&changes, |this, _, cx| this.scan_apps(cx)).detach();
 
+        let pixels = icon_pixels(shape.size);
         // the desktop scan is a readdir over several trees plus a read
         // of every .desktop file: it belongs off construction, and the
         // dock paints its cells when the scan lands (the rescan below
@@ -522,7 +527,7 @@ impl DockView {
             }) else {
                 return;
             };
-            let decoded = cx.background_spawn(async move { decode_icons(icon_keys) }).await;
+            let decoded = cx.background_spawn(async move { decode_icons(icon_keys, pixels) }).await;
             for (id, icon) in decoded {
                 let _ = this.update(cx, |this, _| {
                     this.icons.insert(id, icon);
@@ -547,7 +552,10 @@ impl DockView {
             scan_again: false,
             fruitless_scans: 0,
             last_unmatched: Vec::new(),
-            applied_card: None,
+            shape,
+            applied: None,
+            scrolled: 0.,
+            drag: None,
             menu_open: false,
             scroll: ScrollSteps::default(),
         }
@@ -588,13 +596,14 @@ impl DockView {
             return;
         }
         self.scan_in_flight = true;
+        let pixels = icon_pixels(self.shape.size);
         cx.spawn(async move |this, cx| {
             let apps = cx.background_spawn(async move { load_apps_by_id() }).await;
             let keys: Vec<(String, String)> = apps
                 .iter()
                 .map(|app| (app.id.clone(), app.icon.clone()))
                 .collect();
-            let decoded = cx.background_spawn(async move { decode_icons(keys) }).await;
+            let decoded = cx.background_spawn(async move { decode_icons(keys, pixels) }).await;
             let _ = this.update(cx, |this, cx| {
                 let live: std::collections::HashSet<&str> = apps
                     .iter()
@@ -617,7 +626,6 @@ impl DockView {
 impl Render for DockView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let settings = self.settings.read(cx);
-        let position = settings.dock.position;
         let pinned = settings.dock.shown_pins(&self.apps);
 
         let niri = self.niri.read(cx);
@@ -637,7 +645,8 @@ impl Render for DockView {
                 .filter(|&id| niri.focus_rank(id) > 0)
                 .max_by_key(|&id| niri.focus_rank(id));
         }
-        let count = entries.len() + 1; // the launcher fixture leads, always
+        let pins = entries.iter().filter(|entry| entry.pinned).count();
+        let running = entries.len() - pins;
         let mut all_entries = vec![launcher_entry()];
         all_entries.extend(entries);
 
@@ -658,68 +667,296 @@ impl Render for DockView {
             self.rescan_apps(cx);
         }
 
-        // the card is centered on the stretched strip; window coordinates
-        // along the stretch axis are screen coordinates
-        let length =
-            (count as f32 * CELL + count.saturating_sub(1) as f32 * GAP + 2. * PADDING).max(16.);
+        let shape = self.shape;
+        let horizontal = shape.position.is_horizontal();
         let viewport = window.viewport_size();
-        let card_offset = if position.is_horizontal() {
-            ((viewport.width - px(length)) / 2.).max(px(0.))
-        } else {
-            ((viewport.height - px(length)) / 2.).max(px(0.))
-        };
-        let card = (f32::from(card_offset), length);
-        if self.applied_card != Some(card) && viewport.width > px(0.) {
-            // only the card takes input; the transparent stretch passes clicks
-            window.set_input_region(Some(&[if position.is_horizontal() {
+        let edge = f32::from(if horizontal { viewport.width } else { viewport.height });
+        let layout = Layout::new(shape.size, true, pins, running, edge);
+        self.scrolled = self.scrolled.clamp(0., layout.overflow());
+        // the card, and the space between it and the screen edge
+        let depth = strip(layout.size) + shape.float();
+        if self.applied != Some(layout) && edge > 0. {
+            // the rest of the surface is clear, and passes clicks through
+            let across = f32::from(if horizontal { viewport.height } else { viewport.width });
+            let near = match shape.position {
+                DockPosition::Top | DockPosition::Left => 0.,
+                DockPosition::Bottom | DockPosition::Right => across - depth,
+            };
+            window.set_input_region(Some(&[if horizontal {
                 Bounds {
-                    origin: point(card_offset, px(0.)),
-                    size: size(px(length), px(STRIP)),
+                    origin: point(px(layout.offset), px(near)),
+                    size: size(px(layout.length), px(depth)),
                 }
             } else {
                 Bounds {
-                    origin: point(px(0.), card_offset),
-                    size: size(px(STRIP), px(length)),
+                    origin: point(px(near), px(layout.offset)),
+                    size: size(px(depth), px(layout.length)),
                 }
             }]));
-            self.applied_card = Some(card);
+            if self.applied.is_none_or(|applied| applied.size != layout.size) {
+                window.set_exclusive_zone(px(depth));
+            }
+            self.applied = Some(layout);
+        }
+        // a drag can end without a release here
+        if !cx.has_active_drag() {
+            self.drag = None;
         }
 
-        let horizontal = position.is_horizontal();
+        let theme = crate::theme::current();
+        let radius = px(crate::panel::CORNER_RADIUS);
+        // the card's own rounding, square against the screen edge
+        let round = |el: Div| match (shape.attached, shape.position) {
+            (false, _) => el.rounded(radius),
+            (true, DockPosition::Bottom) => el.rounded_t(radius),
+            (true, DockPosition::Top) => el.rounded_b(radius),
+            (true, DockPosition::Left) => el.rounded_r(radius),
+            (true, DockPosition::Right) => el.rounded_l(radius),
+        };
+        let scrolled = self.scrolled;
 
-        let menu_open = self.menu_open;
+        let mut items: Vec<gpui::AnyElement> = Vec::new();
+        for (index, entry) in all_entries.into_iter().enumerate() {
+            let icon = dock_icon(entry, &self.icons, shape, layout, !self.menu_open, cx);
+            items.push(
+                along(icon.absolute(), horizontal, layout.start(index) - scrolled)
+                    .into_any_element(),
+            );
+        }
+        let middle = shape.float() + strip(layout.size) / 2.;
+        // a thin bar across the dock, centered on it
+        let bar = |at: f32, thick: f32, long: f32| {
+            let el = along(div().absolute(), horizontal, at - scrolled);
+            let el = from_edge(el, shape.position, middle - long / 2.);
+            if horizontal {
+                el.w(px(thick)).h(px(long))
+            } else {
+                el.h(px(thick)).w(px(long))
+            }
+        };
+        if let Some(at) = layout.divider() {
+            items.push(bar(at, DIVIDER, 32.).bg(rgb(theme.divider)).into_any_element());
+        }
+        if let Some(DragState { spot: Spot::Place(place), key, .. }) = &self.drag {
+            // the gaps beside a pin are where it already is
+            let from = pin_index(&pinned, key);
+            if from.is_none_or(|from| *place != from && *place != from + 1) {
+                items.push(
+                    bar(
+                        layout.gap_middle(*place) - DROP_LINE / 2.,
+                        DROP_LINE,
+                        layout.size.cell() - 8.,
+                    )
+                    .rounded_full()
+                    .bg(rgb(theme.accent))
+                    .into_any_element(),
+                );
+            }
+        }
+        // where there is more to scroll to, the end fades into the card
+        for (more, first, at, from, to) in [
+            (scrolled > 0., true, 0., 1., 0.),
+            (scrolled < layout.overflow(), false, layout.length - FADE, 0., 1.),
+        ] {
+            if !more {
+                continue;
+            }
+            // and keeps the card's corners at that end
+            let round = |el: Div| match (shape.position, first) {
+                _ if !shape.attached => match (horizontal, first) {
+                    (true, true) => el.rounded_l(radius),
+                    (true, false) => el.rounded_r(radius),
+                    (false, true) => el.rounded_t(radius),
+                    (false, false) => el.rounded_b(radius),
+                },
+                (DockPosition::Bottom, true) | (DockPosition::Right, true) => {
+                    el.rounded_tl(radius)
+                }
+                (DockPosition::Bottom, false) | (DockPosition::Left, true) => {
+                    el.rounded_tr(radius)
+                }
+                (DockPosition::Top, true) | (DockPosition::Right, false) => {
+                    el.rounded_bl(radius)
+                }
+                (DockPosition::Top, false) | (DockPosition::Left, false) => {
+                    el.rounded_br(radius)
+                }
+            };
+            let shade = |amount| gpui::Hsla::from(rgba(theme.panel_bg)).opacity(amount);
+            let fade = along(div().absolute(), horizontal, at);
+            let fade = round(from_edge(fade, shape.position, shape.float()));
+            items.push(
+                if horizontal {
+                    fade.w(px(FADE)).h(px(strip(layout.size)))
+                } else {
+                    fade.h(px(FADE)).w(px(strip(layout.size)))
+                }
+                .bg(gpui::linear_gradient(
+                    if horizontal { 90. } else { 180. },
+                    gpui::linear_color_stop(shade(from), 0.),
+                    gpui::linear_color_stop(shade(to), 1.),
+                ))
+                .into_any_element(),
+            );
+        }
+
+        let card = along(div().absolute(), horizontal, layout.offset);
+        let card = from_edge(card, shape.position, shape.float());
+        let card = if horizontal {
+            card.w(px(layout.length)).h(px(strip(layout.size)))
+        } else {
+            card.h(px(layout.length)).w(px(strip(layout.size)))
+        };
+        // over the card, and on to the screen edge: so do clicks
+        let reach = along(div().id("dock-items").absolute(), horizontal, layout.offset);
+        let reach = from_edge(reach, shape.position, 0.).overflow_hidden();
+        let reach = if horizontal {
+            reach.w(px(layout.length)).h(px(depth))
+        } else {
+            reach.h(px(layout.length)).w(px(depth))
+        };
+
+        let label = self.drag.as_ref().map(|drag| {
+            let text = if drag.spot == Spot::Off {
+                format!("Unpin {}", drag.label)
+            } else {
+                drag.label.clone()
+            };
+            let length = if horizontal {
+                kit::text_width(&text, design::TEXT_SMALL, window) + 2. * design::SPACE_MD
+            } else {
+                DRAG_LABEL_HEIGHT
+            };
+            let at = (drag.along - length / 2.).clamp(0., (edge - length).max(0.));
+            let el = along(div().absolute(), horizontal, at);
+            from_edge(el, shape.position, depth + design::SPACE_SM)
+                .flex()
+                .items_center()
+                .h(px(DRAG_LABEL_HEIGHT))
+                .max_w(px(if horizontal { edge } else { shape.room() - 2. * design::SPACE_SM }))
+                .px(px(design::SPACE_MD))
+                .rounded(px(design::RADIUS_CONTROL))
+                .bg(rgb(theme.panel_bg >> 8))
+                .text_size(px(design::TEXT_SMALL))
+                .text_color(rgb(theme.text))
+                .child(div().truncate().child(text))
+        });
+
         let back = cx.listener(|this, _: &gpui::MouseMoveEvent, _, cx| {
             if this.menu_open && !crate::panel::is_open(&crate::panel::PanelKind::DockMenu, cx) {
                 this.menu_open = false;
                 cx.notify();
             }
         });
-        div().id("dock").size_full().relative().on_mouse_move(back).child(
-            div()
-                .absolute()
-                .when(horizontal, |el| {
-                    el.top(px(0.)).left(card_offset).w(px(length)).h(px(STRIP))
-                })
-                .when(!horizontal, |el| {
-                    el.top(card_offset).left(px(0.)).w(px(STRIP)).h(px(length))
-                })
-                .flex()
-                .when(horizontal, |el| el.flex_row())
-                .when(!horizontal, |el| el.flex_col())
-                .items_center()
-                .gap(px(GAP))
-                .p(px(PADDING))
-                .rounded_xl()
-                .bg(rgba(crate::theme::current().panel_bg))
-                .border_1()
-                .border_color(rgb(crate::theme::current().divider))
-                .overflow_hidden()
-                .children(
-                    all_entries
-                        .into_iter()
-                        .map(|entry| dock_icon(entry, &self.icons, position, !menu_open, cx)),
-                ),
-        )
+        div()
+            .id("dock")
+            .size_full()
+            .relative()
+            .on_mouse_move(back)
+            .on_drag_move::<DockDrag>(cx.listener(
+                |this, event: &gpui::DragMoveEvent<DockDrag>, window, cx| {
+                    let drag = event.drag(cx).clone();
+                    this.drag_moved(&drag, event.event.position, window, cx);
+                },
+            ))
+            // a release off the surface is outside its bounds
+            .capture_any_mouse_up(cx.listener(|this, _, _, cx| this.drag_ended(cx)))
+            .on_mouse_up_out(
+                gpui::MouseButton::Left,
+                cx.listener(|this, _, _, cx| this.drag_ended(cx)),
+            )
+            .child(round(card).bg(rgba(theme.panel_bg)))
+            .child(
+                reach
+                    .when(layout.overflow() > 0., |el| {
+                        el.on_scroll_wheel(cx.listener(
+                            move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                                let delta = event.delta.pixel_delta(px(layout.size.cell()));
+                                // a wheel only goes one way, so it moves a
+                                // dock on any edge
+                                let moved = if delta.x.abs() > delta.y.abs() {
+                                    delta.x
+                                } else {
+                                    delta.y
+                                };
+                                let to = this.scrolled - f32::from(moved);
+                                this.scrolled = to.clamp(0., layout.overflow());
+                                cx.notify();
+                            },
+                        ))
+                    })
+                    .children(items),
+            )
+            .children(label)
+    }
+}
+
+/// The height of a dragged app's label.
+const DRAG_LABEL_HEIGHT: f32 = 32.;
+
+/// Place an element along the dock's edge.
+fn along<E: Styled>(el: E, horizontal: bool, at: f32) -> E {
+    if horizontal { el.left(px(at)) } else { el.top(px(at)) }
+}
+
+/// Place an element this far from the dock's edge.
+fn from_edge<E: Styled>(el: E, position: DockPosition, at: f32) -> E {
+    match position {
+        DockPosition::Bottom => el.bottom(px(at)),
+        DockPosition::Top => el.top(px(at)),
+        DockPosition::Left => el.left(px(at)),
+        DockPosition::Right => el.right(px(at)),
+    }
+}
+
+impl DockView {
+    fn drag_moved(
+        &mut self,
+        drag: &DockDrag,
+        at: gpui::Point<gpui::Pixels>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(layout) = self.applied else {
+            return;
+        };
+        let viewport = window.viewport_size();
+        let (along, across) = match self.shape.position {
+            DockPosition::Bottom => (at.x, viewport.height - at.y),
+            DockPosition::Top => (at.x, at.y),
+            DockPosition::Left => (at.y, at.x),
+            DockPosition::Right => (at.y, viewport.width - at.x),
+        };
+        let along = f32::from(along);
+        let state = DragState {
+            key: drag.key.clone(),
+            label: drag.label.clone(),
+            along,
+            spot: layout.spot(
+                self.shape,
+                along,
+                f32::from(across),
+                self.scrolled,
+                drag.pinned,
+            ),
+        };
+        if self.drag.as_ref() != Some(&state) {
+            self.drag = Some(state);
+            cx.notify();
+        }
+    }
+
+    fn drag_ended(&mut self, cx: &mut Context<Self>) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        cx.notify();
+        let shown = self.settings.read(cx).dock.shown_pins(&self.apps);
+        self.settings.update(cx, |settings, cx| match drag.spot {
+            Spot::Place(place) => settings.dock_place(&drag.key, place, &shown, cx),
+            Spot::Off => settings.dock_unpin(&drag.key, &shown, cx),
+            Spot::Nowhere => {}
+        });
     }
 }
 
@@ -993,6 +1230,7 @@ pub fn open_dock_menu(
     x: f32,
     y: f32,
     dock: DockPosition,
+    offset: f32,
     span: (f32, f32),
     cx: &mut App,
 ) {
@@ -1004,7 +1242,7 @@ pub fn open_dock_menu(
         x,
         y,
         dock,
-        STRIP,
+        offset,
         span,
         cx,
     );
@@ -1040,7 +1278,8 @@ fn window_marks(focused: bool, windows: usize) -> gpui::Div {
 fn dock_icon(
     entry: DockEntry,
     icons: &HashMap<String, Option<IconImage>>,
-    dock: DockPosition,
+    shape: Shape,
+    layout: Layout,
     tooltips: bool,
     cx: &mut Context<DockView>,
 ) -> gpui::Stateful<Div> {
@@ -1073,7 +1312,12 @@ fn dock_icon(
     let pin_key = key.clone();
     let pin_label = label.clone();
     let pin_pinned = pinned;
-    let pin_dock = dock;
+    let pin_dock = shape.position;
+    let cell_size = layout.size.cell();
+    let icon_size = px(layout.size.icon());
+    // the item reaches the screen edge, and what it shows does not
+    let depth = strip(layout.size) + shape.float();
+    let group = gpui::SharedString::from(format!("dock-item-{key}"));
 
     let tooltip = if is_fixture {
         "Apps".to_string()
@@ -1095,22 +1339,22 @@ fn dock_icon(
         Some(DockDrag {
             key: key.clone(),
             label: label.clone(),
+            pinned,
             icon: icon.clone(),
         })
     };
 
     let mut cell = div()
         .id(gpui::SharedString::from(format!("dock-{key}")))
-        .relative()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .size(px(CELL))
-        .rounded_xl()
+        .group(group.clone())
+        .map(|el| {
+            if shape.position.is_horizontal() {
+                el.w(px(cell_size)).h(px(depth))
+            } else {
+                el.h(px(cell_size)).w(px(depth))
+            }
+        })
         .cursor_pointer()
-        .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
-        .when(focused, |el| el.bg(rgb(crate::theme::current().surface)))
         .when(tooltips, |el| el.tooltip(kit::text_tooltip(tooltip.into())))
         .on_click(cx.listener(move |this, _, _, cx| {
             if is_fixture {
@@ -1155,12 +1399,16 @@ fn dock_icon(
             // the menu hangs beside the dock at the cell; which axis it
             // centers on depends on the dock's edge. The menu opens on
             // the dock's own output.
-            let span = this.applied_card.unwrap_or_default();
-            open_dock_menu(context, &this.output, x, y, pin_dock, span, cx);
+            let span = (layout.offset, layout.length);
+            open_dock_menu(context, &this.output, x, y, pin_dock, depth, span, cx);
             this.menu_open = true;
             cx.notify();
         }))
         .on_scroll_wheel(cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+            // a crowded dock scrolls itself instead
+            if layout.overflow() > 0. {
+                return;
+            }
             let key = scroll_key.clone();
             // down is the next window, as a click is
             let steps = -this.scroll.take(key, event.delta, Swipe::Once, Instant::now());
@@ -1171,30 +1419,39 @@ fn dock_icon(
             {
                 focus_window(target, cx);
             }
-        }))
+        }));
+
+    let mut face = from_edge(div().absolute(), shape.position, shape.float() + PADDING)
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(cell_size))
+        .rounded(px(design::RADIUS_INNER))
+        .when(focused, |el| el.bg(rgb(crate::theme::current().surface)))
+        .group_hover(group, |el| el.bg(rgb(crate::theme::current().surface_hover)))
         .child(div().when(missing, |el| el.opacity(MISSING_OPACITY)).child(match icon {
             _ if is_fixture => svg()
                 .path("icons/apps.svg")
-                .size(px(32.))
+                .size(icon_size)
                 .text_color(rgb(crate::theme::current().text))
                 .into_any_element(),
             Some(IconImage::Raster(raster)) => img(ImageSource::Render(raster))
-                .size(px(32.))
+                .size(icon_size)
                 .into_any_element(),
-            Some(IconImage::Svg(bytes)) => svg().data(&bytes).size(px(32.)).into_any_element(),
+            Some(IconImage::Svg(bytes)) => svg().data(&bytes).size(icon_size).into_any_element(),
             None => svg()
                 .path("icons/dock.svg")
-                .size(px(32.))
+                .size(icon_size)
                 .text_color(rgb(crate::theme::current().text_dim))
                 .into_any_element(),
         }));
 
     if running {
-        cell = cell.child(window_marks(focused, window_count));
+        face = face.child(window_marks(focused, window_count));
     }
     if urgent {
         // the ring keeps it apart from the icon under it
-        cell = cell.child(
+        face = face.child(
             div()
                 .absolute()
                 .top(px(0.))
@@ -1207,30 +1464,13 @@ fn dock_icon(
         );
     }
 
-    // drag to reorder (fixture cells don't participate)
+    cell = cell.child(face);
+
+    // drag to reorder, pin or unpin (fixture cells don't participate)
     if let Some(payload) = drag_payload {
-        cell = cell
-            .on_drag(payload, move |drag: &DockDrag, _, _, cx| {
-                cx.new(|_| DragGhost {
-                    label: drag.label.clone(),
-                    icon: drag.icon.clone(),
-                })
-            })
-            .on_drop::<DockDrag>(cx.listener({
-                let drop_key = key.clone();
-                move |this, drag: &DockDrag, _, cx| {
-                    let shown = this.settings.read(cx).dock.shown_pins(&this.apps);
-                    this.settings.update(cx, |settings, cx| {
-                        // dropped on a pin, the app takes its place
-                        let Some(target) = pin_index(&shown, &drop_key) else {
-                            return;
-                        };
-                        let from = pin_index(&shown, &drag.key);
-                        let after = from.is_some_and(|from| from < target);
-                        settings.dock_place(&drag.key, target + usize::from(after), &shown, cx);
-                    });
-                }
-            }));
+        cell = cell.on_drag(payload, move |drag: &DockDrag, _, _, cx| {
+            cx.new(|_| DragGhost { icon: drag.icon.clone() })
+        });
     }
     cell
 }

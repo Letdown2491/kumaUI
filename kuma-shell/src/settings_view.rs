@@ -747,6 +747,7 @@ impl SettingsView {
         let settings = self.settings.read(cx);
         let enabled = settings.dock.enabled;
         let position = settings.dock.position;
+        let size = settings.dock.size;
         let bar = settings.bar.position;
 
         let positions = [
@@ -764,6 +765,18 @@ impl SettingsView {
             |settings, position: crate::settings::DockPosition, cx| {
                 settings.set_dock_position(position, cx);
             },
+            cx,
+        );
+        let size_segmented = self.segmented(
+            "dock-size",
+            &[
+                crate::settings::DockSize::Small,
+                crate::settings::DockSize::Medium,
+                crate::settings::DockSize::Large,
+            ],
+            size,
+            |size| size.label().to_string(),
+            |settings, size: crate::settings::DockSize, cx| settings.set_dock_size(size, cx),
             cx,
         );
 
@@ -794,6 +807,7 @@ impl SettingsView {
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child(format!("The {} edge is used by the bar.", bar.label())),
             )
+            .child(kit::setting_row("Size", size_segmented))
             .child(
                 div()
                     .text_size(px(design::TEXT_SMALL))

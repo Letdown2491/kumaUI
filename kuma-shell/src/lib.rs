@@ -9,6 +9,7 @@ pub mod controls;
 pub mod ddc;
 pub mod displays;
 pub mod dock;
+pub mod dock_layout;
 pub mod icons;
 pub mod idle;
 pub mod fingerprint;

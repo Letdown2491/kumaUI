@@ -89,6 +89,13 @@ local patches, which should be recorded here.
   answers by killing the client. Found by the greeter rehearsal
   (docs/greeter-deploy.md); the lock screen never met it because the
   session niri is configured with scale 1.
+- `crates/gpui_linux/src/linux/wayland/window.rs`: a layer surface's
+  axis created at 0 stays at 0 in every later `set_size`, where upstream
+  sends back the size from the last configure. Sending it back fixes
+  the axis at that size, so a surface configured before another one
+  claims its edge can never shrink: a side dock kept the screen's full
+  height under the bar and ran past both ends of its space. Found by
+  the crowded dock.
 
 ## Behaviors to know (no patch, but they shape app code)
 

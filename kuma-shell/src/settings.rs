@@ -1017,6 +1017,48 @@ impl DockPosition {
     }
 }
 
+/// How large the dock and its icons are. A crowded dock drops to a
+/// smaller size by itself, as far as it needs to.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DockSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
+}
+
+impl DockSize {
+    pub fn label(self) -> &'static str {
+        match self {
+            DockSize::Small => "small",
+            DockSize::Medium => "medium",
+            DockSize::Large => "large",
+        }
+    }
+
+    /// An item's size. Its icon is 16 less.
+    pub fn cell(self) -> f32 {
+        match self {
+            DockSize::Small => 40.,
+            DockSize::Medium => 48.,
+            DockSize::Large => 60.,
+        }
+    }
+
+    pub fn icon(self) -> f32 {
+        self.cell() - 16.
+    }
+
+    pub fn smaller(self) -> Option<DockSize> {
+        match self {
+            DockSize::Small => None,
+            DockSize::Medium => Some(DockSize::Small),
+            DockSize::Large => Some(DockSize::Medium),
+        }
+    }
+}
+
 /// The app dock: pinned favorites plus running windows, its own surface at
 /// a screen edge.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -1024,6 +1066,7 @@ impl DockPosition {
 pub struct DockSettings {
     pub enabled: bool,
     pub position: DockPosition,
+    pub size: DockSize,
     /// Desktop IDs in order, or None until the first edit: until then
     /// the dock shows the default pins, whatever of them is installed.
     /// A missing app keeps its place until it is removed: it may come
@@ -1099,6 +1142,7 @@ impl Default for DockSettings {
             // new user needs, and enabling it here is one setting away
             enabled: false,
             position: DockPosition::default(),
+            size: DockSize::default(),
             pins: None,
             old_pins: None,
         }
@@ -1291,6 +1335,15 @@ impl Settings {
             }
         }
         kinds
+    }
+
+    /// What the dock's surface is made for.
+    pub fn dock_shape(&self) -> crate::dock_layout::Shape {
+        crate::dock_layout::Shape {
+            position: self.dock.position,
+            size: self.dock.size,
+            attached: self.bar.attach_panels,
+        }
     }
 
     /// Keep the bar and the dock on different edges. The dock is the one
@@ -1721,6 +1774,11 @@ impl Settings {
     pub fn set_dock_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.dock.enabled = enabled;
         self.part_edges();
+        self.commit(cx);
+    }
+
+    pub fn set_dock_size(&mut self, size: DockSize, cx: &mut Context<Self>) {
+        self.dock.size = size;
         self.commit(cx);
     }
 
