@@ -35,11 +35,11 @@ const GET_WORKSPACES: u32 = 1;
 const SUBSCRIBE: u32 = 2;
 const GET_TREE: u32 = 4;
 /// i3's input list: the keyboards and their xkb layouts.
-const GET_INPUTS: u32 = 101;
+const GET_INPUTS: u32 = 100;
 const EVENT_WORKSPACE: u32 = 0x8000_0000;
 const EVENT_OUTPUT: u32 = 0x8000_0001;
 const EVENT_WINDOW: u32 = 0x8000_0003;
-const EVENT_INPUT: u32 = 0x8000_0005;
+const EVENT_INPUT: u32 = 0x8000_0015;
 
 pub fn connect(state: &Entity<SessionState>, cx: &mut App) {
     crate::session::mirror(state, "sway", cx, run_event_stream);

@@ -59,6 +59,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- The Keyboard layout widget works on sway. kumaUI asked sway for the wrong information, so the widget never showed.
 - The bar always takes the screen edge, with the dock inside it. At startup the dock came first, so with both at the top, panels covered the bar, and beside a side dock, the bar did not run the full width.
 - The dock's menu opens in the right place when the bar is on the same edge or the dock is on a side. A side dock's menu no longer has its text too high, and tooltips no longer cover the menu.
 - The shell notices right away when a window or workspace wants attention, or no longer does, on niri. It used to wait until something else about it changed.
