@@ -946,19 +946,26 @@ impl ShellBar {
                         pass,
                     )
                 });
-                let icon = if playing {
-                    widget_icon(kind)
-                } else {
-                    Some(WidgetIcon::Path("icons/pause.svg"))
-                };
+                let enabled = sysmon
+                    .media_player()
+                    .is_some_and(|player| player.can_play_pause);
+                // the button stands in for the icon, except in icon
+                // mode: something there must still open the panel
+                let icon = (widget.mode == WidgetMode::Icon)
+                    .then(|| widget_icon(kind))
+                    .flatten();
+                let body = div()
+                    .id("media-body")
+                    .min_w_0()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(media_button(playing, enabled, cx))
+                    .children(label);
                 sys_widget(
                     kind,
-                    // the label replaces the widget's own text
-                    if widget.mode == WidgetMode::Text {
-                        WidgetMode::Text
-                    } else {
-                        WidgetMode::Icon
-                    },
+                    // the body replaces the widget's own text
+                    WidgetMode::Icon,
                     None,
                     if playing { theme.accent } else { theme.text_dim },
                     move |sysmon: &SysMon, _| {
@@ -983,7 +990,7 @@ impl ShellBar {
                     icon,
                     tooltips_on,
                     self.sysmon.clone(),
-                    label,
+                    Some(body),
                 )
                 .min_w_0()
                 .cursor_pointer()
@@ -1781,6 +1788,42 @@ fn sys_widget(
                     ),
             )
         })
+}
+
+/// The media widget's button, showing what a click does. Its clicks
+/// stop here, even when the player cannot play or pause: the widget
+/// under it opens the panel.
+fn media_button(
+    playing: bool,
+    enabled: bool,
+    cx: &Context<ShellBar>,
+) -> gpui::Stateful<Div> {
+    let theme = crate::theme::current();
+    div()
+        .id("media-play-pause")
+        .size(px(22.))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_full()
+        .when(enabled, |el| el.hover(|el| el.bg(rgb(theme.surface))))
+        .when(!enabled, |el| el.cursor_default().opacity(0.4))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            cx.stop_propagation();
+            if enabled {
+                this.sysmon.update(cx, |sysmon, cx| {
+                    sysmon.request_media(crate::media::MediaAct::PlayPause, cx)
+                });
+            }
+        }))
+        .child(
+            svg()
+                .path(if playing { "icons/pause.svg" } else { "icons/play.svg" })
+                .size(px(14.))
+                .flex_none()
+                .text_color(rgb(theme.accent)),
+        )
 }
 
 fn workspaces_widget(
