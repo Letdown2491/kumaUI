@@ -1,0 +1,137 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces its older run. Runs on main
+# always finish, because they save the build cache.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  quick:
+    name: Scripts, workflows, and docs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check the shell scripts
+        run: shellcheck --severity=error scripts/*.sh
+
+      - name: Check the workflows
+        env:
+          VERSION: 1.7.12
+          SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSL --retry 3 -o actionlint.tar.gz \
+            "https://github.com/rhysd/actionlint/releases/download/v${VERSION}/actionlint_${VERSION}_linux_amd64.tar.gz"
+          echo "$SHA256  actionlint.tar.gz" | sha256sum --check
+          tar -xzf actionlint.tar.gz actionlint
+          cd "$GITHUB_WORKSPACE"
+          "$RUNNER_TEMP/actionlint" -color
+
+      - name: Check the docs
+        run: python3 scripts/check-docs.py
+
+  test:
+    name: Build and test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      KUMA_INSTALL: "0"
+      KUMA_CARGO_HOME: ${{ github.workspace }}/.ci/cargo
+      KUMA_RUSTUP_HOME: ${{ github.workspace }}/.ci/rustup
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # gpui is cached with the build, because cargo rebuilds a local
+      # library when its files look newer than the last build. The month
+      # is in the key so that the cache starts fresh regularly.
+      - name: Choose the cache key
+        id: key
+        env:
+          INPUTS: ${{ hashFiles('Cargo.lock', '**/Cargo.toml', 'rust-toolchain.toml', 'containers/kuma-dev-*.containerfile', 'patches/**', 'scripts/vendor-gpui.sh', 'scripts/build.sh') }}
+        run: echo "key=build-v1-$(date -u +%Y-%m)-$INPUTS" >> "$GITHUB_OUTPUT"
+
+      - name: Restore the build cache
+        id: cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .ci
+            target
+            vendor
+          key: ${{ steps.key.outputs.key }}
+
+      - name: Download gpui and apply the patches
+        if: steps.cache.outputs.cache-hit != 'true'
+        run: ./scripts/vendor-gpui.sh
+
+      - name: Prepare the build folders
+        run: mkdir -p .ci/cargo .ci/rustup
+
+      # Fedora updates can change the FFmpeg headers without changing
+      # the cache key. Its bindings must match the headers in this image.
+      - name: Clear the FFmpeg bindings
+        run: ./scripts/build.sh clean --release -p ffmpeg-sys-next
+
+      - name: Build
+        run: ./scripts/build.sh build --release --locked
+
+      - name: Test
+        run: ./scripts/build.sh test --release --locked
+
+      - name: Check that Koguma builds without video
+        run: ./scripts/build.sh check --release --locked -p kuma-files --no-default-features
+
+      - name: Build the smoke test image
+        run: |
+          podman build -t localhost/kuma-test-compositor \
+            -f containers/kuma-test-compositor.containerfile containers/
+
+      - name: Smoke test the shell
+        run: |
+          timeout 300 podman run --rm -v "$PWD":/work:Z \
+            localhost/kuma-test-compositor /work/scripts/displayless-smoke.sh
+
+      - name: Smoke test the terminal
+        run: |
+          timeout 300 podman run --rm -v "$PWD":/work:Z \
+            localhost/kuma-test-compositor /work/scripts/kuma-term-smoke.sh
+
+      # Our own crates change on every commit, so only the libraries
+      # they use are worth keeping.
+      - name: Trim the build cache
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        run: |
+          ./scripts/build.sh clean --release \
+            -p kuma-shell -p kuma-files -p kuma-term -p kuma-monitor \
+            -p kuma-platform -p term-tap
+          du -sh .ci target vendor
+
+      - name: Save the build cache
+        if: github.ref == 'refs/heads/main' && steps.cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .ci
+            target
+            vendor
+          key: ${{ steps.key.outputs.key }}

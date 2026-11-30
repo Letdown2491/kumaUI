@@ -1,0 +1,14 @@
+# Keeps the pinned GitHub Actions up to date, in one pull request a
+# month. New versions wait two weeks first. Rust libraries are updated
+# by hand, because Cargo.lock can only be resolved with gpui in vendor/.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 14
+    groups:
+      actions:
+        patterns: ["*"]
