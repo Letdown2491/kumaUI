@@ -70,7 +70,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
-- A long window title no longer pushes other widgets off the right side of the bar. It shortens first.
+- A long window title no longer pushes other widgets off the right side of the bar. It shortens first, and anything that still does not fit is cut off at the end.
 - Bar tooltips go away when the pointer leaves the bar, and no longer cover it. The keyboard layout's stays up to date while it shows.
 - A window title too long for the bar ends in "…" instead of partway through a letter.
 - Icons that were blank now show: Keyboard layout, the arrow on an open group of notifications, and the Nostr backup buttons.

@@ -532,8 +532,9 @@ impl ShellBar {
         // per-render copy of a Vec that never changed between frames
         let settings = self.settings.read(cx);
         // it can be narrower than its widgets, so that a long title
-        // gives way instead of pushing the others off the bar
-        div().h_full().min_w_0().flex().flex_row().items_center().children(
+        // gives way instead of pushing the others off the bar. What
+        // still does not fit is cut off, not drawn over what is next
+        div().h_full().min_w_0().overflow_hidden().flex().flex_row().items_center().children(
             settings
                 .widgets(section)
                 .iter()
