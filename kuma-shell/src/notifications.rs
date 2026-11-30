@@ -70,6 +70,12 @@ impl Notification {
             && !self.closed
             && self.actions.iter().any(|(key, _)| key != "default")
     }
+
+    /// Its toast has no clock: it is a prompt, or urgent and not yet
+    /// closed. An urgent one stays until it is dismissed.
+    pub fn stays(&self) -> bool {
+        self.is_prompt() || (self.urgency == Urgency::Critical && !self.closed)
+    }
 }
 
 /// daemon → state (via the app's event loop, like the niri stream)
@@ -255,11 +261,17 @@ pub struct NotificationState {
     /// one toast after another instead of the newest clobbering the
     /// rest before they were seen. Bounded at `TOAST_QUEUE_CAP`.
     toast_queue: VecDeque<u32>,
-    /// Open prompts that are off stage, oldest first: ones that
-    /// stepped aside for a passing toast, wait behind another prompt,
-    /// or are held by DND. They show once the queue is empty. Only
-    /// history entries are ever in here, so `MAX_HISTORY` bounds it.
-    prompts: VecDeque<u32>,
+    /// Open prompts and urgent toasts that are off stage, first to
+    /// return first: ones that stepped aside for another toast, or
+    /// wait for the panel to close, and prompts that wait behind
+    /// another toast or are held by DND. They show once the queue is
+    /// empty. Only history entries are ever in here, so `MAX_HISTORY`
+    /// bounds it.
+    held: VecDeque<u32>,
+    /// Open notification panels. The list shows what arrives, so
+    /// nothing pops up over it. A count, because a closed panel's view
+    /// can be released after the next one opens.
+    panels: usize,
     /// Ids the shell mints for its own notifications. Offset far past
     /// the daemon's counter so a self-push can never replace a client's
     /// toast by id collision.
@@ -290,7 +302,8 @@ impl NotificationState {
             signals,
             toast: None,
             toast_queue: VecDeque::new(),
-            prompts: VecDeque::new(),
+            held: VecDeque::new(),
+            panels: 0,
             next_id: AtomicU32::new(1_000_000),
         }
     }
@@ -365,29 +378,49 @@ impl NotificationState {
         for evicted in insert_notification(&mut self.notifications, notification, MAX_HISTORY) {
             self.retire_evicted(evicted, cx);
         }
-        self.unread += 1;
-        cx.notify();
+        self.arrived(cx);
         let id = self.notifications[0].id;
         self.stage(id, urgency, cx);
     }
 
+    /// Something landed in the history: unread, unless its panel is
+    /// open.
+    fn arrived(&mut self, cx: &mut Context<Self>) {
+        if self.panels == 0 {
+            self.unread += 1;
+        }
+        cx.notify();
+    }
+
     /// A new or replaced notification's way to its toast. DND keeps it
     /// to the history, except that a prompt is also held for when DND
-    /// ends: silence is not an answer.
+    /// ends: silence is not an answer. An open panel does the same,
+    /// and holds an urgent one that DND would let show too.
     fn stage(&mut self, id: u32, urgency: Urgency, cx: &mut Context<Self>) {
         // a replacement may have stopped being a prompt
-        self.prompts.retain(|&held| held != id);
-        if self.toast_allowed(urgency, cx) {
+        self.held.retain(|&held| held != id);
+        let allowed = self.toast_allowed(urgency, cx);
+        if allowed && self.panels == 0 {
             self.show_toast(id, cx);
             return;
         }
         // what it replaced must not stay up: a prompt's toast has no
         // clock to take its old text and buttons down
         self.close_toast_if(id, cx);
-        if self.is_prompt(id) {
-            self.toast_queue.retain(|&queued| queued != id);
-            hold(&mut self.prompts, id, false);
+        self.toast_queue.retain(|&queued| queued != id);
+        if self.is_prompt(id) || (allowed && self.stays(id)) {
+            hold(&mut self.held, id, false);
         }
+    }
+
+    fn stays(&self, id: u32) -> bool {
+        self.notifications.iter().any(|n| n.id == id && n.stays())
+    }
+
+    fn is_urgent(&self, id: u32) -> bool {
+        self.notifications
+            .iter()
+            .any(|n| n.id == id && n.urgency == Urgency::Critical && n.stays())
     }
 
     fn is_prompt(&self, id: u32) -> bool {
@@ -421,8 +454,7 @@ impl NotificationState {
                         Self::drop_icon(&previous, cx);
                     }
                 }
-                self.unread += 1;
-                cx.notify();
+                self.arrived(cx);
                 let id = self.notifications[0].id;
                 self.stage(id, urgency, cx);
             }
@@ -443,7 +475,7 @@ impl NotificationState {
         self.unread = self.unread.saturating_sub(1);
         // a queued toast whose notification is gone must never show
         self.toast_queue.retain(|&queued| queued != id);
-        self.prompts.retain(|&held| held != id);
+        self.held.retain(|&held| held != id);
         cx.notify();
         if !already_closed {
             let _ = self.signals.try_send(SignalOut::Closed(id, reason));
@@ -511,12 +543,31 @@ impl NotificationState {
         }
     }
 
-    /// The panel opened: everything is seen.
-    pub fn mark_read(&mut self, cx: &mut Context<Self>) {
-        if self.unread != 0 {
-            self.unread = 0;
-            cx.notify();
+    /// The panel opened: everything is seen, and nothing pops up until
+    /// it closes. A toast that stays comes back then. The others are
+    /// in the list, and their clients hear nothing yet, as under DND.
+    pub fn panel_opened(&mut self, cx: &mut Context<Self>) {
+        self.panels += 1;
+        self.toast_queue.retain(|&queued| {
+            let stays = self.notifications.iter().any(|n| n.id == queued && n.stays());
+            if stays {
+                hold(&mut self.held, queued, false);
+            }
+            false
+        });
+        if let Some(id) = self.toast.as_ref().map(|(id, _)| *id) {
+            if self.stays(id) {
+                hold(&mut self.held, id, true);
+            }
+            self.close_toast(cx);
         }
+        self.unread = 0;
+        cx.notify();
+    }
+
+    pub fn panel_closed(&mut self, cx: &mut Context<Self>) {
+        self.panels = self.panels.saturating_sub(1);
+        self.fill_stage(cx);
     }
 
     /// Drop the whole history (the panel's clear button). Every cleared
@@ -532,7 +583,7 @@ impl NotificationState {
                 Self::drop_icon(&notification.icon, cx);
             }
             self.toast_queue.clear();
-            self.prompts.clear();
+            self.held.clear();
             self.close_toast(cx);
             self.unread = 0;
             cx.notify();
@@ -547,27 +598,37 @@ impl NotificationState {
                 self.close_toast(cx);
                 self.open_toast(id, cx);
             }
-            // a prompt never takes the stage from anything: it waits
-            // its turn, and has no clock to miss it by
-            Some(_) if self.is_prompt(id) => {
+            // a prompt that is not urgent never takes the stage from
+            // anything: it waits its turn, and has no clock to miss
+            // it by
+            Some(_) if self.is_prompt(id) && !self.is_urgent(id) => {
                 self.toast_queue.retain(|&queued| queued != id);
-                hold(&mut self.prompts, id, false);
+                hold(&mut self.held, id, false);
             }
-            // a prompt is up: it steps aside, since it has no clock
-            // to make room by, and comes back first. Under the pointer
-            // it stays: buttons must not change beneath a click. The
-            // newcomer queues until the pointer leaves
-            // (`pointer_left`).
-            Some(visible) if self.is_prompt(visible) && !self.toast_hovered(cx) => {
-                hold(&mut self.prompts, visible, true);
+            // one that stays is up: it steps aside, since it has no
+            // clock to make room by, and comes back first. Under the
+            // pointer it stays: buttons must not change beneath a
+            // click. The newcomer queues until the pointer leaves
+            // (`make_way`).
+            Some(visible) if self.stays(visible) && !self.toast_hovered(cx) => {
+                hold(&mut self.held, visible, true);
                 self.close_toast(cx);
                 self.open_toast(id, cx);
+            }
+            // urgent: next in line, and a full line never drops it
+            Some(_) if self.is_urgent(id) => {
+                self.toast_queue.retain(|&queued| queued != id);
+                self.toast_queue.push_front(id);
             }
             // something else is on screen: queue, don't clobber. The
             // visible toast runs its own clock out (or the user deals
             // with it), then the queue takes the stage.
             Some(_) => {
-                if let Some(evicted) = enqueue_capped(&mut self.toast_queue, id, TOAST_QUEUE_CAP) {
+                let notifications = &self.notifications;
+                let keep = |id: u32| notifications.iter().any(|n| n.id == id && n.stays());
+                if let Some(evicted) =
+                    enqueue_capped(&mut self.toast_queue, id, TOAST_QUEUE_CAP, keep)
+                {
                     self.retire_queued(evicted, cx);
                 }
                 cx.notify();
@@ -585,7 +646,16 @@ impl NotificationState {
             return;
         };
         let duration =
-            (!notification.is_prompt()).then(|| toast_duration(notification.expire_timeout));
+            (!notification.stays()).then(|| toast_duration(notification.expire_timeout));
+        // with no clock, it would keep whatever waits behind it
+        // waiting, so after a toast's usual time it steps aside
+        if duration.is_none() && !self.toast_queue.is_empty() {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(DEFAULT_EXPIRE).await;
+                let _ = this.update(cx, |this, cx| this.make_way(id, cx));
+            })
+            .detach();
+        }
         let state = cx.entity();
         // toasts hang just off the bar's inner face, whichever edge
         // the bar hangs from
@@ -611,7 +681,7 @@ impl NotificationState {
                         resize_tries: 0,
                         measured: false,
                     };
-                    // a prompt has no clock, so nothing to tick for
+                    // one that stays has no clock, so nothing to tick for
                     if duration.is_some() {
                         crate::notifications_view::ToastView::start_ticker(cx);
                     }
@@ -628,6 +698,9 @@ impl NotificationState {
     /// any that left the history while waiting, and re-checking the
     /// DND gate (quiet hours may have started while it waited).
     fn advance_toast(&mut self, cx: &mut Context<Self>) {
+        if self.panels > 0 {
+            return;
+        }
         while let Some(next) = self.toast_queue.pop_front() {
             let urgency = self
                 .notifications
@@ -643,15 +716,15 @@ impl NotificationState {
                 Some(_) => self.retire_queued(next, cx),
             }
         }
-        // nothing is passing through: the oldest prompt DND lets show
-        // takes the stage, and the others keep waiting
-        let next = self.prompts.iter().copied().find(|&held| {
+        // nothing is passing through: the first one held that DND lets
+        // show takes the stage, and the others keep waiting
+        let next = self.held.iter().copied().find(|&held| {
             self.notifications
                 .iter()
-                .any(|n| n.id == held && n.is_prompt() && self.toast_allowed(n.urgency, cx))
+                .any(|n| n.id == held && n.stays() && self.toast_allowed(n.urgency, cx))
         });
         if let Some(next) = next {
-            self.prompts.retain(|&held| held != next);
+            self.held.retain(|&held| held != next);
             self.open_toast(next, cx);
         }
     }
@@ -671,12 +744,17 @@ impl NotificationState {
         })
     }
 
-    /// The pointer left a toast. A prompt that held its place under it
-    /// now steps aside for whatever queued meanwhile.
-    pub fn pointer_left(&mut self, id: u32, cx: &mut Context<Self>) {
+    /// A toast that stays steps aside for whatever queued behind it:
+    /// when its turn is up, or when the pointer that held it in place
+    /// leaves.
+    pub fn make_way(&mut self, id: u32, cx: &mut Context<Self>) {
         let visible = self.toast.as_ref().is_some_and(|(toast, _)| *toast == id);
-        if visible && !self.toast_queue.is_empty() && self.is_prompt(id) {
-            hold(&mut self.prompts, id, true);
+        if visible
+            && !self.toast_queue.is_empty()
+            && self.stays(id)
+            && !self.toast_hovered(cx)
+        {
+            hold(&mut self.held, id, true);
             self.close_toast(cx);
             self.advance_toast(cx);
         }
@@ -701,7 +779,7 @@ impl NotificationState {
     /// same as a queued eviction.
     fn retire_evicted(&mut self, evicted: Notification, cx: &mut Context<Self>) {
         self.toast_queue.retain(|&queued| queued != evicted.id);
-        self.prompts.retain(|&held| held != evicted.id);
+        self.held.retain(|&held| held != evicted.id);
         Self::drop_icon(&evicted.icon, cx);
         if !evicted.closed {
             let _ = self.signals.try_send(SignalOut::Closed(evicted.id, 1));
@@ -763,26 +841,32 @@ fn insert_notification(
 
 /// Queue one id, bounded: a repeat id is a no-op (a replaced
 /// notification keeps its queue slot), and overflowing the cap evicts
-/// the oldest waiting, returned for the caller to retire.
-fn enqueue_capped(queue: &mut VecDeque<u32>, id: u32, cap: usize) -> Option<u32> {
+/// the oldest waiting that `keep` does not protect, returned for the
+/// caller to retire.
+fn enqueue_capped(
+    queue: &mut VecDeque<u32>,
+    id: u32,
+    cap: usize,
+    keep: impl Fn(u32) -> bool,
+) -> Option<u32> {
     if !queue.contains(&id) {
         queue.push_back(id);
     }
-    if queue.len() > cap {
-        queue.pop_front()
-    } else {
-        None
+    if queue.len() <= cap {
+        return None;
     }
+    let oldest = queue.iter().position(|&queued| !keep(queued))?;
+    queue.remove(oldest)
 }
 
-/// Hold a prompt off stage, once: behind the others, or ahead of them
+/// Hold a toast off stage, once: behind the others, or ahead of them
 /// when it was already showing and only stepped aside.
-fn hold(prompts: &mut VecDeque<u32>, id: u32, first: bool) {
-    prompts.retain(|&held| held != id);
+fn hold(line: &mut VecDeque<u32>, id: u32, first: bool) {
+    line.retain(|&held| held != id);
     if first {
-        prompts.push_front(id);
+        line.push_front(id);
     } else {
-        prompts.push_back(id);
+        line.push_back(id);
     }
 }
 
@@ -995,7 +1079,7 @@ mod tests {
         // fifo, bounded: the cap holds and overflow evicts the oldest
         for id in 1..=4u32 {
             assert_eq!(
-                enqueue_capped(&mut queue, id, 3),
+                enqueue_capped(&mut queue, id, 3, |_| false),
                 if id == 4 { Some(1) } else { None },
                 "the fourth enqueue evicts the first"
             );
@@ -1004,8 +1088,33 @@ mod tests {
 
         // a repeat id is a no-op: a replaced notification keeps its
         // place, nothing evicts
-        assert_eq!(enqueue_capped(&mut queue, 3, 3), None);
+        assert_eq!(enqueue_capped(&mut queue, 3, 3, |_| false), None);
         assert_eq!(queue.make_contiguous(), &[2, 3, 4]);
+
+        // a full line drops the oldest it may, never a protected one
+        let urgent = |id: u32| id == 2;
+        assert_eq!(enqueue_capped(&mut queue, 5, 3, urgent), Some(3));
+        assert_eq!(queue.make_contiguous(), &[2, 4, 5]);
+        assert_eq!(enqueue_capped(&mut queue, 6, 3, |_| true), None);
+        assert_eq!(queue.make_contiguous(), &[2, 4, 5, 6]);
+    }
+
+    #[test]
+    fn urgent_notifications_and_prompts_stay() {
+        let mut urgent = notification(1);
+        assert!(!urgent.stays());
+        urgent.urgency = Urgency::Critical;
+        assert!(urgent.stays() && !urgent.is_prompt());
+        // a timeout the client asked for does not take it down
+        urgent.expire_timeout = 2000;
+        assert!(urgent.stays());
+        urgent.closed = true;
+        assert!(!urgent.stays());
+
+        let mut prompt = notification(2);
+        prompt.expire_timeout = 0;
+        prompt.actions = vec![("accept".into(), "Accept".into())];
+        assert!(prompt.stays());
     }
 
     #[test]

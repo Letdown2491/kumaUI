@@ -19,7 +19,7 @@ use gpui::{
 use crate::dock_layout::{DIVIDER, Layout, PADDING, Shape, Spot, strip};
 use crate::imaging::IconImage;
 use crate::launcher::{
-    AppEntry, launch_action, launch_app, launch_new_window, load_apps_by_id,
+    AppEntry, launch_action, launch_app, launch_new_window, load_apps_by_id, report_launch,
 };
 use crate::panel_kit as kit;
 use crate::scroll::{ScrollSteps, Swipe};
@@ -1240,12 +1240,12 @@ impl DockMenuView {
             return;
         };
         let launched = match (act, &context.app) {
-            (MenuAct::NewWindow, Some(app)) => launch_new_window(app),
-            (MenuAct::Shortcut(exec), Some(app)) => launch_action(app, exec),
-            _ => Ok(()),
+            (MenuAct::NewWindow, Some(app)) => Some(launch_new_window(app)),
+            (MenuAct::Shortcut(exec), Some(app)) => Some(launch_action(app, exec)),
+            _ => None,
         };
-        if let Err(err) = launched {
-            log::error!("launching {} failed: {err:#}", context.label);
+        if let Some(launched) = launched {
+            report_launch(&context.label, launched, cx);
         }
         match act {
             MenuAct::Focus(id) => focus_window(*id, cx),
@@ -1514,10 +1514,8 @@ fn dock_icon(
                 cycle_target(&click_windows, click_focused, recent_window, 1)
             {
                 focus_window(target, cx);
-            } else if let Some(app) = &click_app
-                && let Err(err) = launch_app(app)
-            {
-                log::error!("launching {} failed: {err:#}", app.name);
+            } else if let Some(app) = &click_app {
+                report_launch(&app.name, launch_app(app), cx);
             }
         }))
         .on_aux_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
@@ -1525,10 +1523,8 @@ fn dock_icon(
                 return;
             };
             if mouse.down.button == gpui::MouseButton::Middle {
-                if let Some(app) = &aux_app
-                    && let Err(err) = launch_new_window(app)
-                {
-                    log::error!("launching {} failed: {err:#}", app.name);
+                if let Some(app) = &aux_app {
+                    report_launch(&app.name, launch_new_window(app), cx);
                 }
                 return;
             }

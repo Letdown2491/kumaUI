@@ -24,6 +24,8 @@ use crate::sysmon::{Brightness, Mic, PowerProfile, SysMon, Volume};
 
 /// How long the OSD hangs after the last change.
 const OSD_DURATION: Duration = Duration::from_millis(1500);
+/// A message is read, not glanced at.
+const MESSAGE_DURATION: Duration = Duration::from_secs(4);
 /// The window is as wide as the card; the height refines itself to the
 /// content (the toast's measured-height flow).
 const OSD_WIDTH: f32 = 280.;
@@ -217,6 +219,34 @@ fn dnd_content(dnd: bool) -> OsdContent {
     }
 }
 
+/// A sentence on its own: what a click could not do.
+fn message_content(text: String) -> OsdContent {
+    OsdContent {
+        icon: "icons/alert.svg",
+        label: text,
+        value: String::new(),
+        percent: None,
+        urgent: true,
+        named: true,
+    }
+}
+
+/// The OSD, for whatever has something to say (see [`say`]).
+struct Speaker(Entity<Osd>);
+
+impl gpui::Global for Speaker {}
+
+/// Answer a click with a message. It is not a notification: it must
+/// show during Do Not Disturb, and is not worth keeping. Deferred,
+/// since the caller may be in the middle of any window's update.
+pub fn say(text: impl Into<String>, cx: &mut App) {
+    let Some(osd) = cx.try_global::<Speaker>().map(|speaker| speaker.0.clone()) else {
+        return;
+    };
+    let content = message_content(text.into());
+    cx.defer(move |cx| osd.update(cx, |osd, cx| osd.show(content, cx)));
+}
+
 pub struct Osd {
     sysmon: Entity<SysMon>,
     settings: Entity<Settings>,
@@ -298,6 +328,11 @@ impl Osd {
         }
         self.generation += 1;
         let generation = self.generation;
+        let duration = if content.value.is_empty() {
+            MESSAGE_DURATION
+        } else {
+            OSD_DURATION
+        };
         // the card is pushed into the view, never read back from this
         // entity: the window's first render happens inside open_window,
         // while this update is still on the stack
@@ -337,7 +372,7 @@ impl Osd {
             }
         }
         cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(OSD_DURATION).await;
+            cx.background_executor().timer(duration).await;
             let _ = this.update(cx, |this, cx| {
                 if this.generation == generation {
                     this.show_next(cx);
@@ -363,6 +398,7 @@ impl Osd {
 
 /// Wire the OSD to its sources: every notify is a chance to diff.
 pub fn run(osd: &Entity<Osd>, sysmon: &Entity<SysMon>, settings: &Entity<Settings>, cx: &mut App) {
+    cx.set_global(Speaker(osd.clone()));
     let watcher = osd.clone();
     cx.observe(sysmon, move |_, cx| {
         watcher.update(cx, |osd, cx| osd.reconcile(cx));
@@ -446,18 +482,21 @@ impl Render for OsdView {
                         )
                     })
                     .children(inline.map(|track| track.flex_1().min_w_0()))
-                    .child(
-                        div()
-                            // wide enough for 100%, so the level beside
-                            // it keeps its length as the number changes
-                            .min_w(px(36.))
-                            .flex_none()
-                            .flex()
-                            .justify_end()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(icon_color))
-                            .child(content.value),
-                    ),
+                    .when(!content.value.is_empty(), |el| {
+                        el.child(
+                            div()
+                                // wide enough for 100%, so the level
+                                // beside it keeps its length as the
+                                // number changes
+                                .min_w(px(36.))
+                                .flex_none()
+                                .flex()
+                                .justify_end()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(icon_color))
+                                .child(content.value),
+                        )
+                    }),
             )
             .children(below.map(|track| track.w_full()));
 

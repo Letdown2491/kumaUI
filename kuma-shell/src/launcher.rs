@@ -414,24 +414,22 @@ fn format_value(value: f64) -> String {
 
 /// Launch an app and count the use: every way to open one counts, so
 /// Frequent shows what is really used.
-pub fn launch_app(app: &AppEntry) -> anyhow::Result<()> {
-    launch(&app.exec, app.terminal)?;
-    record_usage(&app.desktop_path);
-    Ok(())
+pub fn launch_app(app: &AppEntry) -> anyhow::Result<Started> {
+    launch_action(app, &app.exec)
 }
 
 /// Run one of an app's own shortcuts. It counts as a use of the app.
-pub fn launch_action(app: &AppEntry, exec: &str) -> anyhow::Result<()> {
-    launch(exec, app.terminal)?;
+pub fn launch_action(app: &AppEntry, exec: &str) -> anyhow::Result<Started> {
+    let started = launch(exec, app.terminal)?;
     record_usage(&app.desktop_path);
-    Ok(())
+    Ok(started)
 }
 
 /// Open another window: the app's own shortcut for one if it has it,
 /// since some apps answer a plain launch by raising the window they
 /// have. Names are read untranslated, so the match holds in any
 /// language.
-pub fn launch_new_window(app: &AppEntry) -> anyhow::Result<()> {
+pub fn launch_new_window(app: &AppEntry) -> anyhow::Result<Started> {
     match app.new_window() {
         Some(exec) => launch_action(app, exec),
         None => launch_app(app),
@@ -448,7 +446,43 @@ impl AppEntry {
     }
 }
 
-pub fn launch(exec: &str, terminal: bool) -> anyhow::Result<()> {
+/// A launch under way. The shell that runs an app's command always
+/// starts, even when the command cannot: that is only known once it
+/// exits. The sender is dropped without a word when all is well.
+pub struct Started(smol::channel::Receiver<()>);
+
+/// Say so when an app does not open, now or a moment from now. False
+/// when it is already known to have failed.
+pub fn report_launch(name: &str, launched: anyhow::Result<Started>, cx: &mut App) -> bool {
+    let sorry = format!("{name} couldn't open");
+    match launched {
+        Ok(started) => {
+            let name = name.to_string();
+            cx.spawn(async move |cx| {
+                if started.0.recv().await.is_ok() {
+                    log::error!("launching {name} failed: its command cannot run");
+                    cx.update(|cx| crate::osd::say(sorry, cx));
+                }
+            })
+            .detach();
+            true
+        }
+        Err(err) => {
+            log::error!("launching {name} failed: {err:#}");
+            crate::osd::say(sorry, cx);
+            false
+        }
+    }
+}
+
+/// Whether a command's exit means it never ran: `sh` answers 126 for
+/// one it may not run and 127 for one it cannot find. Later on, the
+/// code is the app's own.
+fn never_ran(code: Option<i32>, after: std::time::Duration) -> bool {
+    matches!(code, Some(126 | 127)) && after < std::time::Duration::from_secs(5)
+}
+
+pub fn launch(exec: &str, terminal: bool) -> anyhow::Result<Started> {
     use std::process::Command;
 
     let child = if terminal {
@@ -461,8 +495,7 @@ pub fn launch(exec: &str, terminal: bool) -> anyhow::Result<()> {
     } else {
         Command::new("sh").arg("-c").arg(exec).spawn()?
     };
-    scope_and_reap(child, exec);
-    Ok(())
+    Ok(scope_and_reap(child, exec))
 }
 
 /// Reap a spawned app on a detached thread: a dropped `Child` never
@@ -482,9 +515,11 @@ pub fn reap(mut child: std::process::Child) {
 /// in app.slice) survives shell restarts. The move races the child's
 /// exit, which is fine: a dead pid fails the scope call and the empty
 /// unit is collected, and a failed scoping never fails the launch.
-pub(crate) fn scope_and_reap(mut child: std::process::Child, exec: &str) {
+pub(crate) fn scope_and_reap(mut child: std::process::Child, exec: &str) -> Started {
     let pid = child.id();
     let name = scope_name(exec, pid);
+    let (failed, started) = smol::channel::bounded(1);
+    let began = std::time::Instant::now();
     std::thread::spawn(move || {
         // still running? (a fast exit skips the scope call entirely)
         if matches!(child.try_wait(), Ok(None)) {
@@ -492,8 +527,13 @@ pub(crate) fn scope_and_reap(mut child: std::process::Child, exec: &str) {
                 log::warn!("scoping {name} failed, app runs in the shell's cgroup: {err}");
             }
         }
-        let _ = child.wait();
+        if let Ok(status) = child.wait()
+            && never_ran(status.code(), began.elapsed())
+        {
+            let _ = failed.try_send(());
+        }
     });
+    Started(started)
 }
 
 /// `app-kuma-shell-<program>-<pid>.scope`, mirroring niri's
@@ -773,8 +813,7 @@ impl LauncherView {
 
     fn launch_at(&mut self, app_index: usize, cx: &mut Context<Self>) -> bool {
         if let Some(app) = self.apps.get(app_index) {
-            if let Err(err) = launch_app(app) {
-                log::error!("launching {:?} failed: {err:#}", app.name);
+            if !report_launch(&app.name, launch_app(app), cx) {
                 return false;
             }
         }
@@ -942,6 +981,8 @@ impl Render for LauncherView {
             .any(|item| matches!(item, LauncherItem::Calc(_)))
         {
             if rows_count == 1 { "result" } else { "results" }
+        } else if rows_count == 1 {
+            "app"
         } else {
             "apps"
         };
@@ -1033,49 +1074,74 @@ impl Render for LauncherView {
                         header.child(kit::count_badge(rows_count))
                     }),
                 )
-                // the kuma-files filter banner: no field at rest, typing
-                // filters straight away (this panel holds the keyboard),
-                // and the banner only explains a live filter
-                .when(!query.is_empty(), |el| {
-                    el.child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
+                // always there, so it is clear that typing searches:
+                // this panel holds the keyboard
+                .child(
+                    div()
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(design::SPACE_MD))
+                        .h(px(44.))
+                        .pl(px(design::SPACE_LG))
+                        .pr(px(design::SPACE_SM))
+                        .rounded(px(design::RADIUS_INNER))
+                        .bg(rgb(crate::theme::current().inset))
+                        .text_size(px(design::TEXT_HEADING))
+                        .child(
+                            gpui::svg()
+                                .path("icons/search.svg")
+                                .size(px(16.))
+                                .flex_none()
+                                .text_color(rgb(crate::theme::current().text_dim)),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_1()
+                                .min_w_0()
+                                .items_center()
+                                .overflow_hidden()
+                                .when(!query.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .whitespace_nowrap()
+                                            .text_color(rgb(crate::theme::current().text))
+                                            .child(query.clone()),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .flex_none()
+                                        .w(px(2.))
+                                        .h(px(18.))
+                                        .bg(rgb(crate::theme::current().accent)),
+                                )
+                                .when(query.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .pl(px(2.))
+                                            .text_color(rgb(crate::theme::current().text_dim))
+                                            .child("Search apps, or type a sum"),
+                                    )
+                                }),
+                        )
+                        .when(!query.is_empty(), |el| {
+                            el.child(
                                 div()
-                                    .text_size(px(design::TEXT_BODY))
-                                    .text_color(rgb(crate::theme::current().text_dim))
-                                    .child("Search"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(design::TEXT_BODY))
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .text_color(rgb(crate::theme::current().text))
-                                    .child(query.clone()),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(design::TEXT_BODY))
-                                    .text_color(rgb(crate::theme::current().text_dim))
-                                    .child(format!("· {rows_count} {noun}")),
-                            )
-                            .child(div().flex_1())
-                            .child(
-                                div()
+                                    .flex_none()
                                     .text_size(px(design::TEXT_SMALL))
                                     .text_color(rgb(crate::theme::current().text_dim))
-                                    .child("Esc clears"),
+                                    .child(format!("{rows_count} {noun}")),
                             )
                             .child(kit::icon_button(
                                 "launcher-clear",
                                 "icons/x.svg",
                                 kit::ButtonVariant::Ghost,
                                 clear,
-                            )),
-                    )
-                })
+                            ))
+                        }),
+                )
                 .child(
                     div()
                         .id("results")
@@ -1089,7 +1155,7 @@ impl Render for LauncherView {
                             el.child(kit::empty_state(
                                 "icons/search.svg",
                                 "No apps match",
-                                "Try a shorter or looser name",
+                                "Try a shorter name.",
                             ))
                         })
                         .children(list),
@@ -1151,7 +1217,7 @@ fn app_row(
         .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| {
             // a failed launch keeps the panel open, the same
             // contract the keyboard path keeps
-            if launch_app(&clicked).is_ok() {
+            if report_launch(&clicked.name, launch_app(&clicked), cx) {
                 crate::panel::close_panels(cx);
             }
         })
@@ -1336,6 +1402,24 @@ fn calc_row(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_quick_exit_from_sh_means_it_never_ran() {
+        let soon = std::time::Duration::from_millis(20);
+        assert!(never_ran(Some(127), soon) && never_ran(Some(126), soon));
+        // the app's own answers, and one that was killed
+        assert!(!never_ran(Some(0), soon) && !never_ran(Some(1), soon));
+        assert!(!never_ran(None, soon));
+        assert!(!never_ran(Some(127), std::time::Duration::from_secs(60)));
+    }
+
+    #[test]
+    fn a_missing_command_is_reported_and_a_good_one_is_not() {
+        let missing = launch("/nonexistent/kuma-test-app", false).unwrap();
+        assert!(missing.0.recv_blocking().is_ok());
+        let fine = launch("true", false).unwrap();
+        assert!(fine.0.recv_blocking().is_err());
+    }
 
     #[test]
     fn fuzzy_scores_start_over_midword() {

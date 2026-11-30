@@ -30,6 +30,11 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- Urgent notifications stay until you dismiss them. They step aside for a few seconds when others arrive, then come back. Do Not Disturb still decides whether they show.
+- Nothing pops up while the notifications panel is open, since new ones show in its list. Urgent notifications and ones that wait for an answer pop up when it closes.
+- The notifications panel shows an app's name once for its group, and fits its contents.
+- The launcher always shows its search box. It used to appear only after you typed.
+- A message says when an app can't open from the launcher, the dock, or the System panel, even during Do Not Disturb. It used to be only in the log.
 - The Widgets page says when a widget shows, for those that can be on but hidden: Keyboard layout, Kuma Updates, Media, System tray, VPN, Weather, and Window title.
 - Everything you can click on the bar responds across the bar's full height, so with no offset, clicks at the very edge of the screen count. It also shows a highlight under the pointer, except the workspace you are on. Nothing on the bar moves.
 - Notifications, Nostr Signer, and Kuma Updates always show a count when something is waiting, so they no longer offer an icon-only display. One set to icon only now shows its count.

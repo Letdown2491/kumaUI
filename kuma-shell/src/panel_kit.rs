@@ -335,20 +335,29 @@ pub fn count_badge(count: usize) -> Div {
         .child(count.to_string())
 }
 
+/// Every tooltip's look.
+pub fn tooltip_card(text: SharedString) -> Div {
+    let theme = crate::theme::current();
+    div()
+        .px_2()
+        .py_1()
+        .rounded(px(design::RADIUS_CONTROL))
+        .bg(rgb(theme.inset))
+        .text_size(px(design::TEXT_SMALL))
+        .text_color(rgb(theme.text))
+        // one line by design: these are short labels, and a wrapped
+        // tail ("held" alone on line two) reads broken
+        .whitespace_nowrap()
+        .child(text)
+}
+
 struct TooltipView {
     text: SharedString,
 }
 
 impl Render for TooltipView {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .px_2()
-            .py_1()
-            .rounded_sm()
-            .bg(rgb(0x11111B))
-            .text_size(px(design::TEXT_BODY))
-            .text_color(rgb(crate::theme::current().text))
-            .child(self.text.clone())
+        tooltip_card(self.text.clone())
     }
 }
 
@@ -415,7 +424,7 @@ pub fn empty_state(icon: &'static str, title: &str, subtitle: &str) -> Div {
             gpui::svg()
                 .path(icon)
                 .size(px(46.))
-                .text_color(rgba(0x89B4FA66)),
+                .text_color(rgba(crate::theme::current().accent << 8 | 0x66)),
         )
         .child(
             div()

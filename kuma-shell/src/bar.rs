@@ -453,17 +453,7 @@ struct LiveTooltip<T> {
 impl<T: 'static> Render for LiveTooltip<T> {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let text = (self.text)(self.source.read(cx), cx);
-        div()
-            .px_2()
-            .py_1()
-            .rounded(px(design::RADIUS_CONTROL))
-            .bg(rgb(crate::theme::current().inset))
-            .text_size(px(design::TEXT_SMALL))
-            .text_color(rgb(crate::theme::current().text))
-            // one line by design: these are short status labels, and a
-            // wrapped tail ("held" alone on line two) reads broken
-            .whitespace_nowrap()
-            .child(text)
+        crate::panel_kit::tooltip_card(text)
     }
 }
 

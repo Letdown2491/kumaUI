@@ -37,6 +37,8 @@ const PROMPT_BODY_MAX_HEIGHT: f32 = 5. * BODY_LINE;
 /// and two rows of buttons.
 const TOAST_HEIGHT_MIN: f32 = 64.;
 const TOAST_HEIGHT_MAX: f32 = 248.;
+/// How tall the panel's list may grow before it scrolls.
+const LIST_MAX_HEIGHT: f32 = 392.;
 /// How often a toast asks for one height before settling for what the
 /// compositor gives: a refusal must not become a redraw loop.
 const RESIZE_TRIES: u8 = 5;
@@ -49,8 +51,8 @@ pub struct ToastView {
     pub state: Entity<NotificationState>,
     pub notification: Notification,
     /// How long the toast hangs (the same duration the auto-close uses):
-    /// the drain bar divides elapsed by it. None is a prompt: no
-    /// clock and no drain bar.
+    /// the drain bar divides elapsed by it. None stays up (a prompt, or
+    /// an urgent one): no clock and no drain bar.
     pub duration: Option<Duration>,
     pub started_at: Instant,
     /// When the pointer entered (the current pause), and the pause time
@@ -193,7 +195,7 @@ impl Render for ToastView {
                     let state = this.state.clone();
                     let id = this.notification.id;
                     cx.defer(move |cx| {
-                        state.update(cx, |state, cx| state.pointer_left(id, cx));
+                        state.update(cx, |state, cx| state.make_way(id, cx));
                     });
                 }
             }))
@@ -397,8 +399,13 @@ impl NotificationsView {
         geometry: PanelGeometry,
     ) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
-        // opening the panel is seeing the notifications
-        state.update(cx, |state, cx| state.mark_read(cx));
+        // opening the panel is seeing the notifications, and its list
+        // is where new ones show until it closes
+        state.update(cx, |state, cx| state.panel_opened(cx));
+        cx.on_release(|this, cx| {
+            this.state.update(cx, |state, cx| state.panel_closed(cx));
+        })
+        .detach();
         Self {
             geometry,
             state,
@@ -421,8 +428,8 @@ impl Render for NotificationsView {
         let list = if notifications.is_empty() {
             kit::empty_state(
                 "icons/bell.svg",
-                "Nothing has arrived",
-                "Notifications land here as they come",
+                "No notifications",
+                "New ones show up here.",
             )
             .into_any_element()
         } else {
@@ -431,12 +438,14 @@ impl Render for NotificationsView {
                 .id("notification-list")
                 .flex()
                 .flex_col()
-                .gap_1()
+                .gap(px(design::SPACE_SM))
+                .max_h(px(LIST_MAX_HEIGHT))
                 .overflow_y_scroll()
-                .children(groups.into_iter().map(|group| match group.len() {
-                    1 => notification_card(&group.notifications[0], cx).into_any_element(),
-                    _ => app_group(group, &self.expanded, cx).into_any_element(),
-                }))
+                .children(
+                    groups
+                        .into_iter()
+                        .map(|group| app_group(group, &self.expanded, cx)),
+                )
                 .into_any_element()
         };
 
@@ -459,7 +468,6 @@ impl Render for NotificationsView {
             .px(px(12.))
             .pb(px(12.))
             .gap_2()
-            .size_full()
             .child(header)
             .child(crate::controls::toggle_row(
                 "dnd-toggle",
@@ -472,7 +480,19 @@ impl Render for NotificationsView {
             ))
             .child(list);
 
-        crate::panel::chrome(self.geometry, window, cx, content)
+        let view = cx.weak_entity();
+        let measured = crate::panel::MeasureHeight::new(content, move |height, _window, cx| {
+            let Some(view) = view.upgrade() else {
+                return;
+            };
+            view.update(cx, |this, cx| {
+                if (this.geometry.height - height).abs() > 0.5 {
+                    this.geometry.height = height;
+                    cx.notify();
+                }
+            });
+        });
+        crate::panel::chrome(self.geometry, window, cx, measured)
     }
 }
 
@@ -512,133 +532,143 @@ fn group_by_app(list: &[Notification]) -> Vec<AppGroup> {
     groups
 }
 
-/// One app group: a header row (icon, name, count, expand toggle) plus
-/// the newest card always, the rest when expanded.
+/// One app's card: its icon and name once, then the newest
+/// notification, and the rest when expanded.
 fn app_group(
     group: AppGroup,
     expanded: &std::collections::HashSet<String>,
     cx: &mut Context<NotificationsView>,
 ) -> gpui::Stateful<Div> {
+    let theme = crate::theme::current();
     let app_name = group.app_name.clone();
-    let app_label = app_name.clone();
-    let count = group.len();
-    let is_expanded = expanded.contains(&app_name);
-    let newest = &group.notifications[0];
+    let more = group.len() - 1;
+    let is_expanded = more > 0 && expanded.contains(&app_name);
+    let shown = if is_expanded { group.len() } else { 1 };
+    // an app can have several groups: the oldest entry names this one
+    let key = group.notifications[more].id;
 
-    kit::card(SharedString::from(format!("group-{app_name}")))
-        .flex()
-        .flex_col()
-        .gap_1()
+    let toggle = (more > 0).then(|| {
+        let app_name = app_name.clone();
+        div()
+            .id(SharedString::from(format!("group-toggle-{key}")))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_1()
+            .px_2()
+            .py_1()
+            .rounded(px(design::RADIUS_CONTROL))
+            .cursor_pointer()
+            .hover(|el| el.bg(rgb(theme.surface_hover)))
+            .text_color(rgb(theme.accent))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if !this.expanded.remove(&app_name) {
+                    this.expanded.insert(app_name.clone());
+                }
+                cx.notify();
+            }))
+            .child(if is_expanded {
+                "Show less".to_string()
+            } else {
+                format!("{more} more")
+            })
+            .child(
+                gpui::svg()
+                    .path(if is_expanded {
+                        "icons/arrow-up.svg"
+                    } else {
+                        "icons/arrow-down.svg"
+                    })
+                    .size(px(10.))
+                    .flex_none()
+                    .text_color(rgb(theme.accent)),
+            )
+    });
+
+    kit::card(SharedString::from(format!("group-{key}")))
+        .flex_none()
+        .gap(px(design::SPACE_SM))
+        .p(px(design::SPACE_MD))
         .child(
             div()
-                .id(SharedString::from(format!("group-header-{app_name}")))
                 .flex()
                 .items_center()
-                .gap_1()
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if !this.expanded.remove(&app_label) {
-                        this.expanded.insert(app_label.clone());
-                    }
-                    cx.notify();
-                }))
+                .gap(px(design::SPACE_SM))
+                // as tall with a toggle as without one
+                .min_h(px(24.))
+                .text_size(px(design::TEXT_SMALL))
                 .when_some(group.icon.clone(), |el, icon| {
                     el.child(icon_element(icon, 14.))
                 })
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(design::TEXT_LABEL))
-                        .text_color(rgb(crate::theme::current().text_dim))
+                        .min_w_0()
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.text))
                         .truncate()
-                        .child(app_name.clone()),
+                        .child(app_name),
                 )
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_LABEL))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .child(format!("{count}")),
-                )
-                .child(
-                    gpui::svg()
-                        .path(if is_expanded {
-                            "icons/arrow-up.svg"
-                        } else {
-                            "icons/arrow-down.svg"
-                        })
-                        .size(px(10.))
-                        .text_color(rgb(crate::theme::current().text_dim)),
-                ),
+                .children(toggle),
         )
-        .child(notification_card(newest, cx))
-        .when(is_expanded, |el| {
-            el.children(
-                group.notifications[1..]
-                    .iter()
-                    .map(|notification| notification_card(notification, cx)),
-            )
-        })
+        .children(
+            group.notifications[..shown]
+                .iter()
+                .map(|notification| notification_row(notification, cx)),
+        )
 }
 
-/// One history card: app + time, summary, body, actions.
-fn notification_card(
+/// One notification in its app's card: summary and time, body,
+/// actions. A click dismisses it.
+fn notification_row(
     notification: &Notification,
     cx: &mut Context<NotificationsView>,
 ) -> gpui::Stateful<Div> {
+    let theme = crate::theme::current();
     let id = notification.id;
-    let app_name = notification.app_name.clone();
-    let summary = notification.summary.clone();
     let body = notification.body.clone();
-    let when = time_ago(notification.received_at);
     let actions = notification.actions.clone();
 
-    kit::card(SharedString::from(format!("notification-{id}")))
+    div()
+        .id(SharedString::from(format!("notification-{id}")))
+        .flex()
+        .flex_col()
+        .gap_1()
+        .px(px(design::SPACE_MD))
+        .py(px(10.))
+        .rounded(px(design::RADIUS_CONTROL))
+        .bg(rgb(theme.inset))
         .cursor_pointer()
-        .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+        .hover(|el| el.bg(rgb(theme.surface_hover)))
         .on_click(cx.listener(move |this, _, _, cx| {
             this.state.update(cx, |state, cx| state.dismiss(id, 2, cx));
         }))
         .child(
             div()
                 .flex()
-                .items_center()
-                .justify_between()
-                .gap_1()
+                .gap(px(design::SPACE_MD))
                 .child(
                     div()
-                        .flex()
-                        .items_center()
-                        .gap_1()
+                        .flex_1()
                         .min_w_0()
-                        .when_some(notification.icon.clone(), |el, icon| {
-                            el.child(icon_element(icon, 14.))
-                        })
-                        .child(
-                            div()
-                                .text_size(px(design::TEXT_LABEL))
-                                .text_color(rgb(crate::theme::current().text_dim))
-                                .truncate()
-                                .child(app_name),
-                        ),
+                        .text_size(px(design::TEXT_BODY))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(theme.text))
+                        .child(notification.summary.clone()),
                 )
                 .child(
                     div()
-                        .text_size(px(design::TEXT_LABEL))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .child(when),
+                        .flex_none()
+                        .text_size(px(design::TEXT_SMALL))
+                        .text_color(rgb(theme.text_dim))
+                        .child(time_ago(notification.received_at)),
                 ),
-        )
-        .child(
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .text_color(rgb(crate::theme::current().text))
-                .child(summary),
         )
         .when(!body.is_empty(), |el| {
             el.child(
                 div()
-                    .text_size(px(design::TEXT_SMALL))
-                    .text_color(rgb(crate::theme::current().text_dim))
+                    .text_size(px(design::TEXT_BODY))
+                    .text_color(rgb(theme.text))
                     .child(body),
             )
         })
@@ -649,13 +679,14 @@ fn notification_card(
                     .flex_wrap()
                     .gap_1()
                     .children(actions.into_iter().map(|(key, label)| {
-                        let key = key.clone();
                         kit::button(
                             SharedString::from(format!("action-{id}-{key}")),
                             &label,
                             None,
                             kit::ButtonVariant::Ghost,
                             cx.listener(move |this, _, _, cx| {
+                                // not also a click on the row
+                                cx.stop_propagation();
                                 this.state
                                     .update(cx, |state, cx| state.invoke(id, key.clone(), cx));
                             }),

@@ -8,7 +8,6 @@ use gpui::{
     rgb,
 };
 use kuma_platform::design;
-use log::error;
 
 use crate::panel_kit as kit;
 use crate::sysmon::{HISTORY_LEN, SysMon};
@@ -206,10 +205,11 @@ impl Render for SystemPanelView {
                     None,
                     kit::ButtonVariant::Primary,
                     move |_, _, cx| {
-                        match std::process::Command::new(&monitor).spawn() {
-                            Ok(child) => crate::launcher::scope_and_reap(child, "kuma-monitor"),
-                            Err(err) => error!("opening the system monitor failed: {err:#}"),
-                        }
+                        let launched = std::process::Command::new(&monitor)
+                            .spawn()
+                            .map(|child| crate::launcher::scope_and_reap(child, "kuma-monitor"))
+                            .map_err(Into::into);
+                        crate::launcher::report_launch("System monitor", launched, cx);
                         crate::panel::close_panels(cx);
                     },
                 )
