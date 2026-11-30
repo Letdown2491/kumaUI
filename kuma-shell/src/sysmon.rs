@@ -1873,9 +1873,9 @@ fn pass_gates(placed: &[WidgetKind], open: &[PanelKind]) -> PassGates {
     PassGates {
         system: system_shown || widget_placed(&[WidgetKind::System]),
         system_shown,
-        battery: widget_placed(&[WidgetKind::Battery])
+        battery: widget_placed(&[WidgetKind::Battery, WidgetKind::Status])
             || panel_open(PanelKind::QuickSettings),
-        network: widget_placed(&[WidgetKind::Internet, WidgetKind::Vpn])
+        network: widget_placed(&[WidgetKind::Internet, WidgetKind::Vpn, WidgetKind::Status])
             || panel_open(PanelKind::QuickSettings)
             || panel_open(PanelKind::Wifi),
         wifi_scan: panel_open(PanelKind::Wifi),
@@ -2929,6 +2929,11 @@ mod tests {
         let gates = pass_gates(&[], &opened);
         assert!(gates.streams);
         assert!(!gates.system && !gates.network);
+
+        // the status button needs the network and the battery alone
+        let gates = pass_gates(&[WidgetKind::Status], &[]);
+        assert!(gates.network && gates.battery);
+        assert!(!gates.system && !gates.wifi_scan && !gates.streams);
 
         // the System widget wakes the readings without showing each
         // one; its panel, or a widget that does, shows them all

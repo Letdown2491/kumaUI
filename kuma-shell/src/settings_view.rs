@@ -699,7 +699,7 @@ impl SettingsView {
                 }),
             ))
             .child(div().px_3p5().child(kit::card_note(
-                "Without the button, open quick settings with the command: kuma-shell msg quick-settings",
+                "The Status widget replaces this button while it is on the bar. Without either, open quick settings with the command: kuma-shell msg quick-settings",
             )))
     }
 

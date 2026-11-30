@@ -22,6 +22,9 @@ pub enum WidgetKind {
     /// CPU, memory, temperature and disk in one: quiet until one of
     /// them needs attention.
     System,
+    /// The network, volume and battery in one button, which opens
+    /// quick settings and stands in for the gear.
+    Status,
     Cpu,
     Ram,
     Temp,
@@ -102,6 +105,14 @@ pub const WIDGETS: &[WidgetSpec] = &[
         icon: Some(WidgetIconSpec::Path("icons/system.svg")),
         // the icon alone still shows warnings; with text, the numbers
         // are always there
+        modes: MODES_CHIP,
+    },
+    WidgetSpec {
+        kind: WidgetKind::Status,
+        label: "Status",
+        icon: Some(WidgetIconSpec::Path("icons/sliders.svg")),
+        // the battery always has its number; with text, so does the
+        // volume
         modes: MODES_CHIP,
     },
     WidgetSpec {
@@ -251,7 +262,7 @@ impl WidgetKind {
     pub fn default_mode(self) -> WidgetMode {
         match self {
             WidgetKind::Clock => WidgetMode::DateTime,
-            WidgetKind::Apps | WidgetKind::System => WidgetMode::Icon,
+            WidgetKind::Apps | WidgetKind::System | WidgetKind::Status => WidgetMode::Icon,
             WidgetKind::WindowTitle => WidgetMode::Text,
             _ => WidgetMode::default(),
         }
@@ -1149,6 +1160,12 @@ impl Settings {
     /// The built-in kinds placed on the bar, first seen, all sections.
     /// The sysmon poll gates its expensive passes on this: a pass
     /// feeding no placed widget is subprocess work for nobody.
+    /// Whether the gear ends the bar. The Status widget opens the same
+    /// panel, so the gear makes way for it.
+    pub fn shows_gear(&self) -> bool {
+        self.bar.quick_settings && !self.placed_builtin_kinds().contains(&WidgetKind::Status)
+    }
+
     /// Whether a System widget always shows its numbers.
     pub fn system_numbers(&self) -> bool {
         SECTIONS.iter().any(|&section| {
@@ -2081,7 +2098,7 @@ kind = \"nostr\"
             WidgetKind::Cpu.icon_spec(),
             Some(WidgetIconSpec::Path("icons/cpu.svg"))
         );
-        assert_eq!(WIDGETS.len(), 24);
+        assert_eq!(WIDGETS.len(), 25);
 
         // every widget's default mode is one its own dial offers, and
         // the dials read as designed: the apps button is icon-only
@@ -2116,6 +2133,22 @@ kind = \"nostr\"
         assert_eq!(settings.idle.lock_timeout, 900);
         assert_eq!(settings.idle.screen_off_timeout, 960);
         assert!(settings.idle.lock_before_suspend);
+    }
+
+    #[test]
+    fn the_gear_makes_way_for_the_status_widget() {
+        let mut settings = Settings::default();
+        assert!(settings.shows_gear());
+        settings.bar.left.push(WidgetConfig {
+            kind: WidgetRef::Builtin(WidgetKind::Status),
+            mode: WidgetMode::Icon,
+        });
+        assert!(!settings.shows_gear());
+        // and returns when the widget goes, unless it was turned off
+        settings.bar.left.pop();
+        assert!(settings.shows_gear());
+        settings.bar.quick_settings = false;
+        assert!(!settings.shows_gear());
     }
 
     #[test]

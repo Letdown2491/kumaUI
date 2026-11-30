@@ -368,7 +368,7 @@ impl Render for ShellBar {
                 .when_some(sharing_state(self, cx), |el, (casts, what)| {
                     el.child(sharing_indicator(&casts, &what, cx, tooltips_on))
                 })
-                .when(bar.quick_settings, |el| {
+                .when(self.settings.read(cx).shows_gear(), |el| {
                     el.child(gear_button(cx, tooltips_on))
                 }),
         );
@@ -678,6 +678,112 @@ impl ShellBar {
                         this.toggle_panel_anchored(crate::panel::PanelKind::System, anchor, cx)
                     }))
                     .into_any_element(),
+                )
+            }
+            WidgetKind::Status => {
+                let theme = crate::theme::current();
+                let number = |text: String, color: u32| {
+                    div()
+                        .text_size(px(design::TEXT_BODY))
+                        .text_color(rgb(color))
+                        .child(text)
+                };
+                let glyph = |icon: gpui::Svg, color: u32| {
+                    icon.size(px(16.)).flex_none().text_color(rgb(color))
+                };
+                let network = sysmon.network.as_ref().map(|network| {
+                    let (icon, color) = network_glyph(network);
+                    glyph(svg().path(icon), color)
+                });
+                let volume = sysmon.volume.map(|volume| {
+                    let (icon, color) = if volume.muted {
+                        ("icons/volume-muted.svg", theme.text_dim)
+                    } else {
+                        ("icons/volume.svg", theme.text)
+                    };
+                    // as tall as the button, so it is easy to scroll on
+                    div()
+                        .id("status-volume")
+                        .h_full()
+                        .px(px(5.))
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(glyph(svg().path(icon), color))
+                        .when(widget.mode != WidgetMode::Icon, |el| {
+                            el.child(number(format!("{}%", volume.percent), color))
+                        })
+                        .on_scroll_wheel(cx.listener(
+                            |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                                let steps = this.scroll.take(
+                                    WidgetKind::Status,
+                                    event.delta,
+                                    Swipe::Repeats,
+                                    Instant::now(),
+                                );
+                                if steps != 0 {
+                                    this.sysmon.update(cx, |sysmon, cx| {
+                                        sysmon.request_volume(steps * 5, cx)
+                                    });
+                                }
+                            },
+                        ))
+                });
+                let battery = sysmon.battery.map(|battery| {
+                    let low = battery.percent <= 15 && !battery.on_ac;
+                    let color = if low { crate::theme::URGENT } else { theme.text };
+                    let icon =
+                        battery_icon_svg(battery.percent, battery.charging, battery.on_ac);
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_1()
+                        .child(glyph(svg().data(&icon), color))
+                        .child(
+                            number(format!("{}%", battery.percent.min(100)), color)
+                                .when(low, |el| {
+                                    el.font_weight(gpui::FontWeight::SEMIBOLD)
+                                }),
+                        )
+                });
+                // with nothing to read, it still opens the panel
+                let empty = network.is_none() && volume.is_none() && battery.is_none();
+                // the mockup's 28px, on the bars with room for it
+                let height = (self.settings.read(cx).bar.height - 8.).clamp(16., 28.);
+                Some(
+                    div()
+                        .id("widget-Status")
+                        .h(px(height))
+                        .px(px(design::SPACE_MD))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .gap(px(5.))
+                        .rounded_full()
+                        .bg(rgb(theme.surface))
+                        .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                        .cursor_pointer()
+                        .when(tooltips_on, |el| {
+                            el.tooltip(sysmon_tooltip(
+                                self.sysmon.clone(),
+                                |sysmon: &SysMon, _| status_tooltip(sysmon).into(),
+                            ))
+                        })
+                        .children(network)
+                        .children(volume)
+                        .children(battery)
+                        .when(empty, |el| {
+                            el.child(glyph(svg().path("icons/sliders.svg"), theme.text))
+                        })
+                        .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                            let anchor = f32::from(event.position().x);
+                            this.toggle_panel_anchored(
+                                crate::panel::PanelKind::QuickSettings,
+                                anchor,
+                                cx,
+                            )
+                        }))
+                        .into_any_element(),
                 )
             }
             WidgetKind::Cpu => sysmon.cpu.map(|usage| {
@@ -1751,6 +1857,47 @@ enum WidgetIcon {
 
 /// Registry → renderable icon. `Generated` icons resolve at their arm (they
 /// need the widget's snapshot data); asset paths resolve here, once.
+/// The status button's network icon and its color. Wi-Fi switched off
+/// on purpose is dim, and being offline otherwise is the alarm color.
+fn network_glyph(network: &crate::sysmon::NetworkState) -> (&'static str, u32) {
+    let theme = crate::theme::current();
+    match (network.online, network.wifi, network.wifi_enabled) {
+        (true, true, _) => ("icons/wifi.svg", theme.text),
+        (true, false, _) => ("icons/wired.svg", theme.text),
+        (false, _, true) => ("icons/wifi-off.svg", crate::theme::URGENT),
+        (false, _, false) => ("icons/wifi-off.svg", theme.text_dim),
+    }
+}
+
+/// What the status button's icons mean, in words, one to a line.
+fn status_tooltip(sysmon: &SysMon) -> String {
+    let mut lines = Vec::new();
+    if let Some(network) = &sysmon.network {
+        lines.push(match (network.online, network.wifi, network.ssid.as_deref()) {
+            (false, ..) if !network.wifi_enabled => "Wi-Fi: off".to_string(),
+            (false, ..) => "Network: offline".to_string(),
+            (true, true, Some(ssid)) if !ssid.is_empty() => format!("Wi-Fi: {ssid}"),
+            (true, true, _) => "Wi-Fi: connected".to_string(),
+            (true, false, _) => "Ethernet: connected".to_string(),
+        });
+    }
+    if let Some(volume) = sysmon.volume {
+        lines.push(if volume.muted {
+            "Volume: muted".to_string()
+        } else {
+            format!("Volume: {}%", volume.percent)
+        });
+    }
+    if let Some(battery) = sysmon.battery {
+        let charging = if battery.charging { " (charging)" } else { "" };
+        lines.push(format!("Battery: {}%{charging}", battery.percent.min(100)));
+    }
+    if lines.is_empty() {
+        lines.push("Quick settings".to_string());
+    }
+    lines.join("\n")
+}
+
 fn widget_icon(kind: WidgetKind) -> Option<WidgetIcon> {
     match kind.spec().icon {
         None | Some(WidgetIconSpec::Generated) => None,
