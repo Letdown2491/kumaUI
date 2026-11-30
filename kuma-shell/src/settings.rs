@@ -12,6 +12,16 @@ pub enum Section {
     Right,
 }
 
+impl Section {
+    pub fn label(self) -> &'static str {
+        match self {
+            Section::Left => "Left",
+            Section::Center => "Center",
+            Section::Right => "Right",
+        }
+    }
+}
+
 pub const SECTIONS: [Section; 3] = [Section::Left, Section::Center, Section::Right];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -285,6 +295,22 @@ impl WidgetKind {
         }
     }
 
+    /// Its icon in Settings. Some draw their own on the bar, or have
+    /// none there.
+    pub fn list_icon(self) -> &'static str {
+        match self {
+            WidgetKind::Workspaces => "icons/workspaces.svg",
+            WidgetKind::WindowTitle => "icons/title.svg",
+            WidgetKind::Tray => "icons/tray.svg",
+            WidgetKind::Battery => "icons/battery.svg",
+            WidgetKind::Weather => "icons/cloud.svg",
+            _ => match self.icon_spec() {
+                Some(WidgetIconSpec::Path(path)) => path,
+                _ => "icons/puzzle.svg",
+            },
+        }
+    }
+
     pub fn icon_spec(self) -> Option<WidgetIconSpec> {
         self.spec().icon
     }
@@ -310,25 +336,12 @@ pub enum WidgetMode {
 impl WidgetMode {
     pub fn label(self) -> &'static str {
         match self {
-            WidgetMode::Icon => "icon",
-            WidgetMode::IconText => "icon+text",
-            WidgetMode::Text => "text",
-            WidgetMode::DateTime => "date+time",
-            WidgetMode::Time => "time",
-            WidgetMode::Date => "date",
-        }
-    }
-
-    /// The glyph a pill wears when the mode is not the icon grammar.
-    /// The clock's faces are text arrangements, not icon arrangements,
-    /// so its pills carry marks of their own: the Aa stands for the
-    /// fuller face, the clock for the time alone, the calendar for
-    /// the date alone. Every other text pill keeps the Aa.
-    pub fn pill_icon(self) -> Option<&'static str> {
-        match self {
-            WidgetMode::Time => Some("icons/clock.svg"),
-            WidgetMode::Date => Some("icons/calendar.svg"),
-            _ => None,
+            WidgetMode::Icon => "Icon",
+            WidgetMode::IconText => "Icon and text",
+            WidgetMode::Text => "Text",
+            WidgetMode::DateTime => "Both",
+            WidgetMode::Time => "Time",
+            WidgetMode::Date => "Date",
         }
     }
 }
@@ -404,10 +417,10 @@ pub enum BarWidth {
 impl BarWidth {
     pub fn label(self) -> &'static str {
         match self {
-            BarWidth::Full => "full",
+            BarWidth::Full => "Full",
             BarWidth::ThreeQuarter => "3/4",
             BarWidth::TwoThirds => "2/3",
-            BarWidth::Half => "half",
+            BarWidth::Half => "Half",
         }
     }
 
@@ -433,9 +446,9 @@ pub enum BarAlign {
 impl BarAlign {
     pub fn label(self) -> &'static str {
         match self {
-            BarAlign::Left => "left",
-            BarAlign::Center => "center",
-            BarAlign::Right => "right",
+            BarAlign::Left => "Left",
+            BarAlign::Center => "Center",
+            BarAlign::Right => "Right",
         }
     }
 }
@@ -453,8 +466,8 @@ pub enum BarPosition {
 impl BarPosition {
     pub fn label(self) -> &'static str {
         match self {
-            BarPosition::Top => "top",
-            BarPosition::Bottom => "bottom",
+            BarPosition::Top => "Top",
+            BarPosition::Bottom => "Bottom",
         }
     }
 }
@@ -473,11 +486,11 @@ pub enum BarRadius {
 impl BarRadius {
     pub fn label(self) -> &'static str {
         match self {
-            BarRadius::None => "none",
-            BarRadius::Sm => "sm",
-            BarRadius::Md => "md",
-            BarRadius::Lg => "lg",
-            BarRadius::Xl => "xl",
+            BarRadius::None => "None",
+            BarRadius::Sm => "S",
+            BarRadius::Md => "M",
+            BarRadius::Lg => "L",
+            BarRadius::Xl => "XL",
         }
     }
 }
@@ -971,10 +984,10 @@ pub enum DockPosition {
 impl DockPosition {
     pub fn label(self) -> &'static str {
         match self {
-            DockPosition::Bottom => "bottom",
-            DockPosition::Top => "top",
-            DockPosition::Left => "left",
-            DockPosition::Right => "right",
+            DockPosition::Bottom => "Bottom",
+            DockPosition::Top => "Top",
+            DockPosition::Left => "Left",
+            DockPosition::Right => "Right",
         }
     }
 
@@ -1015,9 +1028,9 @@ pub enum DockSize {
 impl DockSize {
     pub fn label(self) -> &'static str {
         match self {
-            DockSize::Small => "small",
-            DockSize::Medium => "medium",
-            DockSize::Large => "large",
+            DockSize::Small => "Small",
+            DockSize::Medium => "Medium",
+            DockSize::Large => "Large",
         }
     }
 
@@ -1528,13 +1541,14 @@ impl Settings {
         false
     }
 
-    pub fn add(&mut self, kind: WidgetRef, cx: &mut Context<Self>) {
-        if self.add_impl(kind) {
+    /// Add a widget at the end of a section, unless it is on the bar.
+    pub fn add(&mut self, kind: WidgetRef, section: Section, cx: &mut Context<Self>) {
+        if self.add_impl(kind, section) {
             self.commit(cx);
         }
     }
 
-    fn add_impl(&mut self, kind: WidgetRef) -> bool {
+    fn add_impl(&mut self, kind: WidgetRef, section: Section) -> bool {
         if self.is_present(&kind) {
             return false;
         }
@@ -1542,7 +1556,7 @@ impl Settings {
             WidgetRef::Builtin(builtin) => builtin.default_mode(),
             WidgetRef::Custom(_) => WidgetMode::default(),
         };
-        self.widgets_mut(Section::Right).push(WidgetConfig {
+        self.widgets_mut(section).push(WidgetConfig {
             kind,
             mode,
         });
@@ -2166,16 +2180,26 @@ mod tests {
     }
 
     #[test]
+    fn a_widget_is_added_to_the_end_of_its_section() {
+        let mut settings = Settings::default();
+        let cpu = WidgetRef::Builtin(WidgetKind::Cpu);
+        assert!(settings.add_impl(cpu.clone(), Section::Left));
+        assert_eq!(settings.widgets(Section::Left).last().unwrap().kind, cpu);
+        // and only once, whichever section asks
+        assert!(!settings.add_impl(cpu, Section::Center));
+    }
+
+    #[test]
     fn remove_and_add_round_trip() {
         let mut settings = Settings::default();
         assert!(settings.remove_impl(Section::Right, 0)); // Tray
         assert!(!settings.is_present(&WidgetRef::Builtin(WidgetKind::Tray)));
         assert!(settings.missing_kinds().contains(&WidgetKind::Tray));
 
-        assert!(settings.add_impl(WidgetRef::Builtin(WidgetKind::Tray)));
+        assert!(settings.add_impl(WidgetRef::Builtin(WidgetKind::Tray), Section::Right));
         assert!(settings.is_present(&WidgetRef::Builtin(WidgetKind::Tray)));
         // adding a present widget is a no-op
-        assert!(!settings.add_impl(WidgetRef::Builtin(WidgetKind::Tray)));
+        assert!(!settings.add_impl(WidgetRef::Builtin(WidgetKind::Tray), Section::Right));
         assert_eq!(
             settings
                 .widgets(Section::Right)
@@ -2186,9 +2210,9 @@ mod tests {
         );
         // the same rule for a user-made widget: the ref, not the enum
         let custom = WidgetRef::Custom("weather-station".to_string());
-        assert!(settings.add_impl(custom.clone()));
+        assert!(settings.add_impl(custom.clone(), Section::Right));
         assert!(settings.is_present(&custom));
-        assert!(!settings.add_impl(custom.clone()));
+        assert!(!settings.add_impl(custom.clone(), Section::Right));
         // adds append to Right's end: remove the custom from there
         let last = settings.widgets(Section::Right).len() - 1;
         assert!(settings.remove_impl(Section::Right, last));

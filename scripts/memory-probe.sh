@@ -136,8 +136,8 @@ sleep 8
 
 set_phase wallpapers
 # Settings opens on the Bar page and then remembers its page, so one
-# real click on the rail's Wallpapers tab covers every later open. The
-# tab sits at 410,338 on a 1280x720 output; which output the panel took
+# real click on Wallpapers in its menu covers every later open. It
+# sits at 376,296 on a 1280x720 output; which output the panel took
 # is the Shell's call, so try each. A miss must fail: without the page
 # there are no thumbnails, and the phase would pass on nothing.
 outputs="$(swaymsg -t get_outputs -r)"
@@ -150,7 +150,7 @@ exec 9>"$XDG_RUNTIME_DIR/pointer"
 sleep 2
 on_wallpapers() { grep -q 'settings page: Wallpapers' /tmp/kuma-shell.log; }
 while read -r x y; do
-	printf 'move %d %d\n' $((x + 410)) $((y + 338)) >&9
+	printf 'move %d %d\n' $((x + 376)) $((y + 296)) >&9
 	sleep 0.5
 	echo down >&9
 	sleep 0.1
@@ -159,7 +159,7 @@ while read -r x y; do
 	if on_wallpapers; then break; fi
 done < <(jq -r '.[].rect | "\(.x) \(.y)"' <<<"$outputs")
 exec 9>&-
-on_wallpapers || { echo "FAIL: the click missed the Wallpapers tab"; exit 1; }
+on_wallpapers || { echo "FAIL: the click missed Wallpapers in the menu"; exit 1; }
 for i in $(seq 5); do
 	for _ in $(seq 8); do sample; sleep 1; done
 	"$SHELL_BIN" settings >/dev/null

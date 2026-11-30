@@ -236,9 +236,11 @@ pub fn setting_row(label: &str, control: impl IntoElement) -> gpui::Stateful<Div
         )))
         .flex()
         .items_center()
+        .flex_none()
         .gap_2()
         .px_3p5()
-        .py_2p5()
+        .py(px(6.))
+        .min_h(px(48.))
         .rounded(px(design::RADIUS_INNER))
         .bg(rgb(crate::theme::current().surface))
         .child(

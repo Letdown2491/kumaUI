@@ -38,14 +38,13 @@ does (`source: machine`).
 
 ## What the user sees
 
-- Settings, Widgets tab: customs list beside the built-ins, one
-  alphabetical row each with the same placement toggle (a custom's
-  mode pills are the full icon / icon+text / text dial; built-ins
-  carry their own); the pool's stock widgets appear under Available to
+- Settings, Widgets page: customs are in each section's Add list,
+  beside the built-ins, and are dragged and removed like them (a custom
+  always offers Icon, Icon and text, and Text; built-ins offer their
+  own choices); the pool's stock widgets appear under Available to
   install. The config follows the filesystem: deleting a widget's
   directory prunes its placement live. Authoring widgets is
   [widgets.md](widgets.md).
-- The Ordering tab places customs like built-ins: drag the chip.
 - A user can also install by hand: copy any widget directory into
   `~/.config/kuma-shell/widgets/`; the watcher makes it live within a
   second, no restart.

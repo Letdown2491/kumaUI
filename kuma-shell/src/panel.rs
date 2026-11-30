@@ -347,7 +347,7 @@ impl PanelKind {
     /// The single table of panel dimensions and keyboard modes.
     fn geometry(self) -> (f32, f32, KeyboardInteractivity) {
         match self {
-            PanelKind::Settings => (560., 640., KeyboardInteractivity::OnDemand),
+            PanelKind::Settings => (752., 672., KeyboardInteractivity::OnDemand),
             // 392 between the curves; measured height refines this
             PanelKind::QuickSettings => (424., 480., KeyboardInteractivity::OnDemand),
             PanelKind::Launcher => (560., 640., KeyboardInteractivity::Exclusive),
@@ -1149,12 +1149,18 @@ fn past_the_bar(placement: PanelPlacement, bar: BarGeometry) -> PanelPlacement {
     PanelPlacement::At { x, y, dock, offset, span }
 }
 
-/// Where a dock menu can join its dock: moved, if it has to be, so both
-/// coves meet the dock's straight edge. None when it is too long for
-/// that. Bar panels always join.
-fn joined(placement: PanelPlacement, width: f32, height: f32) -> Option<PanelPlacement> {
+/// Where a panel can join its bar or dock. A dock menu moves, if it has
+/// to, so both coves meet the dock's straight edge. None when it is too
+/// long for that, or wider than its bar (zero is a bar not drawn yet).
+fn joined(
+    placement: PanelPlacement,
+    bar: BarGeometry,
+    width: f32,
+    height: f32,
+) -> Option<PanelPlacement> {
     let PanelPlacement::At { mut x, mut y, dock, offset, span } = placement else {
-        return Some(placement);
+        let fits = bar.content_width <= 0. || width <= bar.content_width;
+        return fits.then_some(placement);
     };
     let (center, length) = if dock.is_horizontal() {
         (&mut x, width)
@@ -1226,7 +1232,7 @@ pub fn chrome(
         let bar = host.bar();
         let viewport = window.viewport_size();
         let placement = past_the_bar(host.placement, bar);
-        let joined = joined(placement, width, height)
+        let joined = joined(placement, bar, width, height)
             .filter(|_| host.settings.read(cx).bar.attach_panels);
         let (left, top) = match joined {
             Some(placement) => drawer_origin(placement, bar, viewport, width, height),
@@ -1401,7 +1407,7 @@ mod tests {
         use crate::settings::DockPosition;
         let join = |x, y, dock, length| {
             let at = PanelPlacement::At { x, y, dock, offset: 64., span: (500., length) };
-            joined(at, 212., 150.).map(|placement| match placement {
+            joined(at, BarGeometry::default(), 212., 150.).map(|placement| match placement {
                 PanelPlacement::At { x, y, .. } => (x, y),
                 _ => unreachable!(),
             })
@@ -1416,7 +1422,11 @@ mod tests {
         // a side dock goes by height
         assert_eq!(join(9., 510., DockPosition::Left, 200.), Some((9., 591.)));
         assert_eq!(join(9., 510., DockPosition::Right, 181.), None);
-        assert_eq!(joined(PanelPlacement::Bar, 9e9, 9e9), Some(PanelPlacement::Bar));
+        // a bar's panel joins it unless it is the wider one
+        let bar = BarGeometry { content_width: 640., ..Default::default() };
+        let on_bar = |width| joined(PanelPlacement::Bar, bar, width, 9e9);
+        assert_eq!(on_bar(640.), Some(PanelPlacement::Bar));
+        assert_eq!(on_bar(752.), None);
     }
 
     #[test]

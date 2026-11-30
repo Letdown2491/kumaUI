@@ -1,3 +1,5 @@
+mod widgets_page;
+
 use kuma_platform::design;
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
@@ -9,7 +11,7 @@ use gpui::{
 use crate::panel::PanelGeometry;
 use crate::panel_kit::{self as kit, ButtonVariant};
 use crate::settings::{
-    BarAlign, BarPosition, BarRadius, BarWidth, Corner, SECTIONS, Section, Settings, WidgetMode,
+    BarAlign, BarPosition, BarRadius, BarWidth, Corner, Settings,
 };
 
 const HEIGHTS: [f32; 6] = [24., 28., 32., 36., 40., 48.];
@@ -109,19 +111,22 @@ fn transform_label(transform: crate::displays::Transform) -> &'static str {
     }
 }
 
-/// One continuous drawer silhouette: concave coves flaring out to the bar at
-/// the top, straight sides, convex rounded bottom corners.
+/// A page of the settings panel.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
     Bar,
     Widgets,
-    Ordering,
     Dock,
     Displays,
     Idle,
     Backgrounds,
     About,
 }
+
+/// The menu of pages, the page's title, and the panel at its tallest.
+const MENU_WIDTH: f32 = 152.;
+const PAGE_TITLE: f32 = 24.;
+const MAX_HEIGHT: f32 = 672.;
 
 /// The page the settings panel last showed, on a global because the
 /// panel view is rebuilt per open and the memory outlives it.
@@ -135,7 +140,6 @@ impl Page {
         match self {
             Page::Bar => "Bar",
             Page::Widgets => "Widgets",
-            Page::Ordering => "Ordering",
             Page::Dock => "Dock",
             Page::Displays => "Displays",
             Page::Idle => "Idle",
@@ -148,7 +152,6 @@ impl Page {
         match self {
             Page::Bar => "icons/bar.svg",
             Page::Widgets => "icons/widgets.svg",
-            Page::Ordering => "icons/order.svg",
             Page::Dock => "icons/dock.svg",
             Page::Displays => "icons/monitor.svg",
             Page::Idle => "icons/clock.svg",
@@ -163,7 +166,6 @@ impl Page {
         match self {
             Page::Bar => "bar",
             Page::Widgets => "widgets",
-            Page::Ordering => "ordering",
             Page::Dock => "dock",
             Page::Displays => "displays",
             Page::Idle => "idle",
@@ -176,13 +178,12 @@ impl Page {
         Page::ALL.into_iter().find(|page| page.name().eq_ignore_ascii_case(name))
     }
 
-    pub const ALL: [Page; 8] = [
+    pub const ALL: [Page; 7] = [
         Page::Bar,
         Page::Widgets,
-        Page::Ordering,
         Page::Dock,
         Page::Displays,
-        // scripts/memory-probe.sh clicks Wallpapers, the seventh
+        // scripts/memory-probe.sh clicks Wallpapers, the sixth
         Page::Idle,
         Page::Backgrounds,
         Page::About,
@@ -213,9 +214,6 @@ pub fn toggle_page(page: Page, cx: &mut gpui::App) {
     }
 }
 
-/// Where a widget drag would land: before the given index in a section.
-type DropTarget = (Section, usize);
-
 /// The project's home, opened by the about page's repo link.
 const REPO_URL: &str = "https://github.com/Letdown2491/kumaUI";
 
@@ -241,34 +239,17 @@ fn os_release_name(content: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-/// The drag payload between widget chips: which widget moves, and
-/// where it came from.
-#[derive(Clone)]
-struct WidgetDrag {
-    kind: crate::settings::WidgetRef,
-    from: Section,
-    index: usize,
-}
-
-/// One widgets-page row: customs and built-ins render beside each
-/// other. A placement naming a vanished widget is pruned by the
-/// runner, so no row exists to render for it.
-enum WidgetRow {
-    Builtin(crate::settings::WidgetKind),
-    Custom(crate::widgets::CustomWidget),
-}
-
-/// What follows the cursor during a widget drag: the widget's name.
 struct PinDrag {
     id: String,
     label: String,
 }
 
-struct WidgetDragGhost {
+/// What follows the pointer while a pinned app is dragged.
+struct PinDragGhost {
     label: String,
 }
 
-impl Render for WidgetDragGhost {
+impl Render for PinDragGhost {
     fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .px_2()
@@ -315,8 +296,7 @@ pub struct SettingsView {
     focus_handle: FocusHandle,
     geometry: PanelGeometry,
     page: Page,
-    /// where a widget drag would land right now, for the insertion line
-    drop_preview: Option<DropTarget>,
+    widgets_page: widgets_page::WidgetsPage,
     thumbs: HashMap<PathBuf, Option<Arc<RenderImage>>>,
     /// the idle field being edited, if any
     num_edit: Option<NumEdit>,
@@ -367,7 +347,7 @@ impl SettingsView {
             // rebuilt per open, the memory outlives it (the nostr
             // panel remembers its tab the same way)
             page: last_page(cx),
-            drop_preview: None,
+            widgets_page: Default::default(),
             thumbs: HashMap::new(),
             num_edit: None,
             displays: Vec::new(),
@@ -409,6 +389,7 @@ impl SettingsView {
 
     fn page_chosen(&mut self, cx: &mut Context<Self>) {
         self.page = last_page(cx);
+        self.widgets_page.close_menu();
         // the memory probe waits for this line
         log::info!("settings page: {}", self.page.label());
         if self.page == Page::Displays {
@@ -446,8 +427,9 @@ impl SettingsView {
         div()
             .id(SharedString::from(format!("seg-{id}")))
             .flex()
-            .gap_0p5()
-            .p_0p5()
+            .flex_none()
+            .gap(px(design::SPACE_XS))
+            .p(px(design::SPACE_XS))
             .rounded(px(design::RADIUS_CONTROL))
             .bg(rgb(crate::theme::current().inset))
             .children(options.iter().map(|&option| {
@@ -455,12 +437,15 @@ impl SettingsView {
                 let on_pick = on_pick.clone();
                 let segment = div()
                     .id(SharedString::from(format!("seg-{id}-{option:?}")))
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .text_size(px(design::TEXT_SMALL))
+                    .h(px(28.))
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(design::RADIUS_CONTROL))
+                    .text_size(px(design::TEXT_BODY))
                     .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().inset }))
-                    .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text_dim }))
+                    .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text }))
+                    .when(active, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
                     .child(label_of(option));
                 if unavailable == Some(option) {
                     return segment.opacity(0.4);
@@ -511,12 +496,12 @@ impl SettingsView {
                 ),
             ))
             .child(kit::setting_row(
-                "Offset",
+                "Gap from the screen edge",
                 self.segmented(
                     "offset",
                     &OFFSETS,
                     bar.offset_top,
-                    |v| format!("{v}"),
+                    |v| if v == 0. { "None".to_string() } else { format!("{v}") },
                     move |settings, value, cx| settings.set_offset_top(value, cx),
                     cx,
                 ),
@@ -534,7 +519,7 @@ impl SettingsView {
             ))
             .when(bar.width != BarWidth::Full, |el| {
                 el.child(kit::setting_row(
-                    "Align",
+                    "Alignment",
                     self.segmented(
                         "align",
                         &ALIGNS,
@@ -546,7 +531,7 @@ impl SettingsView {
                 ))
             })
             .child(kit::setting_row(
-                "Corner radius",
+                "Corner size",
                 self.segmented(
                     "radius",
                     &RADII,
@@ -567,61 +552,64 @@ impl SettingsView {
                         .update(cx, |settings, cx| settings.toggle_attach_panels(cx));
                 }),
             ))
-            .child(crate::controls::toggle_row(
+            .child(crate::controls::toggle_row_with_note(
                 "toggle-quick-settings",
                 "icons/sliders.svg",
                 "Quick settings button",
+                "The Status widget replaces it",
                 bar.quick_settings,
                 cx.listener(|this, _, _, cx| {
                     this.settings
                         .update(cx, |settings, cx| settings.toggle_quick_settings(cx));
                 }),
             ))
-            .child(div().px_3p5().child(kit::card_note(
-                "The Status widget replaces this button while it is on the bar. Without either, open quick settings with the command: kuma-shell msg quick-settings",
-            )))
     }
 
-    fn corner_toggles(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let bar = self.settings.read(cx).bar.clone();
+    /// One button per corner, drawn as that corner.
+    fn corner_toggles(&self, cx: &mut Context<Self>) -> Div {
+        let theme = crate::theme::current();
+        let on = self.settings.read(cx).bar.corners;
         let corners = [
-            ("TL", Corner::TopLeft, bar.corners.top_left),
-            ("TR", Corner::TopRight, bar.corners.top_right),
-            ("BL", Corner::BottomLeft, bar.corners.bottom_left),
-            ("BR", Corner::BottomRight, bar.corners.bottom_right),
+            ("Top left", Corner::TopLeft, on.top_left),
+            ("Top right", Corner::TopRight, on.top_right),
+            ("Bottom left", Corner::BottomLeft, on.bottom_left),
+            ("Bottom right", Corner::BottomRight, on.bottom_right),
         ];
-        // the segmented control's idiom: an inset tray, the active
-        // answer fills the accent
         div()
-            .id("corner-toggles")
             .flex()
-            .gap_0p5()
-            .p_0p5()
+            .flex_none()
+            .gap(px(design::SPACE_XS))
+            .p(px(design::SPACE_XS))
             .rounded(px(design::RADIUS_CONTROL))
-            .bg(rgb(crate::theme::current().inset))
-            .children(corners.iter().map(|&(label, corner, active)| {
+            .bg(rgb(theme.inset))
+            .children(corners.map(|(name, corner, on)| {
+                let shape = div()
+                    .size(px(12.))
+                    .border_color(rgb(if on { theme.accent_text } else { theme.text }));
+                let round = px(design::RADIUS_CONTROL);
+                let shape = match corner {
+                    Corner::TopLeft => shape.border_t_2().border_l_2().rounded_tl(round),
+                    Corner::TopRight => shape.border_t_2().border_r_2().rounded_tr(round),
+                    Corner::BottomLeft => shape.border_b_2().border_l_2().rounded_bl(round),
+                    Corner::BottomRight => shape.border_b_2().border_r_2().rounded_br(round),
+                };
                 div()
-                    .id(SharedString::from(format!(
-                        "corner-{}",
-                        format!("{corner:?}")
-                    )))
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .text_size(px(design::TEXT_SMALL))
+                    .id(name)
+                    .w(px(36.))
+                    .h(px(28.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(design::RADIUS_CONTROL))
                     .cursor_pointer()
-                    .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().inset }))
-                    .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text_dim }))
-                    .hover(|style| {
-                        style
-                            .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().surface }))
-                            .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text }))
-                    })
+                    .when(on, |el| el.bg(rgb(theme.accent)))
+                    .when(!on, |el| el.hover(|el| el.bg(rgb(crate::theme::current().surface))))
+                    .tooltip(kit::text_tooltip(name.into()))
+                    .child(shape)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings
                             .update(cx, |settings, cx| settings.toggle_corner(corner, cx));
                     }))
-                    .child(label.to_string())
             }))
     }
 
@@ -743,7 +731,7 @@ impl SettingsView {
                         .tooltip(kit::text_tooltip("Remove from dock".into())),
                     )
                     .on_drag(PinDrag { id: id.clone(), label }, |drag, _, _, cx| {
-                        cx.new(|_| WidgetDragGhost { label: drag.label.clone() })
+                        cx.new(|_| PinDragGhost { label: drag.label.clone() })
                     })
                     .on_drag_move(cx.listener(
                         move |this, event: &DragMoveEvent<PinDrag>, _, cx| {
@@ -880,7 +868,7 @@ impl SettingsView {
             "dock-show",
             &[false, true],
             auto_hide,
-            |hide| if hide { "auto-hide" } else { "always" }.to_string(),
+            |hide| if hide { "Auto-hide" } else { "Always" }.to_string(),
             |settings, hide, cx| settings.set_dock_auto_hide(hide, cx),
             cx,
         );
@@ -888,7 +876,7 @@ impl SettingsView {
             "dock-windows",
             &[false, true],
             this_workspace,
-            |this| if this { "this workspace" } else { "every workspace" }.to_string(),
+            |this| if this { "This workspace" } else { "Every workspace" }.to_string(),
             |settings, this, cx| settings.set_dock_this_workspace(this, cx),
             cx,
         );
@@ -896,7 +884,7 @@ impl SettingsView {
             "dock-screens",
             &[false, true],
             choose,
-            |choose| if choose { "choose" } else { "all" }.to_string(),
+            |choose| if choose { "Choose" } else { "All" }.to_string(),
             |settings, choose, cx| {
                 if choose != settings.dock.screens.is_some() {
                     settings.set_dock_screens(choose.then(|| connected_screens(cx)), cx);
@@ -917,7 +905,7 @@ impl SettingsView {
             .child(crate::controls::toggle_row(
                 "dock-enabled",
                 "icons/dock.svg",
-                "Show the app dock",
+                "Dock",
                 enabled,
                 move |_, _, cx| {
                     settings_handle.update(cx, |settings, cx| {
@@ -931,10 +919,10 @@ impl SettingsView {
                 div()
                     .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text_dim))
-                    .child(format!("The {} edge is used by the bar.", bar.label())),
+                    .child(format!("The bar is on the {} edge.", bar.label().to_lowercase())),
             )
             .child(kit::setting_row("Size", size_segmented))
-            .child(kit::setting_row("When to show it", show_segmented))
+            .child(kit::setting_row("Show the dock", show_segmented))
             .when(auto_hide, |el| {
                 el.child(kit::card_note("Move the pointer to the dock's edge to show it."))
             })
@@ -1049,7 +1037,7 @@ impl SettingsView {
                 .child(kit::empty_state(
                     "icons/monitor.svg",
                     "Displays",
-                    "Output settings ride the niri IPC socket, which this session does not have.",
+                    "Changing displays here needs niri.",
                 ));
         }
         let outputs = self.displays.clone();
@@ -1065,7 +1053,7 @@ impl SettingsView {
         }
         if let Some(err) = &self.store_error {
             page = page.child(error_line(&format!(
-                "Changes still apply live, but the saved copy failed: {err}"
+                "Your changes are in use, but could not be saved: {err}"
             )));
         }
         if let Some(note) = &self.displays_note {
@@ -1079,7 +1067,7 @@ impl SettingsView {
                     "Nothing is connected right now.",
                 ));
             } else {
-                page = page.child(kit::card_note("Reading outputs..."));
+                page = page.child(kit::card_note("Looking for displays…"));
             }
         }
         page.children(outputs.iter().map(|output| {
@@ -1185,7 +1173,7 @@ impl SettingsView {
                     && crate::displays::would_leave_no_display(&this.displays, &name)
                 {
                     this.displays_note = Some(format!(
-                        "cannot turn off {name}: it is the only display that is on"
+                        "{name} can't be turned off: it is the only display that is on"
                     ));
                     cx.notify();
                     return;
@@ -1459,7 +1447,7 @@ impl SettingsView {
             ))
             .child(kit::button(
                 format!("reset-confirm-{name}"),
-                "Really reset?",
+                "Reset?",
                 None,
                 kit::ButtonVariant::Destructive,
                 cx.listener(move |this, _, _, cx| {
@@ -1549,7 +1537,7 @@ impl SettingsView {
                                 .text_size(px(design::TEXT_SMALL))
                                 .text_color(rgb(crate::theme::current().text_dim))
                                 .child(
-                                    "Screens blank before the lock engages. The clocks are independent, nothing is clamped.",
+                                    "The screens turn off before the computer locks.",
                                 ),
                         )
                     })
@@ -1560,7 +1548,7 @@ impl SettingsView {
     /// The about page: what is running and where it lives. Static on
     /// purpose: nothing here reads state, so it renders the same on
     /// any day.
-    fn about_page(&mut self, _cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn about_page(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         kit::card("about")
             // the name rides larger than the version under it: the
             // shared card title is 13px, the same as the tag, which
@@ -1607,6 +1595,16 @@ impl SettingsView {
                     .on_click(|_, _, cx| kuma_platform::open::url(ISSUES_URL, cx))
                     .child(ISSUES_URL),
             )
+            .child(div().flex().child(kit::button(
+                "reload-settings",
+                "Reload the settings file",
+                Some("icons/refresh.svg"),
+                ButtonVariant::Ghost,
+                cx.listener(|this, _, _, cx| {
+                    this.thumbs.clear();
+                    this.settings.update(cx, |settings, cx| settings.reload(cx));
+                }),
+            )))
     }
 
 
@@ -1784,572 +1782,10 @@ impl SettingsView {
         }
     }
 
-    /// The widgets page: one row per widget, customs beside built-ins in
-    /// one alphabetical list. The switch is the bar: on means it renders,
-    /// off means it waits in reserve; the mode pills choose how an
-    /// enabled one presents. The pool (shipped, not yet installed) keeps
-    /// its own stretch at the bottom, because its action is install
-    /// rather than toggle, and it empties as the user installs.
-    fn widgets_page(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let mut rows: Vec<(String, WidgetRow)> = crate::settings::WIDGETS
-            .iter()
-            // the updates widget is kumaOS machinery: where `kuma` is
-            // absent it is not a widget anyone can enable, so it is
-            // not listed at all
-            .filter(|spec| {
-                spec.kind != crate::settings::WidgetKind::Updates
-                    || crate::updates::kuma_available()
-            })
-            .map(|spec| (spec.kind.label().to_lowercase(), WidgetRow::Builtin(spec.kind)))
-            .collect();
-        let pool: Vec<crate::widgets::CustomWidget> = {
-            let state = self.widgets.read(cx);
-            let user = crate::widgets::user_dir();
-            for w in state.widgets() {
-                if w.dir.starts_with(&user) {
-                    rows.push((w.label.to_lowercase(), WidgetRow::Custom(w.clone())));
-                }
-            }
-            state
-                .widgets()
-                .iter()
-                .filter(|w| !w.dir.starts_with(&user))
-                .cloned()
-                .collect()
-        };
-        rows.sort_by(|a, b| a.0.cmp(&b.0));
-        div()
-            .id("page-widgets")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .overflow_y_scroll()
-            .children(rows.iter().map(|(_, row)| match row {
-                WidgetRow::Builtin(kind) => self.widget_row(*kind, cx),
-                WidgetRow::Custom(manifest) => self.custom_row(manifest, cx),
-            }))
-            .when(!pool.is_empty(), |el| {
-                el.child(self.section_header("Available to install".to_string())).children(
-                    pool.iter().map(|w| self.pool_row(w, cx)),
-                )
-            })
-    }
-
-    /// An installed custom widget's row: the manifest's icon (or the
-    /// puzzle fallback), the manifest's label, and the placement toggle
-    /// and mode pills every widget row carries.
-    fn custom_row(
-        &self,
-        manifest: &crate::widgets::CustomWidget,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let reference = crate::settings::WidgetRef::Custom(manifest.id.clone());
-        let position = self.settings.read(cx).position(&reference);
-        let enabled = position.is_some();
-        let mode = position.map(|(section, index)| {
-            (
-                section,
-                index,
-                self.settings.read(cx).widgets(section)[index].mode,
-            )
-        });
-        let icon = manifest.icon.as_ref().and_then(|icon| {
-            let key = crate::widgets::icon_key(icon, &manifest.dir);
-            // an svg rides the tint pipeline, a raster paints full color
-            crate::imaging::resolve_svg(&key)
-                .or_else(|| crate::imaging::resolve(&key, 16))
-        });
-        // the same tint every widget row's icon carries: full text
-        // color when enabled, dimmed when not
-        let icon_tint = rgb(if enabled {
-            crate::theme::current().text
-        } else {
-            crate::theme::current().text_dim
-        });
-        div()
-            .id(SharedString::from(format!("widget-row-custom-{}", manifest.id)))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3p5()
-            .py_2()
-            .rounded(px(design::RADIUS_INNER))
-            .bg(rgb(crate::theme::current().surface))
-            .child(match &icon {
-                Some(icon) => match &**icon {
-                    crate::imaging::IconImage::Raster(raster) => img(
-                        gpui::ImageSource::Render(raster.clone()),
-                    )
-                    .size(px(16.))
-                    .into_any_element(),
-                    crate::imaging::IconImage::Svg(bytes) => gpui::svg()
-                        .data(bytes)
-                        .size(px(16.))
-                        .text_color(icon_tint)
-                        .into_any_element(),
-                },
-                None => gpui::svg()
-                    .path("icons/puzzle.svg")
-                    .size(px(16.))
-                    .text_color(icon_tint)
-                    .into_any_element(),
-            })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(if enabled {
-                        crate::theme::current().text
-                    } else {
-                        crate::theme::current().text_dim
-                    }))
-                    .truncate()
-                    .child(manifest.label.clone()),
-            )
-            .children(mode.map(|(section, index, mode)| {
-                self.mode_segmented(
-                    &format!("mode-custom-{}", manifest.id),
-                    "icons/puzzle.svg",
-                    crate::settings::MODES_DATA,
-                    mode,
-                    section,
-                    index,
-                    cx,
-                )
-            }))
-            .child({
-                let id = manifest.id.clone();
-                div()
-                    .id(SharedString::from(format!(
-                        "widget-toggle-custom-{}",
-                        manifest.id
-                    )))
-                    .p_1()
-                    .cursor_pointer()
-                    .child(crate::controls::toggle_switch(enabled))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings
-                            .update(cx, |settings, cx| {
-                                let reference = crate::settings::WidgetRef::Custom(id.clone());
-                                match settings.position(&reference) {
-                                    Some((section, index)) => {
-                                        settings.remove(section, index, cx)
-                                    }
-                                    None => settings.add(reference, cx),
-                                }
-                            });
-                    }))
-            })
-    }
-
-    /// A pool widget not yet installed: the label plus an install
-    /// button that copies the directory into the user's widgets dir.
-    /// The watcher sees the copy and the row becomes a full one.
-    fn pool_row(
-        &self,
-        manifest: &crate::widgets::CustomWidget,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        div()
-            .id(SharedString::from(format!("widget-row-pool-{}", manifest.id)))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3p5()
-            .py_2()
-            .rounded(px(design::RADIUS_INNER))
-            .bg(rgb(crate::theme::current().surface))
-            .child(
-                gpui::svg()
-                    .path("icons/puzzle.svg")
-                    .size(px(16.))
-                    .text_color(rgb(crate::theme::current().text_dim)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .truncate()
-                    .child(format!("{} (available to install)", manifest.label)),
-            )
-            .child({
-                let id = manifest.id.clone();
-                div()
-                    .id(SharedString::from(format!(
-                        "widget-install-{}",
-                        manifest.id
-                    )))
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .text_size(px(design::TEXT_SMALL))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(rgb(crate::theme::current().accent))
-                    .bg(rgb(crate::theme::current().inset))
-                    .hover(|style| {
-                        style.bg(rgb(crate::theme::current().accent))
-                            .text_color(rgb(crate::theme::current().accent_text))
-                    })
-                    .cursor_pointer()
-                    .child("Install")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.widgets.update(cx, |state, _| {
-                            let snapshot: Vec<crate::widgets::CustomWidget> =
-                                state.widgets().to_vec();
-                            if let Some(manifest) = snapshot.iter().find(|w| w.id == id)
-                                && let Err(err) = crate::widgets::install(manifest)
-                            {
-                                log::error!("installing widget {:?} failed: {err}", manifest.id);
-                            }
-                        });
-                    }))
-            })
-    }
-
-    fn widget_row(
-        &self,
-        kind: crate::settings::WidgetKind,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let reference = crate::settings::WidgetRef::Builtin(kind);
-        let position = self.settings.read(cx).position(&reference);
-        let enabled = position.is_some();
-        let icon_path = match kind.icon_spec() {
-            Some(crate::settings::WidgetIconSpec::Path(path)) => path,
-            _ => "icons/puzzle.svg",
-        };
-        let mode = position.map(|(section, index)| {
-            (
-                section,
-                index,
-                self.settings.read(cx).widgets(section)[index].mode,
-            )
-        });
-        div()
-            .id(SharedString::from(format!("widget-row-{kind:?}")))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3p5()
-            .py_2()
-            .rounded(px(design::RADIUS_INNER))
-            .bg(rgb(crate::theme::current().surface))
-            .child(
-                gpui::svg()
-                    .path(match kind.icon_spec() {
-                        Some(crate::settings::WidgetIconSpec::Path(path)) => path,
-                        _ => "icons/puzzle.svg",
-                    })
-                    .size(px(16.))
-                    .text_color(rgb(if enabled { crate::theme::current().text } else { crate::theme::current().text_dim })),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(if enabled { crate::theme::current().text } else { crate::theme::current().text_dim }))
-                    .child(div().truncate().child(kind.label()))
-                    .children(kind.shows_when().map(|when| {
-                        div()
-                            .text_size(px(design::TEXT_SMALL))
-                            .text_color(rgb(crate::theme::current().text_dim))
-                            .truncate()
-                            .child(when)
-                    })),
-            )
-            // the pill set a widget offers comes from the registry:
-            // the clock gets faces, the chips get icon shapes, and a
-            // single-option widget shows no pills at all
-            .children(mode.and_then(|(section, index, mode)| {
-                let modes = kind.modes();
-                (modes.len() > 1).then(|| {
-                    self.mode_segmented(
-                        &format!("mode-{kind:?}"),
-                        icon_path,
-                        modes,
-                        mode,
-                        section,
-                        index,
-                        cx,
-                    )
-                })
-            }))
-            .child(
-                div()
-                    .id(SharedString::from(format!("widget-toggle-{kind:?}")))
-                    .p_1()
-                    .cursor_pointer()
-                    .child(crate::controls::toggle_switch(enabled))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings
-                            .update(cx, |settings, cx| {
-                                let reference = crate::settings::WidgetRef::Builtin(kind);
-                                match settings.position(&reference) {
-                                    Some((section, index)) => {
-                                        settings.remove(section, index, cx)
-                                    }
-                                    None => settings.add(reference, cx),
-                                }
-                            });
-                    })),
-            )
-    }
-
-    /// The ordering page: the bar mirrored as three columns of chips.
-    /// Placement and order are drag and drop: a chip dropped on another
-    /// takes its place (its lower half lands after it), a chip dropped
-    /// on a column's empty stretch appends.
-    fn ordering_page(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        div()
-            .id("page-ordering")
-            .flex_1()
-            .min_h_0()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .overflow_y_scroll()
-            .on_mouse_up(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, _, _| this.drop_preview = None),
-            )
-            .child(
-                div().id("widget-columns").flex().gap_2().children(
-                    SECTIONS
-                        .iter()
-                        .map(|&section| self.section_list(section, cx)),
-                ),
-            )
-            .child(
-                div().text_size(px(design::TEXT_SMALL)).text_color(rgb(crate::theme::current().text_dim)).child(
-                    "Drag between sections to place them; drop on a chip to slot it before.",
-                ),
-            )
-    }
-
-    fn section_header(&self, label: String) -> Div {
-        div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .text_size(px(design::TEXT_LABEL))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .child(label.to_uppercase()),
-            )
-            .child(div().flex_1().h(px(1.)).bg(rgba(crate::theme::current().divider_soft)))
-    }
-
     /// The insertion indicator: the accent line a drag leaves between
     /// chips, saying where the widget will land.
     fn drop_line(&self) -> Div {
         div().w_full().h(px(2.)).rounded_full().bg(rgb(crate::theme::current().accent))
-    }
-
-    fn section_list(&self, section: Section, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let settings = self.settings.read(cx).clone();
-        let count = settings.widgets(section).len();
-        let dragging = cx.has_active_drag();
-        let preview = self.drop_preview;
-        div()
-            .id(SharedString::from(format!("section-{section:?}")))
-            .flex()
-            .flex_col()
-            .gap_1p5()
-            .flex_1()
-            .min_w_0()
-            .min_h(px(64.))
-            .child(self.section_header(format!("{section:?}")))
-            .children(
-                settings
-                    .widgets(section)
-                    .iter()
-                    .enumerate()
-                    .flat_map(|(index, widget)| {
-                        let mut items: Vec<gpui::AnyElement> = Vec::new();
-                        if dragging && preview == Some((section, index)) {
-                            items.push(self.drop_line().into_any_element());
-                        }
-                        items.push(
-                            self.widget_chip(section, index, widget.kind.clone(), cx)
-                                .into_any_element(),
-                        );
-                        items
-                    }),
-            )
-            .when(dragging && preview == Some((section, count)), |el| {
-                el.child(self.drop_line())
-            })
-            .when(settings.widgets(section).is_empty(), |el| {
-                el.child(
-                    div()
-                        .text_size(px(design::TEXT_SMALL))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .child("no widgets: drop one here"),
-                )
-            })
-            // the column's own stretch appends at the end; its capture
-            // listener fires before the chips', so a chip overwrites it.
-            // The bounds check keeps other columns' moves from claiming
-            // this stretch: drag move handlers run for every move on the
-            // drag path, hovered or not
-            .on_drag_move(
-                cx.listener(
-                    move |this, event: &DragMoveEvent<WidgetDrag>, _, cx| {
-                        if !event.bounds.contains(&event.event.position) {
-                            return;
-                        }
-                        this.drop_preview = Some((section, count));
-                        cx.notify();
-                    },
-                ),
-            )
-            .on_drop(cx.listener(move |this, drag: &WidgetDrag, _, cx| {
-                this.settings.update(cx, |settings, cx| {
-                    settings.move_widget(drag.from, drag.index, section, count, cx);
-                });
-                this.drop_preview = None;
-            }))
-    }
-
-    fn widget_chip(
-        &self,
-        section: Section,
-        index: usize,
-        kind: crate::settings::WidgetRef,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let tag = |name: &str| format!("{name}-{section:?}-{index}");
-        kit::card(tag("chip"))
-            .px_2()
-            .py_1p5()
-            .cursor_pointer()
-            .child(
-                div()
-                    .text_size(px(design::TEXT_SMALL))
-                    .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(crate::theme::current().text))
-                    .truncate()
-                    .child(kind.label()),
-            )
-            .on_drag(
-                WidgetDrag {
-                    kind,
-                    from: section,
-                    index,
-                },
-                |drag, _, _, cx| {
-                    cx.new(|_| WidgetDragGhost {
-                        label: drag.kind.label().to_string(),
-                    })
-                },
-            )
-            .on_drag_move(
-                cx.listener(move |this, event: &DragMoveEvent<WidgetDrag>, _, cx| {
-                    // gpui delivers drag moves to every element on the drag
-                    // path in paint order, hovered or not, so the last chip
-                    // painted (in the right section) would own the preview on
-                    // every move unless each chip vouches for its own bounds
-                    if !event.bounds.contains(&event.event.position) {
-                        return;
-                    }
-                    // the chip's lower half means "land after it"
-                    let midline = event.bounds.origin.y + event.bounds.size.height / 2.;
-                    let after = event.event.position.y > midline;
-                    this.drop_preview = Some((section, index + usize::from(after)));
-                    cx.notify();
-                }),
-            )
-            // a drop on a chip applies the standing preview: this chip's
-            // place, or the line under its lower half
-            .on_drop(cx.listener(move |this, drag: &WidgetDrag, _, cx| {
-                if let Some(to) = this.drop_preview.take() {
-                    this.settings.update(cx, |settings, cx| {
-                        settings.move_widget(drag.from, drag.index, to.0, to.1, cx);
-                    });
-                }
-            }))
-    }
-
-    /// The mode control: three glyph buttons, the active mode lit.
-    /// Icons instead of the text pills: a column chip has no width to
-    /// spare, and the glyphs read at a glance. Hover names them.
-    /// The mode control: three pills that preview the answer instead
-    /// of naming it. Icon shows the widget's own glyph, icon+text adds
-    /// "Aa" beside it, text is "Aa" alone; what you click is what the
-    /// widget renders.
-    fn mode_segmented(
-        &self,
-        id: &str,
-        icon_path: &'static str,
-        modes: &'static [WidgetMode],
-        current: WidgetMode,
-        section: Section,
-        index: usize,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        div()
-            .id(SharedString::from(format!("mode-{id}")))
-            .flex()
-            .gap_0p5()
-            .p_0p5()
-            .rounded_sm()
-            .bg(rgb(crate::theme::current().inset))
-            .children(
-                modes.iter().copied().map(|mode| {
-                    let active = mode == current;
-                    div()
-                        .id(SharedString::from(format!("mode-{id}-{mode:?}")))
-                        .flex()
-                        .items_center()
-                        .gap_1()
-                        .px_1p5()
-                        .py_0p5()
-                        .rounded_sm()
-                        .cursor_pointer()
-                        .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().inset }))
-                        .hover(|style| style.bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().surface })))
-                        .tooltip(kit::text_tooltip(mode.label().into()))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.settings.update(cx, |settings, cx| {
-                                settings.set_mode(section, index, mode, cx)
-                            });
-                        }))
-                        .when(matches!(mode, WidgetMode::Icon | WidgetMode::IconText), |el| {
-                            el.child(
-                                gpui::svg()
-                                    .path(icon_path)
-                                    .size(px(12.))
-                                    .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text_dim })),
-                            )
-                        })
-                        .when(mode != WidgetMode::Icon, |el| match mode.pill_icon() {
-                            // a mode with a mark of its own wears it
-                            // instead of the Aa
-                            Some(path) => el.child(
-                                gpui::svg()
-                                    .path(path)
-                                    .size(px(12.))
-                                    .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text_dim })),
-                            ),
-                            None => el.child(
-                                div()
-                                    .text_size(px(design::TEXT_LABEL))
-                                    .line_height(px(12.))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text_dim }))
-                                    .child("Aa"),
-                            ),
-                        })
-                }),
-            )
     }
 
     fn backgrounds_page(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
@@ -2420,23 +1856,12 @@ impl SettingsView {
                                         })
                                         .detach();
                                     }),
-                                ))
-                                .child(kit::button(
-                                    "reload-config",
-                                    "Reload config",
-                                    Some("icons/refresh.svg"),
-                                    ButtonVariant::Ghost,
-                                    cx.listener(|this, _, _, cx| {
-                                        this.thumbs.clear();
-                                        this.settings
-                                            .update(cx, |settings, cx| settings.reload(cx));
-                                    }),
                                 )),
                         ),
                 ),
             )
             .child(kit::setting_row(
-                "Rotate",
+                "Change wallpaper",
                 self.segmented(
                     "rotate",
                     &ROTATIONS,
@@ -2455,7 +1880,7 @@ impl SettingsView {
             .child(crate::controls::toggle_row(
                 "theme-derived",
                 "icons/sun.svg",
-                "Derive colors from wallpaper",
+                "Use colors from the wallpaper",
                 self.settings.read(cx).theme.wallpaper_derived,
                 cx.listener(|this, _, _, cx| {
                     this.settings.update(cx, |settings, cx| {
@@ -2472,7 +1897,7 @@ impl SettingsView {
                     // derives: with the flag off the constants apply,
                     // and an inert control would just invite the click
                     el.child(kit::setting_row(
-                        "Flavor",
+                        "Color style",
                         self.segmented(
                             "theme-flavor",
                             &[
@@ -2583,74 +2008,93 @@ impl SettingsView {
 
 impl Render for SettingsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // the pane header names the page and rides above the pane body
-        // alone, never above the sidebar: the nostr panel's arrangement,
-        // kit::tabbed_pane's default for every panel with tabs. The
-        // sidebar holds the identity (Settings), the pane says where
-        // in it you are
-        let header = kit::pane_header(self.page.label());
-
-        let sidebar = div()
-            .id("sidebar")
-            .w(px(48.))
-            .flex_shrink_0()
+        let theme = crate::theme::current();
+        let menu = div()
+            .w(px(MENU_WIDTH))
+            .flex_none()
             .flex()
             .flex_col()
-            .gap_2()
-            .children(Page::ALL.iter().map(|&page| {
-                kit::rail_tab(
-                    format!("nav-{page:?}"),
-                    page.icon(),
-                    page.label(),
-                    self.page == page,
-                    None,
-                    move |_, _, cx| choose_page(page, cx),
-                )
+            .gap(px(design::SPACE_XS))
+            .children(Page::ALL.map(|page| {
+                let current = self.page == page;
+                let color = rgb(if current { theme.accent } else { theme.text });
+                div()
+                    .id(SharedString::from(format!("nav-{page:?}")))
+                    .h(px(40.))
+                    .flex_none()
+                    .px(px(design::SPACE_MD))
+                    .flex()
+                    .items_center()
+                    .gap(px(design::SPACE_MD))
+                    .rounded(px(design::RADIUS_CONTROL))
+                    .cursor_pointer()
+                    .when(current, |el| {
+                        el.bg(rgb(theme.surface)).font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
+                    .hover(|el| el.bg(rgb(crate::theme::current().surface)))
+                    .text_size(px(design::TEXT_BODY))
+                    .text_color(color)
+                    .child(
+                        gpui::svg()
+                            .path(page.icon())
+                            .size(px(18.))
+                            .flex_none()
+                            .text_color(color),
+                    )
+                    .child(page.label())
+                    .on_click(move |_, _, cx| choose_page(page, cx))
             }));
 
+        // as tall as its contents, up to what fits the screen
+        let bar = self.settings.read(cx).bar.height;
+        let tallest = MAX_HEIGHT.min(f32::from(window.viewport_size().height) - bar - 24.);
+        let room = (tallest - 2. * design::SPACE_XL - PAGE_TITLE - design::SPACE_MD).max(200.);
+        // a panel takes clicks only where it is, so pages with lists
+        // that open over them keep all the room there is
+        let page = match self.page {
+            Page::Bar => self.bar_page(cx).flex_none().max_h(px(room)),
+            Page::Widgets => self.widgets_page(room, cx),
+            Page::Dock => self.dock_page(cx).flex_none().max_h(px(room)),
+            Page::Displays => self
+                .displays_page(cx)
+                .flex_none()
+                .max_h(px(room))
+                .when(crate::displays::available(), |el| el.h(px(room))),
+            Page::Idle => self.idle_page(cx).flex_none().max_h(px(room)),
+            Page::Backgrounds => self.backgrounds_page(cx).flex_none().h(px(room)),
+            Page::About => self.about_page(cx).flex_none(),
+        };
         let content = div()
-            .id("content")
-            .flex_1()
-            .min_h_0()
-            .min_w_0()
-            .overflow_hidden()
+            .id("settings-panel")
+            .track_focus(&self.focus_handle)
             .flex()
-            .flex_col()
-            .when(self.page == Page::Bar, |el| el.child(self.bar_page(cx)))
-            .when(self.page == Page::Widgets, |el| {
-                el.child(self.widgets_page(cx))
-            })
-            .when(self.page == Page::Ordering, |el| {
-                el.child(self.ordering_page(cx))
-            })
-            .when(self.page == Page::Dock, |el| el.child(self.dock_page(cx)))
-            .when(self.page == Page::Displays, |el| {
-                el.child(self.displays_page(cx))
-            })
-            .when(self.page == Page::Idle, |el| el.child(self.idle_page(cx)))
-            .when(self.page == Page::Backgrounds, |el| {
-                el.child(self.backgrounds_page(cx))
-            })
-            .when(self.page == Page::About, |el| el.child(self.about_page(cx)));
+            .gap(px(design::SPACE_XL))
+            .p(px(design::SPACE_XL))
+            .child(menu)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(design::SPACE_MD))
+                    .child(kit::pane_header(self.page.label()).h(px(PAGE_TITLE)))
+                    .child(page),
+            );
 
-        crate::panel::chrome(
-            self.geometry,
-            window,
-            cx,
-            div()
-                .id("settings-panel")
-                .size_full()
-                .flex()
-                .flex_row()
-                .gap_3()
-                .px(px(12.))
-                .pt(px(10.))
-                .pb(px(12.))
-                .track_focus(&self.focus_handle)
-                .child(sidebar)
-                .child(div().w(px(1.)).bg(rgba(crate::theme::current().divider_soft)))
-                .child(kit::tabbed_pane(header, content)),
-        )
+        let view = cx.weak_entity();
+        let measured = crate::panel::MeasureHeight::new(content, move |height, _window, cx| {
+            let Some(view) = view.upgrade() else {
+                return;
+            };
+            view.update(cx, |this, cx| {
+                if (this.geometry.height - height).abs() > 0.5 {
+                    this.geometry.height = height;
+                    cx.notify();
+                }
+            });
+        });
+        crate::panel::chrome(self.geometry, window, cx, measured)
     }
 }
 

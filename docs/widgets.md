@@ -101,13 +101,12 @@ Two doors, one truth:
 - Or copy any widget directory into `~/.config/kuma-shell/widgets/`
   by hand, with any file manager.
 
-Installing makes a widget *available*. Placing it on the bar is the
-same toggle every widget has: the Widgets page's switch adds it to the
-bar (appending to the right section), the Ordering tab drags it
-between sections. Customs list beside the built-ins, and a custom's
-mode pills are the full dial (icon / icon+text / text); built-ins
-carry their own dials from the registry (the clock's is date+time /
-time, a widget with one option shows no pills). The config follows the
+Installing makes a widget *available*. It goes on the bar like any
+other: on the Widgets page in Settings, choose Add in a section, then
+drag it where you want it. Customs list beside the built-ins, and
+always offer Icon, Icon and text, and Text; built-ins offer their own
+choices from the registry (the clock's are Both, Time, and Date, and a
+widget with one option shows none). The config follows the
 filesystem: deleting a widget's directory removes its placement (and
 its line in `config.toml`) live, and reinstalling starts from the
 default position again.
