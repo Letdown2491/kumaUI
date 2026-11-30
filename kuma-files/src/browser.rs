@@ -1,5 +1,5 @@
 pub(crate) use kuma_platform::format::human_bytes as human_size;
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -7,7 +7,7 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use std::{collections::HashMap, env, fs, io};
+use std::{env, fs, io};
 
 // the desktop Exec tokenizer, the platform's one home
 use kuma_platform::desktop::exec_argv;
@@ -2097,6 +2097,10 @@ pub(crate) struct Browser {
     /// The paths the current paint asked thumbnails for: refreshed
     /// every render, consulted when the pool pops the queue.
     thumb_wanted: HashSet<PathBuf>,
+    /// Files with no thumbnail to show, by modified time and size.
+    /// They wait for the file to change or the folder to be opened
+    /// again: a retry on every repaint would never end.
+    thumbs_failed: HashMap<PathBuf, (u64, u64)>,
     /// The grid thumb disk cache root, keyed (path, mtime, size),
     /// PNGs of the fitted pixels. Survives restarts.
     thumb_cache: PathBuf,
@@ -2246,6 +2250,7 @@ impl Browser {
             thumbs_inflight: HashSet::new(),
             thumbs_queue: VecDeque::new(),
             thumb_wanted: HashSet::new(),
+            thumbs_failed: HashMap::new(),
             thumb_cache: dirs::cache_dir()
                 .unwrap_or_else(std::env::temp_dir)
                 .join("kuma/files"),
@@ -2702,6 +2707,9 @@ impl Browser {
         let Ok(meta) = fs::symlink_metadata(&path) else {
             return;
         };
+        if self.thumbs_failed.get(&path) == Some(&(mtime_secs(&meta), meta.len())) {
+            return;
+        }
         let name = path.file_name().unwrap_or_default().to_string_lossy();
         // decoding cost is in the file read, not the resize; cap it.
         // epubs read selectively (zip directory, manifest, cover
@@ -2725,6 +2733,9 @@ impl Browser {
                 continue; // off-screen since it was queued: dies here
             }
             let (cache_path, stamp) = self.cache_path_for(&path);
+            // read before the decode: a file that changes during it
+            // gets another try
+            let version = fs::symlink_metadata(&path).map(|meta| (mtime_secs(&meta), meta.len()));
             self.thumbs_inflight.insert(path.clone());
             cx.spawn(async move |this, cx| {
                 let bg_path = path.clone();
@@ -2738,6 +2749,9 @@ impl Browser {
                     .await;
                 let update = this.update(cx, |this, cx| {
                     this.thumbs_inflight.remove(&path);
+                    if render.is_none() && let Ok(version) = version {
+                        this.thumbs_failed.insert(path.clone(), version);
+                    }
                     if let Some(render) = render {
                         // evicted thumbs release their atlas tiles: the img
                         // element never drops the tile it paints, so a
@@ -3933,6 +3947,7 @@ impl Browser {
         tab.cursor = None;
         tab.renaming = None;
         tab.reload(show_hidden);
+        self.thumbs_failed.clear();
         self.status.clear();
         self.disarm();
         // a new folder reads from its top; the handle persists across
@@ -7597,6 +7612,7 @@ impl Browser {
         tab.cursor = None;
         tab.renaming = None;
         tab.reload(show_hidden);
+        self.thumbs_failed.clear();
         self.reset_list_scroll();
         self.save_state(cx);
         cx.notify();
@@ -7614,6 +7630,7 @@ impl Browser {
         tab.cursor = None;
         tab.renaming = None;
         tab.reload(show_hidden);
+        self.thumbs_failed.clear();
         self.reset_list_scroll();
         self.save_state(cx);
         cx.notify();
@@ -16616,6 +16633,41 @@ mod browser_ux_keys {
                     assert_eq!(viewer.path, lab.dir.join("a.png"));
                 })
                 .unwrap();
+        });
+    }
+
+    #[test]
+    fn a_failed_thumb_waits_for_its_file_to_change() {
+        let lab = Lab::new("thumb-failed");
+        let path = lab.dir.join("broken.png");
+        fs::write(&path, "not a picture").unwrap();
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(icons::Assets),
+        );
+        let mut window = open_browser(&mut app, &lab.dir);
+        window.update(|browser, _, cx| browser.request_thumb(path.clone(), 0, cx));
+        app.run_until_parked();
+
+        let busy = |browser: &Browser| {
+            browser.thumbs_inflight.contains(&path) || browser.thumbs_queue.contains(&path)
+        };
+        window.update(|browser, _, cx| {
+            assert!(browser.thumbs_failed.contains_key(&path));
+            browser.request_thumb(path.clone(), 0, cx);
+            assert!(!busy(browser), "it tried again");
+
+            fs::write(&path, "still not a picture, but not the same file").unwrap();
+            browser.request_thumb(path.clone(), 0, cx);
+            assert!(busy(browser), "the changed file gets a try");
+        });
+        app.run_until_parked();
+
+        // and so does one in a folder opened again
+        window.update(|browser, _, cx| {
+            assert!(browser.thumbs_failed.contains_key(&path));
+            browser.load_source(Source::Dir(lab.dir.join("sub")), cx);
+            assert!(browser.thumbs_failed.is_empty());
         });
     }
 

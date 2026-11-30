@@ -32,6 +32,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- Koguma previews and plays a set list of common video and sound formats, named in the README. Others show their icon or no preview, and a video whose sound is not on the list plays without it.
 - The shell does less in the background: the night light no longer wakes twice a second, and weather is only fetched while its widget is on the bar. Adding the widget back fetches it at once.
 - The shell and the other apps start faster and use less memory on GPUs that work with Vulkan, as they no longer load the OpenGL driver too. On an AMD laptop GPU, the shell used about 19 MB less. Without a working Vulkan GPU, they choose a driver as before, OpenGL included.
 - The Nostr panel opens on Requests when any are waiting, and on Pair when none are. Opening a pairing link still goes to Pair.
@@ -93,6 +94,9 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Koguma shows the last frames of a video, so very short clips are not left without a picture. Jumping around in an AVI file no longer resets its time to zero.
+- Koguma no longer keeps retrying a thumbnail that can't be made. It tries again when the file changes or you open the folder again.
+- Koguma plays more unusual videos and sound correctly.
 - Koguma opens quickly on folders with thousands of files in list view. It used to build a row for every file before showing anything, which could take many seconds and gigabytes of memory.
 - The bar and wallpaper no longer sometimes appear 2 seconds late after signing in.
 - The dock opens once at startup, instead of opening, closing, and opening again. A new account no longer logs an error about its missing settings file.
