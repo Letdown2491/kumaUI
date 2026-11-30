@@ -23,6 +23,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Scrolling on the bar with a touchpad or a high-resolution wheel no longer takes a step for every small movement. One swipe could skip 20 tracks or move the volume or brightness all the way. A swipe on the media widget now skips one track, one on the volume or brightness moves it 5% for about every 30px, and a wheel still takes one step per notch. Sideways scrolling, which counted as down, does nothing.
 - Pairing from the Bluetooth panel says when the device could not be trusted: that step's failure was only logged, or dropped entirely when the command could not run, and the pairing looked complete.
 - The Unpair button in the Bluetooth panel no longer also clicks its row, which connected or disconnected the device along with it.
 - kuma-shell gives back the memory a busy panel used: it now caps glibc's heap at two arenas when it starts, where the default allows eight per CPU core. In a test that opened the Backgrounds settings page five times over twenty 4K wallpapers, private memory peaked at 219 MB instead of 432 MB and settled at 87 MB instead of 374 MB. Setting `MALLOC_ARENA_MAX` in the environment still overrides the cap.

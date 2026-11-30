@@ -1,5 +1,5 @@
 use std::rc::Rc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use chrono::Local;
 use gpui::{
@@ -8,6 +8,7 @@ use gpui::{
 };
 use log::error;
 
+use crate::scroll::{ScrollSteps, Swipe};
 use crate::calendar::clock_locale;
 use crate::session::{Cast, CastTarget, SessionState};
 use crate::settings::{
@@ -45,6 +46,7 @@ pub struct ShellBar {
     output: String,
     applied_geometry: Option<(f32, f32, f32, f32, f32, BarPosition)>,
     clock: String,
+    scroll: ScrollSteps,
     /// Set by the panel host on every panel transition; consumed at the next
     /// render, which snapshots the mouse position into `tooltips_suppressed_at`.
     suppress_tooltips_requested: bool,
@@ -118,6 +120,7 @@ impl ShellBar {
             output,
             applied_geometry: None,
             clock: String::new(),
+            scroll: ScrollSteps::default(),
             suppress_tooltips_requested: false,
             tooltips_suppressed_at: None,
         }
@@ -652,13 +655,13 @@ impl ShellBar {
                 )
                 .cursor_pointer()
                 .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
-                    let scroll_y = match event.delta {
-                        gpui::ScrollDelta::Pixels(delta) => f32::from(delta.y),
-                        gpui::ScrollDelta::Lines(delta) => delta.y,
-                    };
-                    let delta = if scroll_y > 0. { 5 } else { -5 };
-                    this.sysmon
-                        .update(cx, |sysmon, cx| sysmon.request_volume(delta, cx));
+                    let steps =
+                        this.scroll
+                            .take(WidgetKind::Volume, event.delta, Swipe::Repeats, Instant::now());
+                    if steps != 0 {
+                        this.sysmon
+                            .update(cx, |sysmon, cx| sysmon.request_volume(steps * 5, cx));
+                    }
                 }))
                 .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                     // hang the mini panel under the pointer, i.e. under this widget
@@ -688,13 +691,13 @@ impl ShellBar {
                 )
                 .cursor_pointer()
                 .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
-                    let scroll_y = match event.delta {
-                        gpui::ScrollDelta::Pixels(delta) => f32::from(delta.y),
-                        gpui::ScrollDelta::Lines(delta) => delta.y,
-                    };
-                    let delta = if scroll_y > 0. { 5 } else { -5 };
-                    this.sysmon
-                        .update(cx, |sysmon, cx| sysmon.request_brightness(delta, cx));
+                    let steps =
+                        this.scroll
+                            .take(WidgetKind::Brightness, event.delta, Swipe::Repeats, Instant::now());
+                    if steps != 0 {
+                        this.sysmon
+                            .update(cx, |sysmon, cx| sysmon.request_brightness(steps * 5, cx));
+                    }
                 }))
                 .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
                     let anchor = f32::from(event.position().x);
@@ -921,17 +924,18 @@ impl ShellBar {
                 }))
                 .on_scroll_wheel(
                     cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
-                        let scroll_y = match event.delta {
-                            gpui::ScrollDelta::Pixels(delta) => f32::from(delta.y),
-                            gpui::ScrollDelta::Lines(delta) => delta.y,
-                        };
-                        let act = if scroll_y > 0. {
+                        let steps =
+                            this.scroll
+                                .take(WidgetKind::Media, event.delta, Swipe::Once, Instant::now());
+                        let act = if steps > 0 {
                             crate::media::MediaAct::Next
                         } else {
                             crate::media::MediaAct::Previous
                         };
-                        this.sysmon
-                            .update(cx, |sysmon, cx| sysmon.request_media(act, cx));
+                        for _ in 0..steps.abs() {
+                            this.sysmon
+                                .update(cx, |sysmon, cx| sysmon.request_media(act, cx));
+                        }
                     }),
                 )
                 .into_any_element()
