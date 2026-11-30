@@ -6,40 +6,41 @@
 //! a session that opens at 12% on battery warns on the first read; a
 //! desktop without a battery never sees a notice.
 //!
-//! The road is also the script's: `udevadm monitor --kernel
-//! --subsystem-match=power_supply`, not a timer. The monitor lives 300
-//! seconds and dies of old age, and its death falls through to a safety
-//! read of sysfs: a real driver announced the unplug and then stayed
-//! SILENT through a whole capacity band (76 down to 15 percent emitted
-//! nothing), so a pure event loop would sleep through the threshold it
-//! exists to catch. The respawn is the poll: one wakeup per udev event
-//! plus 288 safety reads a day, instead of the 1,440 the old 60-second
-//! poll cost. With no udevadm the honest floor is a 60-second check,
-//! better than a watch that cannot start. The warned state rides this
-//! loop, not a subshell, so nothing drops it; the shell is
-//! single-instance per session, so the script's flock has no job here.
+//! The road is the kernel's power_supply uevents (`uevent.rs`), with a
+//! sysfs safety read every 300 seconds: a real driver announced the
+//! unplug and then stayed SILENT through a whole capacity band (76 down
+//! to 15 percent emitted nothing), so a pure event loop would sleep
+//! through the threshold it exists to catch. One listener lives across
+//! every wake. The script's shape (a `udevadm monitor` whose death was
+//! the poll) did not survive the move in here: each event started
+//! another monitor while the older ones lived out their 300 seconds.
+//! With no listener the floor is a 60-second check, and each check
+//! tries to open one again. The warned state rides this loop; the shell
+//! is single-instance per session, so the script's flock has no job
+//! here.
 
-use std::io::{BufRead, BufReader};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 use chrono::Local;
-use gpui::{App, AppContext, Entity};
-use smol::channel::{Sender, unbounded};
+use gpui::{App, AppContext, BackgroundExecutor, Entity};
 
 use crate::notifications::{Notification, NotificationState, Urgency};
 use crate::sysmon::{Battery, read_battery};
+use crate::uevent::Changes;
 
 /// The low band's floor: at or below this while discharging, warn.
 const LOW: u8 = 15;
 /// The critical band's floor: it wins over low, whatever fired first.
 const CRITICAL: u8 = 5;
-/// The monitor dies of old age after this long; the death is the
-/// safety read (the script's `timeout 300`).
-const MONITOR_LIFETIME_SECS: u64 = 300;
-/// The no-udevadm fallback cadence: the script's poll that cannot
-/// exit, the floor under a watch that cannot start.
-const FALLBACK_POLL_SECS: u64 = 60;
+/// The safety read's cadence while the listener is healthy (the
+/// script's `timeout 300`).
+const SAFETY_READ: Duration = Duration::from_secs(300);
+/// The cadence with no listener.
+const FALLBACK_POLL: Duration = Duration::from_secs(60);
+/// How long an event settles before the read. A plug emits a burst
+/// across several supplies, and this also caps the read rate at one a
+/// second, should a driver answer reads with events of its own.
+const SETTLE: Duration = Duration::from_secs(1);
 
 /// Which band fired last: the warn-once memory (the script's `warned`).
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -112,40 +113,25 @@ fn notice_notification(notice: Notice) -> Notification {
     }
 }
 
-/// Spawn one monitor generation: udevadm under `timeout`, its stdout
-/// lines pumped into `events` (one per `change` uevent), and when the
-/// stream ends one more send: the safety read. The child is reaped
-/// here too, so nothing lingers holding it. False means no udevadm.
-fn spawn_monitor(events: Sender<()>) -> bool {
-    let Ok(mut child) = Command::new("timeout")
-        .arg(MONITOR_LIFETIME_SECS.to_string())
-        .arg("udevadm")
-        .args(["monitor", "--kernel", "--subsystem-match=power_supply"])
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-    else {
-        return false;
-    };
-    let Some(stdout) = child.stdout.take() else {
-        let _ = child.kill();
-        let _ = child.wait();
-        return false;
-    };
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
-            // the script's case filter: only a change uevent is a
-            // reason to look
-            if line.contains("change") {
-                let _ = events.try_send(());
-            }
-        }
-        // the monitor died of old age (or otherwise): the death is
-        // the safety read, and the respawn below is the poll
-        let _ = events.try_send(());
-        let _ = child.wait();
-    });
-    true
+/// Wait for the next reason to read the battery: a settled uevent
+/// burst, or the safety read coming due. An error means the listener
+/// is no good and the caller should drop it.
+async fn next_wake(changes: &Changes, executor: &BackgroundExecutor) -> std::io::Result<()> {
+    let changed = smol::future::or(
+        async { changes.changed().await.map(|()| true) },
+        async {
+            executor.timer(SAFETY_READ).await;
+            Ok(false)
+        },
+    )
+    .await?;
+    if changed {
+        executor.timer(SETTLE).await;
+        // before the caller's read, not after it: an event that lands
+        // during the read must still wake the next pass
+        changes.drain()?;
+    }
+    Ok(())
 }
 
 /// Start the notifier. It holds no windows and pushes through the
@@ -154,11 +140,26 @@ fn spawn_monitor(events: Sender<()>) -> bool {
 /// count land regardless, and the loop dies only when the state does
 /// (the weak handle is the exit, the session's other loops' shape).
 pub fn run(state: &Entity<NotificationState>, cx: &mut App) {
-    let (events_tx, events_rx) = unbounded::<()>();
     let state = state.downgrade();
     cx.spawn(async move |cx| {
+        let executor = cx.background_executor().clone();
         let mut warned = Warned::default();
+        let mut changes: Option<Changes> = None;
+        // one line per outage, not one per retry
+        let mut reported = false;
         loop {
+            // listen before reading, so a change during the read
+            // queues instead of getting lost
+            if changes.is_none() {
+                match Changes::open("power_supply") {
+                    Ok(opened) => changes = Some(opened),
+                    Err(err) if !reported => {
+                        log::error!("battery: no uevent listener, polling instead: {err}");
+                        reported = true;
+                    }
+                    Err(_) => {}
+                }
+            }
             // the check first: the loop's first pass is the first read,
             // which is not an event. A session that opens at 12% on
             // battery warns now, not at the next capacity step the
@@ -175,21 +176,22 @@ pub fn run(state: &Entity<NotificationState>, cx: &mut App) {
                     break;
                 }
             }
-            // then the wait for the next excuse to look: one monitor
-            // generation's events, ending in its death (the safety
-            // read); or, with no udevadm, the fallback tick.
-            if spawn_monitor(events_tx.clone()) {
-                if events_rx.recv().await.is_err() {
-                    break;
+            let Some(listener) = &changes else {
+                executor.timer(FALLBACK_POLL).await;
+                continue;
+            };
+            match next_wake(listener, &executor).await {
+                Ok(()) => reported = false,
+                Err(err) => {
+                    if !reported {
+                        log::error!("battery: uevent listener failed, reopening: {err}");
+                        reported = true;
+                    }
+                    changes = None;
+                    // a listener that fails at once must not spin
+                    executor.timer(FALLBACK_POLL).await;
                 }
-            } else {
-                cx.background_executor()
-                    .timer(Duration::from_secs(FALLBACK_POLL_SECS))
-                    .await;
             }
-            // a uevent burst is one reading: drain what queued behind
-            // the wake before looking
-            while events_rx.try_recv().is_ok() {}
         }
     })
     .detach();

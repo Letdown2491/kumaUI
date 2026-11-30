@@ -37,6 +37,8 @@ functions (unit-tested) separate from the process spawns.
   the Wi-Fi panel's scan seam. The Bluetooth slice still polls
   (`bluetoothctl` per device); its per-device `info` spawns stay a known
   cost, skipped-for-unpaired risks panel correctness.
+- Update 2026-11-29, the battery notifier: its `udevadm monitor` is gone.
+  `uevent.rs` listens to the kernel's uevents on a netlink socket.
 - When the notification daemon and system tray arrive (they need zbus
   anyway), revisit this ADR: the poll readers sit behind an adapter seam
   (`sysmon.rs` readers), so a D-Bus adapter replaces the subprocess adapter
