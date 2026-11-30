@@ -23,6 +23,7 @@ Entries land with the change they describe; the next tag takes this section as i
 - A 12-hour or 24-hour choice under the calendar (click the clock). The bar, the lock screen, quiet hours, the night light schedule, and the Nostr activity times all follow it. It starts on 24-hour, so the night light schedule no longer shows AM and PM until you choose 12-hour. The login screen stays on 24-hour.
 - A Status widget that combines the network, volume, and battery in one button, which opens quick settings and replaces the quick settings button while it is on the bar. It shows when you are offline, when sound is muted, and when the battery is low. Scrolling over its volume icon changes the volume. The battery number always shows, and Icon and numbers adds the volume's. Add it on the Widgets page: existing bars do not change, and the separate widgets stay.
 - A quick settings panel, which the button at the end of the bar now opens instead of Settings. That button is now a sliders icon: a gear always means Settings. One click turns Wi-Fi, Bluetooth, Do Not Disturb, or the night light on or off, and the arrow beside each opens its list or options in the same panel. Below are the volume, brightness, and microphone sliders (the volume and microphone icons mute), the power profile, the battery, an All settings button, and the power options. Open it from a shortcut with `kuma-shell msg quick-settings`.
+- Use quick settings and Settings from the keyboard. Tab and the arrow keys move, with a clear outline, Enter or Space chooses, and Left and Right move a slider. In Settings, Right goes from the menu into the page. Reordering widgets and pins still needs the mouse.
 - The power options include Lock.
 - Choose which speakers, headphones, or microphone to use, from the arrow beside its slider in quick settings. The arrow shows when there is more than one.
 - A media panel: album art, a progress bar that seeks with a click, play/pause, next, and previous, and with several players open, a list to pick from (#137). A pick lasts until that player closes or a different one starts playing. Web album art loads over https only, while the panel is open, and is kept only in memory.
@@ -84,6 +85,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Escape closes a panel as soon as it opens, such as quick settings. Some panels needed a click first.
 - Changing the weather location no longer shows the old place's weather under the new name.
 - The Do Not Disturb button in quick settings follows quiet hours: it shows when they are on, and a click turns Do Not Disturb off until they end.
 - A long window title no longer pushes other widgets off the right side of the bar. It shortens first, and anything that still does not fit is cut off at the end.

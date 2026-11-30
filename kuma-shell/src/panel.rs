@@ -1260,13 +1260,23 @@ pub fn chrome(
             *last = Some(region_key);
         }
     }
+    let focus = crate::keys::panel_focus(window, cx);
     div()
         .id("panel-chrome")
+        .track_focus(&focus)
+        // only when nothing else has it: a click beside a text field
+        // leaves the field its typing
+        .on_mouse_down(gpui::MouseButton::Left, |_, window, _| window.prevent_default())
         .size_full()
         .relative()
-        .on_key_down(|event: &KeyDownEvent, _, cx| {
+        .on_key_down(|event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
                 close_panels(cx);
+            } else if is_open(&PanelKind::Settings, cx)
+                || is_open(&PanelKind::QuickSettings, cx)
+            {
+                // the rest have keys of their own, or text to type
+                crate::keys::navigate(event, window, cx);
             }
         })
         .map(|el| {

@@ -5,6 +5,8 @@
 //! empty state, and the header, so no panel grows its own dialect.
 
 use kuma_platform::design;
+
+use crate::keys::KeyTarget as _;
 use std::time::Duration;
 
 use gpui::prelude::*;
@@ -151,6 +153,7 @@ pub fn dropdown<V: 'static>(
                 }))
                 .cursor_pointer()
                 .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                .key_stop()
                 .on_click(toggle)
                 .child(
                     div()
@@ -202,6 +205,7 @@ pub fn dropdown<V: 'static>(
                                                 crate::theme::current().surface_hover,
                                             ))
                                         })
+                                        .key_stop()
                                         .on_click(move |event, window, app| {
                                             pick(event, window, app)
                                         })
@@ -301,6 +305,7 @@ pub fn back_header(title: &str, on_back: OnBack) -> Div {
                         .size(px(18.))
                         .text_color(rgb(theme.text)),
                 )
+                .key_stop()
                 .on_click(move |event, window, cx| on_back(event, window, cx)),
         )
         .child(div().flex_1().min_w_0().child(pane_header(title)))
@@ -396,6 +401,7 @@ pub fn rail_tab(
         .when(active, |el| el.bg(rgb(crate::theme::current().surface)))
         .hover(|el| el.bg(rgb(crate::theme::current().surface)))
         .tooltip(text_tooltip(label.into()))
+        .key_stop()
         .on_click(on_click)
         .child(
             gpui::svg()
@@ -486,6 +492,7 @@ pub fn button(
     };
     base.children(icon.map(|path| gpui::svg().path(path).size(px(11.)).text_color(rgb(glyph))))
         .child(label.to_string())
+        .key_stop()
         .on_click(on_click)
 }
 
@@ -514,6 +521,7 @@ pub fn icon_button(
         .text_color(rgb(rest))
         .hover(move |el| el.bg(rgb(crate::theme::current().surface)).text_color(rgb(hover)))
         .child(gpui::svg().path(icon).size(px(13.)).text_color(rgb(rest)))
+        .key_stop()
         .on_click(on_click)
 }
 

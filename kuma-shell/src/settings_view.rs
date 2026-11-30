@@ -8,6 +8,7 @@ use gpui::{
     Window, div, img, prelude::*, px, rgb, rgba,
 };
 
+use crate::keys::{Follow, KeyTarget as _};
 use crate::panel::PanelGeometry;
 use crate::panel_kit::{self as kit, ButtonVariant};
 use crate::settings::{
@@ -294,6 +295,10 @@ pub struct SettingsView {
     /// disk re-renders the page through this entity's notify.
     widgets: Entity<crate::widgets::CustomWidgets>,
     focus_handle: FocusHandle,
+    /// Around the open page, for a way into it from the menu.
+    page_focus: FocusHandle,
+    /// One for each page, which keeps its place.
+    follow: [Follow; Page::ALL.len()],
     geometry: PanelGeometry,
     page: Page,
     widgets_page: widgets_page::WidgetsPage,
@@ -342,6 +347,8 @@ impl SettingsView {
             settings,
             widgets,
             focus_handle,
+            page_focus: cx.focus_handle(),
+            follow: Default::default(),
             geometry,
             // reopen on the page a person left: the panel view is
             // rebuilt per open, the memory outlives it (the nostr
@@ -457,6 +464,7 @@ impl SettingsView {
                             .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().surface }))
                             .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text }))
                     })
+                    .key_stop()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings
                             .update(cx, |settings, cx| on_pick(settings, option, cx));
@@ -606,6 +614,7 @@ impl SettingsView {
                     .when(!on, |el| el.hover(|el| el.bg(rgb(crate::theme::current().surface))))
                     .tooltip(kit::text_tooltip(name.into()))
                     .child(shape)
+                    .key_stop()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings
                             .update(cx, |settings, cx| settings.toggle_corner(corner, cx));
@@ -1164,6 +1173,7 @@ impl SettingsView {
         let enabled = output.enabled;
         kit::setting_row("Enabled", crate::controls::toggle_switch(enabled))
             .cursor_pointer()
+            .key_stop()
             .on_click(cx.listener(move |this, _, _, cx| {
                 // backstop for a stale render: the card hides this row
                 // when switching the output off would blank the session,
@@ -1422,6 +1432,7 @@ impl SettingsView {
             crate::controls::toggle_switch(output.vrr_enabled),
         )
         .cursor_pointer()
+        .key_stop()
         .on_click(cx.listener(move |this, _, _, cx| {
             this.apply_display_pin(name.clone(), pin_now.clone(), cx);
         }))
@@ -1582,6 +1593,7 @@ impl SettingsView {
                     .text_color(rgb(crate::theme::current().accent))
                     .underline()
                     .cursor_pointer()
+                    .key_stop()
                     .on_click(|_, _, cx| kuma_platform::open::url(REPO_URL, cx))
                     .child(REPO_URL),
             )
@@ -1592,6 +1604,7 @@ impl SettingsView {
                     .text_color(rgb(crate::theme::current().accent))
                     .underline()
                     .cursor_pointer()
+                    .key_stop()
                     .on_click(|_, _, cx| kuma_platform::open::url(ISSUES_URL, cx))
                     .child(ISSUES_URL),
             )
@@ -1652,8 +1665,11 @@ impl SettingsView {
             .child(
                 div()
                     .id(toggle_id)
+                    .p(px(6.))
+                    .rounded(px(design::RADIUS_CONTROL))
                     .cursor_pointer()
                     .child(crate::controls::toggle_switch(enabled))
+                    .key_stop()
                     .on_click(move |_, _, cx| {
                         // toggling off is 0 (Off); on again revives the
                         // clock at its default
@@ -1682,7 +1698,7 @@ impl SettingsView {
                             .on_key_down(cx.listener(Self::num_edit_key))
                     })
                     .when(enabled, |el| {
-                        el.cursor_text().on_click(cx.listener(
+                        el.cursor_text().key_stop().on_click(cx.listener(
                             move |this, _, window, cx| {
                                 if this
                                     .num_edit
@@ -1761,7 +1777,12 @@ impl SettingsView {
         cx: &mut Context<Self>,
     ) {
         let key = event.keystroke.key.as_str();
-        if key == "enter" {
+        if crate::keys::is_arrow(&event.keystroke) {
+            cx.stop_propagation();
+            return;
+        }
+        // Tab goes on to move, with the number kept
+        if key == "enter" || key == "tab" {
             self.commit_num_edit(cx);
             return;
         }
@@ -1989,6 +2010,9 @@ impl SettingsView {
                         )
                     })
                     .when(!has_thumb, |el| el.bg(rgb(crate::theme::current().inset)))
+                    // the picture would cover the outline
+                    .key_target()
+                    .focus_visible(|el| el.border_color(rgb(crate::theme::current().text)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let name = name.clone();
                         this.settings
@@ -2042,6 +2066,14 @@ impl Render for SettingsView {
                             .text_color(color),
                     )
                     .child(page.label())
+                    .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "right" {
+                            this.page_focus.focus(window, cx);
+                            window.focus_next(cx);
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .key_stop()
                     .on_click(move |_, _, cx| choose_page(page, cx))
             }));
 
@@ -2051,6 +2083,7 @@ impl Render for SettingsView {
         let room = (tallest - 2. * design::SPACE_XL - PAGE_TITLE - design::SPACE_MD).max(200.);
         // a panel takes clicks only where it is, so pages with lists
         // that open over them keep all the room there is
+        let follow = self.follow[self.page as usize].clone();
         let page = match self.page {
             Page::Bar => self.bar_page(cx).flex_none().max_h(px(room)),
             Page::Widgets => self.widgets_page(room, cx),
@@ -2063,6 +2096,11 @@ impl Render for SettingsView {
             Page::Idle => self.idle_page(cx).flex_none().max_h(px(room)),
             Page::Backgrounds => self.backgrounds_page(cx).flex_none().h(px(room)),
             Page::About => self.about_page(cx).flex_none(),
+        };
+        let page = match self.page {
+            // its list scrolls inside it
+            Page::Widgets => page,
+            _ => follow.keep(page),
         };
         let content = div()
             .id("settings-panel")
@@ -2078,6 +2116,7 @@ impl Render for SettingsView {
                     .flex()
                     .flex_col()
                     .gap(px(design::SPACE_MD))
+                    .track_focus(&self.page_focus)
                     .child(kit::pane_header(self.page.label()).h(px(PAGE_TITLE)))
                     .child(page),
             );

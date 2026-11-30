@@ -2,11 +2,12 @@
 //! when.
 
 use gpui::{
-    Context, Entity, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Render,
+    Context, Entity, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Render,
     Window, div, prelude::*, px, rgb,
 };
 use kuma_platform::design;
 
+use crate::keys::KeyTarget as _;
 use crate::controls;
 use crate::panel_kit as kit;
 use crate::schedule::{End, Schedule};
@@ -153,6 +154,20 @@ impl Render for NightOptions {
                 // taller than the track it holds, so it is easy to grab
                 div()
                     .id("night-slider")
+                    .key_stop()
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                        if let Some(way) = crate::keys::slide(&event.keystroke) {
+                            this.settings.update(cx, |settings, cx| {
+                                // warmer, to the right, is fewer
+                                let kelvin = settings.night_light.kelvin;
+                                let kelvin = kelvin.saturating_add_signed(-100 * way);
+                                settings.set_night_light_kelvin(kelvin, cx);
+                            });
+                            cx.stop_propagation();
+                        }
+                    }))
+                    .rounded(px(design::RADIUS_CONTROL))
+                    .px(px(design::SPACE_SM))
                     .flex()
                     .items_center()
                     .h(px(28.))

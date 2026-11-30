@@ -4,13 +4,14 @@
 use std::sync::Arc;
 
 use gpui::{
-    ClickEvent, Context, DragMoveEvent, Entity, FontWeight, Render, SharedString, Stateful,
+    ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, FontWeight, Render, SharedString, Stateful,
     Window, div, img, prelude::*, px, rgb, svg,
 };
 use kuma_platform::design;
 
-use super::SettingsView;
+use super::{Page, SettingsView};
 use crate::imaging::IconImage;
+use crate::keys::{Follow, KeyTarget as _};
 use crate::panel_kit as kit;
 use crate::settings::{
     MODES_DATA, SECTIONS, Section, Settings, WIDGETS, WidgetConfig, WidgetKind, WidgetMode,
@@ -37,6 +38,10 @@ pub(super) struct WidgetsPage {
     /// The section being added to, and how far down the page its
     /// button was clicked.
     adding: Option<(Section, f32)>,
+    /// On the Add list while it is open, so that the next key goes
+    /// into it.
+    menu_focus: Option<FocusHandle>,
+    menu_follow: Follow,
     /// Where the page is on the screen, as last drawn.
     top: crate::controls::TrackStash,
 }
@@ -44,6 +49,7 @@ pub(super) struct WidgetsPage {
 impl WidgetsPage {
     pub(super) fn close_menu(&mut self) {
         self.adding = None;
+        self.menu_focus = None;
     }
 }
 
@@ -189,7 +195,7 @@ impl SettingsView {
             .collect();
         let sections = SECTIONS.map(|section| self.widget_section(section, cx));
         let top = self.widgets_page.top.clone();
-        let list = div()
+        let list = self.follow[Page::Widgets as usize].keep(div()
             .id("widgets-list")
             .size_full()
             .flex()
@@ -201,7 +207,7 @@ impl SettingsView {
             .when(!pool.is_empty(), |el| {
                 el.child(kit::card_title("Available to install"))
                     .children(pool.iter().map(|widget| self.pool_row(widget, cx)))
-            });
+            }));
         div()
             .id("page-widgets")
             .relative()
@@ -262,7 +268,11 @@ impl SettingsView {
                     .text_color(rgb(theme.accent)),
             )
             .child("Add")
-            .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+            .key_stop()
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                let focus = cx.focus_handle();
+                focus.focus(window, cx);
+                this.widgets_page.menu_focus = Some(focus);
                 let page = this.widgets_page.top.get().map_or(px(0.), |page| page.top());
                 let click = f32::from(event.position().y - page);
                 this.widgets_page.adding = Some((section, click));
@@ -360,6 +370,7 @@ impl SettingsView {
                     .size(px(16.))
                     .text_color(rgb(theme.text)),
             )
+            .key_stop()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.settings
                     .update(cx, |settings, cx| settings.remove(section, index, cx));
@@ -435,8 +446,19 @@ impl SettingsView {
         let rows: f32 = choices.iter().map(Choice::height).sum();
         let height = (rows.max(ADD_ROW) + 2. * design::SPACE_SM).min(ADD_MAX).min(page);
         let empty = choices.is_empty();
-        let list = div()
+        let list = self.widgets_page.menu_follow.keep(div()
             .id("add-menu")
+            .when_some(self.widgets_page.menu_focus.as_ref(), |el, focus| {
+                el.track_focus(focus)
+            })
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                // the list closes, and not the panel with it
+                if event.keystroke.key == "escape" {
+                    this.widgets_page.close_menu();
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
             .occlude()
             .absolute()
             .right_0()
@@ -483,21 +505,22 @@ impl SettingsView {
                                     .child(note)
                             })),
                     )
+                    .key_stop()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let widget = widget.clone();
                         this.settings
                             .update(cx, |settings, cx| settings.add(widget, section, cx));
-                        this.widgets_page.adding = None;
+                        this.widgets_page.close_menu();
                         cx.notify();
                     }))
-            }));
+            })));
         div()
             .id("add-menu-page")
             .absolute()
             .inset_0()
             .occlude()
             .on_click(cx.listener(|this, _, _, cx| {
-                this.widgets_page.adding = None;
+                this.widgets_page.close_menu();
                 cx.notify();
             }))
             .child(list)

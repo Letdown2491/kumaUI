@@ -2,6 +2,8 @@
 //! the toggle pill. Quick settings and the per-widget mini panels use these.
 
 use kuma_platform::design;
+
+use crate::keys::KeyTarget as _;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -161,6 +163,7 @@ pub fn toggle_row_with_note(
         .bg(rgb(crate::theme::current().surface))
         .cursor_pointer()
         .hover(|style| style.bg(rgb(crate::theme::current().surface_hover)))
+        .key_stop()
         .on_click(on_click)
         .child(
             svg()
@@ -223,6 +226,7 @@ pub fn segmented(
                             .hover(|el| el.bg(rgb(crate::theme::current().surface)))
                     }
                 })
+                .key_stop()
                 .on_click(move |_, window, cx| on_pick(index, window, cx))
                 .child(*option)
         }))
@@ -272,6 +276,7 @@ pub fn header_switch(
         .tooltip(crate::panel_kit::text_tooltip(
             if enabled { "Turn off" } else { "Turn on" }.into(),
         ))
+        .key_stop()
         .on_click(on_click)
         .child(toggle_switch(enabled))
 }

@@ -39,6 +39,11 @@ local patches, which should be recorded here.
   so the shell had no way to join a gpui display to the output names
   the session mirror (niri, sway) keys everything by; the per-output
   surfaces (#72) key their maps by that name.
+- `crates/gpui/src/window.rs` and `crates/gpui/src/elements/div.rs`:
+  `Window::focused_bounds()` says where the focused element was last
+  laid out. Focus handles do not know where they are, so a scrolling
+  list had no way to show the control that Tab moved to
+  (`kuma-shell/src/keys.rs`).
 - `crates/gpui/src/app.rs`: a `kuma-debug: slab REMOVE window` info line
   in the window drop path (debugging aid; grep-able in the shell's log).
 - `crates/gpui_linux/src/linux/wayland/window.rs`: a `closed` flag on

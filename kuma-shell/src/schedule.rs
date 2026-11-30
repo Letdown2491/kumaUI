@@ -5,6 +5,7 @@
 use gpui::{Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgb, svg};
 use kuma_platform::design;
 
+use crate::keys::KeyTarget as _;
 use crate::settings::format_time;
 
 const CHOICE: f32 = 32.;
@@ -141,6 +142,7 @@ impl Schedule {
                     .flex_none()
                     .text_color(rgb(theme.text_dim)),
             )
+            .key_stop()
             .on_click(cx.listener(move |this, _, _, cx| {
                 on_open(this, (!open).then_some(end), cx);
             }))
@@ -175,6 +177,7 @@ impl Schedule {
                         .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
                 }
             })
+            .key_stop()
             .on_click(on_click)
             .child(label)
     }

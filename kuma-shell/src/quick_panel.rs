@@ -5,12 +5,13 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use gpui::{
-    App, ClickEvent, Context, Div, Entity, FontWeight, MouseButton, MouseDownEvent,
+    App, ClickEvent, Context, Div, Entity, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent,
     MouseMoveEvent, Render, SharedString, Stateful, Task, Window, div, prelude::*, px, rgb, svg,
 };
 use kuma_platform::design;
 use log::error;
 
+use crate::keys::{Follow, KeyTarget as _};
 use crate::audio_devices::{self, AudioDevice, Direction};
 use crate::bluetooth_panel::BluetoothPanelView;
 use crate::controls;
@@ -134,6 +135,7 @@ pub struct QuickPanelView {
     asking: Option<PowerAct>,
     dragging: Option<(Slider, controls::TrackStash)>,
     devices: Vec<AudioDevice>,
+    follow: Follow,
     /// Choices still being made, and a count that moves as each starts
     /// and ends: a list read before or during one must not undo it on
     /// screen.
@@ -164,6 +166,7 @@ impl QuickPanelView {
             asking: None,
             dragging: None,
             devices: Vec::new(),
+            follow: Follow::default(),
             choosing: 0,
             chosen: 0,
             _devices: Self::watch_devices(cx),
@@ -275,6 +278,7 @@ impl QuickPanelView {
                 .cursor_pointer()
                 .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
                 .tooltip(kit::text_tooltip(format!("{verb} {name}").into()))
+                .key_stop()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.sysmon.update(cx, |sysmon, cx| match which {
                         Slider::Mic => sysmon.request_mic_toggle(cx),
@@ -289,13 +293,24 @@ impl QuickPanelView {
         div()
             .flex()
             .items_center()
-            .gap(px(design::SPACE_SM))
             .child(square)
             .child(
                 // taller than the track it holds, so it is easy to grab
                 div()
+                    .id(SharedString::from(format!("quick-{name}-slider")))
+                    .key_stop()
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                        if let Some(way) = crate::keys::slide(&event.keystroke) {
+                            let percent = (i32::from(percent) + 5 * way).clamp(0, 100);
+                            this.slide(which, percent as u8, cx);
+                            cx.stop_propagation();
+                        }
+                    }))
                     .flex_1()
                     .h(px(TARGET))
+                    // the gaps beside the track, for the outline
+                    .px(px(design::SPACE_SM))
+                    .rounded(px(design::RADIUS_CONTROL))
                     .flex()
                     .items_center()
                     .cursor_pointer()
@@ -334,12 +349,13 @@ impl QuickPanelView {
         if !several(Direction::Output) && !several(Direction::Input) {
             return None;
         }
+        let space = || div().w(px(TILE_ARROW)).ml(px(design::SPACE_SM)).flex_none();
         let (direction, label) = match which {
             Slider::Volume => (Direction::Output, "Choose where sound plays"),
             Slider::Mic => (Direction::Input, "Choose a microphone"),
-            Slider::Brightness => return Some(div().w(px(TILE_ARROW)).flex_none().into_any_element()),
+            Slider::Brightness => return Some(space().into_any_element()),
         };
-        let space = div().w(px(TILE_ARROW)).flex_none();
+        let space = space();
         if !several(direction) {
             return Some(space.into_any_element());
         }
@@ -360,6 +376,7 @@ impl QuickPanelView {
                         .size(px(16.))
                         .text_color(rgb(crate::theme::current().text)),
                 )
+                .key_stop()
                 .on_click(cx.listener(move |this, _, _, cx| this.go(Page::Sound(direction), cx)))
                 .into_any_element(),
         )
@@ -396,12 +413,13 @@ impl QuickPanelView {
                     .child(icon(kind))
                     .child(div().flex_1().min_w_0().child(device.name.clone()))
                     .when(current, |el| el.child(icon("icons/check.svg")))
+                    .key_stop()
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.choose_device(id, direction, cx)),
                     )
             })
             .collect();
-        page().child(kit::back_header(title, Self::back(cx))).child(
+        page().child(kit::back_header(title, Self::back(cx))).child(self.follow.keep(
             div()
                 .id("sound-devices")
                 .flex()
@@ -411,7 +429,7 @@ impl QuickPanelView {
                 .overflow_y_scroll()
                 .when(rows.is_empty(), |el| el.child(kit::card_note("No devices found.")))
                 .children(rows),
-        )
+        ))
     }
 
     fn tiles(&self, cx: &mut Context<Self>) -> Vec<Div> {
@@ -570,6 +588,7 @@ impl QuickPanelView {
                                 PowerProfile::Balanced => "Balanced",
                                 PowerProfile::Performance => "Performance",
                             })
+                            .key_stop()
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.sysmon.update(cx, |sysmon, cx| {
                                     sysmon.request_power_profile(profile, cx)
@@ -647,6 +666,7 @@ impl QuickPanelView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(crate::theme::current().text))
                             .child("All settings")
+                            .key_stop()
                             .on_click(|_, _, cx| {
                                 crate::panel::switch_panel(PanelKind::Settings, cx)
                             }),
@@ -654,6 +674,7 @@ impl QuickPanelView {
                     .child(
                         square_button("quick-power", "icons/power.svg")
                             .tooltip(kit::text_tooltip("Power options".into()))
+                            .key_stop()
                             .on_click(cx.listener(|this, _, _, cx| this.go(Page::Power, cx))),
                     ),
             )
@@ -697,6 +718,7 @@ impl QuickPanelView {
                 .text_color(rgb(theme.text))
                 .child(power_icon(act))
                 .child(act.label())
+                .key_stop()
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if act.asks() {
                         this.asking = Some(act);
@@ -792,6 +814,7 @@ impl QuickPanelView {
                             crate::theme::URGENT,
                             theme.accent_text,
                         )
+                        .key_stop()
                         .on_click(move |_, _, cx| act.run(cx)),
                     ),
             )
@@ -864,6 +887,14 @@ fn tile(
                 .min_w_0()
                 .h_full()
                 .pl(px(design::SPACE_MD))
+                .map(|el| {
+                    // the outline follows the corners
+                    if list.is_some() {
+                        el.rounded_l(px(design::RADIUS_INNER))
+                    } else {
+                        el.rounded(px(design::RADIUS_INNER))
+                    }
+                })
                 .flex()
                 .items_center()
                 .gap(px(design::SPACE_SM))
@@ -893,6 +924,7 @@ fn tile(
                                 .child(status),
                         ),
                 )
+                .key_stop()
                 .on_click(toggle),
         )
         .children(list.map(|(label, open)| {
@@ -900,6 +932,7 @@ fn tile(
                 .id(SharedString::from(format!("tile-{id}-list")))
                 .w(px(TILE_ARROW))
                 .h_full()
+                .rounded_r(px(design::RADIUS_INNER))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -914,6 +947,7 @@ fn tile(
                         .size(px(16.))
                         .text_color(rgb(fg)),
                 )
+                .key_stop()
                 .on_click(move |event, window, cx| open(event, window, cx))
         }))
 }

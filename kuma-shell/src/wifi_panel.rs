@@ -3,6 +3,7 @@ use gpui::{
     Context, Div, Entity, FocusHandle, Render, SharedString, Window, div, prelude::*, px, rgb, rgba,
 };
 
+use crate::keys::{Follow, KeyTarget as _};
 use crate::controls;
 use crate::panel_kit as kit;
 use crate::paste;
@@ -26,6 +27,7 @@ pub struct WifiPanelView {
     /// Bumped on every arm; a pending disarm timer only disarms the
     /// arm it was minted for.
     forget_arm: u64,
+    follow: Follow,
 }
 
 struct PasswordEdit {
@@ -48,6 +50,7 @@ impl WifiPanelView {
             geometry,
             sysmon,
             password: None,
+            follow: Follow::default(),
             armed_forget: None,
             forget_arm: 0,
         }
@@ -129,6 +132,10 @@ impl WifiPanelView {
                 // the panel chrome and close the whole panel with it
                 cx.stop_propagation();
             }
+            "up" | "down" | "left" | "right" => {
+                cx.stop_propagation();
+                return;
+            }
             "backspace" => {
                 edit.text.pop();
             }
@@ -209,13 +216,13 @@ impl WifiPanelView {
             }
         }
         if joins_blind {
-            row = row.on_click(cx.listener(move |this, _, _, cx| {
+            row = row.key_stop().on_click(cx.listener(move |this, _, _, cx| {
                 this.sysmon.update(cx, |sysmon, cx| {
                     sysmon.request_wifi_connect(ssid.clone(), None, cx)
                 });
             }));
         } else {
-            row = row.on_click(cx.listener(move |this, _, window, cx| {
+            row = row.key_stop().on_click(cx.listener(move |this, _, window, cx| {
                 if this
                     .password
                     .as_ref()
@@ -223,7 +230,8 @@ impl WifiPanelView {
                 {
                     return;
                 }
-                let focus = cx.focus_handle();
+                // Tab can leave it and come back
+                let focus = cx.focus_handle().tab_stop(true);
                 focus.focus(window, cx);
                 this.password = Some(PasswordEdit {
                     ssid: ssid.clone(),
@@ -523,7 +531,7 @@ impl Render for WifiPanelView {
             } else {
                 // ten rows visible, the rest scroll: a long list must
                 // not stretch the panel to the screen's edge
-                vec![div()
+                vec![self.follow.clone().keep(div()
                     .id("wifi-networks-list")
                     .flex()
                     .flex_col()
@@ -535,7 +543,7 @@ impl Render for WifiPanelView {
                             .iter()
                             .map(|point| self.ap_row(point, cx).into_any_element())
                             .collect::<Vec<_>>(),
-                    )
+                    ))
                     .into_any_element()]
             });
 

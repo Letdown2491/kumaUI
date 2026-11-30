@@ -1,6 +1,7 @@
 use kuma_platform::design;
 use gpui::{Context, Div, Entity, Render, Window, div, prelude::*, px, rgb, rgba};
 
+use crate::keys::{Follow, KeyTarget as _};
 use crate::controls;
 use crate::panel_kit as kit;
 use crate::sysmon::{BluetoothAct, BluetoothDevice, SysMon};
@@ -21,6 +22,7 @@ pub struct BluetoothPanelView {
     /// Bumped on every arm; a pending disarm timer only disarms the
     /// arm it was minted for.
     remove_arm: u64,
+    follow: Follow,
 }
 
 impl BluetoothPanelView {
@@ -38,6 +40,7 @@ impl BluetoothPanelView {
             sysmon,
             armed_remove: None,
             remove_arm: 0,
+            follow: Follow::default(),
         }
     }
 
@@ -142,6 +145,7 @@ impl BluetoothPanelView {
                             }),
                     ),
             )
+            .key_stop()
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.sysmon.update(cx, |sysmon, cx| {
                     sysmon.request_bluetooth_act(act, mac.clone(), cx)
@@ -319,7 +323,7 @@ impl Render for BluetoothPanelView {
             } else {
                 // about seven two-line rows visible, the rest scroll:
                 // the Wi-Fi list's cap
-                vec![div()
+                vec![self.follow.clone().keep(div()
                     .id("bluetooth-device-list")
                     .flex()
                     .flex_col()
@@ -332,7 +336,7 @@ impl Render for BluetoothPanelView {
                             .iter()
                             .map(|device| self.device_row(device, cx).into_any_element())
                             .collect::<Vec<_>>(),
-                    )
+                    ))
                     .into_any_element()]
             });
 
