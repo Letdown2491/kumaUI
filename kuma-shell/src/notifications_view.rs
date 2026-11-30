@@ -12,6 +12,7 @@ use gpui::{
     px, relative, rgb, rgba, size, svg,
 };
 
+use crate::dnd_options::{DndOptions, hours_label, quiet_hours};
 use crate::imaging::IconImage;
 use crate::notifications::{Notification, NotificationState, time_ago};
 use crate::panel::PanelGeometry;
@@ -388,17 +389,21 @@ pub struct NotificationsView {
     /// The app groups the panel expanded (the rest render collapsed,
     /// newest card visible): keyed by app name.
     expanded: std::collections::HashSet<String>,
+    settings: Entity<Settings>,
+    /// Do Not Disturb's options, while they show.
+    options: Option<Entity<DndOptions>>,
 }
 
 impl NotificationsView {
     pub fn new(
         state: Entity<NotificationState>,
-        _settings: Entity<Settings>,
+        settings: Entity<Settings>,
         _window: &mut Window,
         cx: &mut Context<Self>,
         geometry: PanelGeometry,
     ) -> Self {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
+        cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         // opening the panel is seeing the notifications, and its list
         // is where new ones show until it closes
         state.update(cx, |state, cx| state.panel_opened(cx));
@@ -410,6 +415,8 @@ impl NotificationsView {
             geometry,
             state,
             expanded: std::collections::HashSet::new(),
+            settings,
+            options: None,
         }
     }
 }
@@ -419,12 +426,9 @@ impl Render for NotificationsView {
         let notifications: Vec<Notification> = self.state.read(cx).notifications.clone();
         let state = self.state.read(cx);
         let dnd = state.dnd_effective();
-        let scheduled = state.scheduled;
-        let dnd_label = if scheduled {
-            "Do not disturb (quiet hours)"
-        } else {
-            "Do not disturb"
-        };
+        let settings = self.settings.read(cx);
+        let hours = quiet_hours(&settings.notifications)
+            .map(|hours| hours_label(hours, settings.clock.twelve_hour));
         let list = if notifications.is_empty() {
             kit::empty_state(
                 "icons/bell.svg",
@@ -469,15 +473,8 @@ impl Render for NotificationsView {
             .pb(px(12.))
             .gap_2()
             .child(header)
-            .child(crate::controls::toggle_row(
-                "dnd-toggle",
-                "icons/bell.svg",
-                dnd_label,
-                dnd,
-                cx.listener(|this, _, _, cx| {
-                    this.state.update(cx, |state, cx| state.toggle_dnd(cx));
-                }),
-            ))
+            .child(self.dnd_row(dnd, hours, cx))
+            .children(self.options.clone())
             .child(list);
 
         let view = cx.weak_entity();
@@ -493,6 +490,87 @@ impl Render for NotificationsView {
             });
         });
         crate::panel::chrome(self.geometry, window, cx, measured)
+    }
+}
+
+impl NotificationsView {
+    /// The switch, and beside it the arrow for its options.
+    fn dnd_row(&self, dnd: bool, hours: Option<String>, cx: &mut Context<Self>) -> Div {
+        let theme = crate::theme::current();
+        let open = self.options.is_some();
+        let switch = div()
+            .id("dnd-toggle")
+            .flex_1()
+            .min_w_0()
+            .min_h(px(48.))
+            .py(px(6.))
+            .pl_3p5()
+            .flex()
+            .items_center()
+            .gap_2()
+            .rounded(px(design::RADIUS_INNER))
+            .cursor_pointer()
+            .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+            .child(
+                svg()
+                    .path(if dnd { "icons/bell-off.svg" } else { "icons/bell.svg" })
+                    .size(px(16.))
+                    .flex_none()
+                    .text_color(rgb(theme.text)),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(design::TEXT_BODY))
+                    .text_color(rgb(theme.text))
+                    .child("Do not disturb")
+                    .children(hours.filter(|_| !open).map(|hours| {
+                        div()
+                            .text_size(px(design::TEXT_SMALL))
+                            .text_color(rgb(theme.text_dim))
+                            .child(format!("Quiet hours: {hours}"))
+                    })),
+            )
+            .child(div().pr(px(design::SPACE_SM)).child(crate::controls::toggle_switch(dnd)))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.state.update(cx, |state, cx| state.toggle_dnd(cx));
+            }));
+        let arrow = div()
+            .id("dnd-options")
+            .w(px(44.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(design::RADIUS_INNER))
+            .cursor_pointer()
+            .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+            .tooltip(kit::text_tooltip(
+                if open { "Hide options" } else { "Show options" }.into(),
+            ))
+            .child(
+                svg()
+                    .path(if open { "icons/arrow-up.svg" } else { "icons/arrow-down.svg" })
+                    .size(px(16.))
+                    .text_color(rgb(theme.text)),
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.options = match this.options {
+                    Some(_) => None,
+                    None => {
+                        let settings = this.settings.clone();
+                        Some(cx.new(|cx| DndOptions::new(settings, cx)))
+                    }
+                };
+                cx.notify();
+            }));
+        div()
+            .flex()
+            .rounded(px(design::RADIUS_INNER))
+            .bg(rgb(theme.surface))
+            .child(switch)
+            .child(arrow)
     }
 }
 

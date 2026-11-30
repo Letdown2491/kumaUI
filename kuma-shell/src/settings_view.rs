@@ -118,11 +118,8 @@ pub enum Page {
     Ordering,
     Dock,
     Displays,
-    Notifications,
     Idle,
     Backgrounds,
-    Weather,
-    NightLight,
     About,
 }
 
@@ -141,11 +138,8 @@ impl Page {
             Page::Ordering => "Ordering",
             Page::Dock => "Dock",
             Page::Displays => "Displays",
-            Page::Notifications => "Notifications",
             Page::Idle => "Idle",
             Page::Backgrounds => "Wallpapers",
-            Page::Weather => "Weather",
-            Page::NightLight => "Night Light",
             Page::About => "About",
         }
     }
@@ -157,11 +151,8 @@ impl Page {
             Page::Ordering => "icons/order.svg",
             Page::Dock => "icons/dock.svg",
             Page::Displays => "icons/monitor.svg",
-            Page::Notifications => "icons/bell.svg",
             Page::Idle => "icons/clock.svg",
             Page::Backgrounds => "icons/image.svg",
-            Page::Weather => "icons/cloud.svg",
-            Page::NightLight => "icons/moon.svg",
             Page::About => "icons/info.svg",
         }
     }
@@ -175,11 +166,8 @@ impl Page {
             Page::Ordering => "ordering",
             Page::Dock => "dock",
             Page::Displays => "displays",
-            Page::Notifications => "notifications",
             Page::Idle => "idle",
             Page::Backgrounds => "wallpapers",
-            Page::Weather => "weather",
-            Page::NightLight => "night-light",
             Page::About => "about",
         }
     }
@@ -188,18 +176,15 @@ impl Page {
         Page::ALL.into_iter().find(|page| page.name().eq_ignore_ascii_case(name))
     }
 
-    pub const ALL: [Page; 11] = [
+    pub const ALL: [Page; 8] = [
         Page::Bar,
         Page::Widgets,
         Page::Ordering,
         Page::Dock,
         Page::Displays,
-        // scripts/memory-probe.sh clicks Wallpapers, the eighth
-        Page::Notifications,
+        // scripts/memory-probe.sh clicks Wallpapers, the seventh
         Page::Idle,
         Page::Backgrounds,
-        Page::Weather,
-        Page::NightLight,
         Page::About,
     ];
 }
@@ -313,47 +298,12 @@ enum EditField {
     ScreenOff,
 }
 
-/// Which end of the quiet hours a list edits.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum QuietEnd {
-    From,
-    To,
-}
-
-/// The open weather location field: the typed text and its focus.
-/// Enter commits the query and starts the resolve.
-struct WeatherEdit {
-    text: String,
-    focus: FocusHandle,
-}
-
-/// A location resolve's state: working, or why it failed last try.
-enum WeatherResolve {
-    Working,
-    Failed(String),
-}
-
 /// An open idle edit: the digits typed so far and the field's focus.
 /// Nothing is written until Enter commits the whole number.
 struct NumEdit {
     which: EditField,
     text: String,
     focus: FocusHandle,
-}
-
-/// Which half of the window a dropdown edits.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum NightField {
-    Start,
-    End,
-}
-
-/// Which of the three dropdowns in a half.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum NightPart {
-    Hour,
-    Minute,
-    Meridiem,
 }
 
 pub struct SettingsView {
@@ -370,19 +320,6 @@ pub struct SettingsView {
     thumbs: HashMap<PathBuf, Option<Arc<RenderImage>>>,
     /// the idle field being edited, if any
     num_edit: Option<NumEdit>,
-    /// the weather location field, if open, and the resolve's state
-    weather_edit: Option<WeatherEdit>,
-    weather_resolve: Option<WeatherResolve>,
-    /// the open night light dropdown, if any
-    night_menu: Option<(NightField, NightPart)>,
-    /// the open quiet-hours list, if any
-    quiet_menu: Option<QuietEnd>,
-    /// The scheduled window the user left behind on the way to
-    /// Always, session-only: flipping back to Scheduled restores it
-    /// instead of the default span. The config stays clean (its
-    /// None/None already means always-on); this is the view's memory,
-    /// not a fourth config field.
-    night_last_window: Option<(String, String)>,
     /// the Displays page's probe: the outputs as last read, why the
     /// last read failed, and why the last store write failed. The
     /// probe is the page's truth; nothing here lives in kuma.toml.
@@ -433,11 +370,6 @@ impl SettingsView {
             drop_preview: None,
             thumbs: HashMap::new(),
             num_edit: None,
-            weather_edit: None,
-            weather_resolve: None,
-            night_menu: None,
-            quiet_menu: None,
-            night_last_window: None,
             displays: Vec::new(),
             displays_error: None,
             store_error: None,
@@ -545,135 +477,6 @@ impl SettingsView {
                             .update(cx, |settings, cx| on_pick(settings, option, cx));
                     }))
             }))
-    }
-
-    /// The DND section: the manual toggle as its own card like the
-    /// page's other toggles, with the quiet-hours schedule revealed
-    /// beneath it (the schedule toggle appears when DND is on, the
-    /// two end fields and the urgent pass-through when the schedule
-    /// is on; first switch-on seeds 22 to 7). Each end is a list of
-    /// hours, shown as the clock setting asks.
-    fn dnd_section(&mut self, cx: &mut Context<Self>) -> gpui::Div {
-        let notifications = self.settings.read(cx).notifications;
-        let dnd = notifications.dnd;
-        let enabled =
-            notifications.quiet_from.is_some() && notifications.quiet_to.is_some();
-        let from_row = self.quiet_time_row(
-            "From",
-            QuietEnd::From,
-            notifications.quiet_from,
-            cx,
-        );
-        let to_row = self.quiet_time_row(
-            "To",
-            QuietEnd::To,
-            notifications.quiet_to,
-            cx,
-        );
-        let settings = self.settings.clone();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(crate::controls::toggle_row(
-                "toggle-dnd",
-                "icons/bell.svg",
-                "Do not disturb",
-                dnd,
-                move |_, _, cx| {
-                    settings.update(cx, |settings, cx| {
-                        let dnd = !settings.notifications.dnd;
-                        settings.set_notifications_dnd(dnd, cx);
-                    });
-                },
-            ))
-            .when(dnd, |el| {
-                el.child({
-                    let settings = self.settings.clone();
-                    crate::controls::toggle_row(
-                        "toggle-quiet",
-                        "icons/moon.svg",
-                        "Schedule quiet hours",
-                        enabled,
-                        move |_, _, cx| {
-                            settings.update(cx, |settings, cx| {
-                                let on = !(settings.notifications.quiet_from.is_some()
-                                    && settings.notifications.quiet_to.is_some());
-                                let (from, to) = if on {
-                                    (Some(22), Some(7))
-                                } else {
-                                    (None, None)
-                                };
-                                settings.set_quiet_hours(from, to, cx);
-                            });
-                        },
-                    )
-                })
-            })
-            .when(dnd && enabled, |el| {
-                el.child(from_row)
-                    .child(to_row)
-                    .child({
-                        let settings = self.settings.clone();
-                        crate::controls::toggle_row(
-                            "toggle-quiet-urgent",
-                            "icons/shield-check.svg",
-                            "Let critical through",
-                            notifications.quiet_urgent,
-                            move |_, _, cx| {
-                                settings.update(cx, |settings, cx| {
-                                    let urgent = !settings.notifications.quiet_urgent;
-                                    settings.set_quiet_urgent(urgent, cx);
-                                });
-                            },
-                        )
-                    })
-            })
-    }
-
-    /// One quiet-hours end, picked from a list of whole hours.
-    fn quiet_time_row(
-        &mut self,
-        name: &str,
-        which: QuietEnd,
-        hour: Option<u8>,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        let twelve_hour = self.settings.read(cx).clock.twelve_hour;
-        let options: Vec<String> = (0..24)
-            .map(|hour| crate::settings::format_time(hour, 0, twelve_hour))
-            .collect();
-        let current = usize::from(hour.unwrap_or(0)).min(23);
-        let open = self.quiet_menu == Some(which);
-        let picker = kit::dropdown(
-            cx,
-            &format!("quiet-{which:?}"),
-            options[current].clone(),
-            options,
-            current,
-            open,
-            move |this: &mut Self, _, cx| {
-                this.quiet_menu = (this.quiet_menu != Some(which)).then_some(which);
-                cx.notify();
-            },
-            move |index, this: &mut Self, _, cx| {
-                this.quiet_menu = None;
-                this.settings.update(cx, |settings, cx| {
-                    let hour = Some(index as u8);
-                    let s = &settings.notifications;
-                    let (from, to) = match which {
-                        QuietEnd::From => (hour, s.quiet_to),
-                        QuietEnd::To => (s.quiet_from, hour),
-                    };
-                    settings.set_quiet_hours(from, to, cx);
-                });
-            },
-            |this: &mut Self, _, cx| {
-                this.quiet_menu = None;
-                cx.notify();
-            },
-        );
-        kit::setting_row(name, picker)
     }
 
     fn bar_page(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
@@ -1151,332 +954,6 @@ impl SettingsView {
                 },
             ))
             .children(pinned_apps)
-    }
-
-    /// The idle page: the three clauses of the idle contract, in
-    /// execution order. Each clock wears an on/off toggle and a
-    /// click-to-edit minute field; Enter or a click anywhere else
-    /// commits the whole number, nothing is written per keystroke.
-    /// The clocks are independent, never clamped, and a dim note says
-    /// when the order would surprise.
-    /// The night light page: the toggle, the temperature, and the
-    /// optional window ("HH:MM" each). The window rules are pinned in
-    /// settings.rs tests: start == end is the whole day, start > end
-    /// spans midnight.
-    /// The night light page: the toggle, the temperature, and the
-    /// optional window as dropdowns (hour, minute, and AM/PM on a
-    /// 12-hour clock). The
-    /// window rules are pinned in settings.rs tests: start == end is
-    /// the whole day, start > end spans midnight.
-    fn night_light_page(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        const TEMPS: [u32; 6] = [6500, 5000, 4000, 3400, 2700, 2500];
-        let config = self.settings.read(cx).night_light.clone();
-        let twelve_hour = self.settings.read(cx).clock.twelve_hour;
-        let settings_handle = self.settings.clone();
-
-        /// One dropdown of the trio, wired to the view's menu state
-        /// and the settings mutator.
-        fn time_dropdown(
-            this: &mut SettingsView,
-            which: NightField,
-            part: NightPart,
-            value: Option<&str>,
-            cx: &mut Context<SettingsView>,
-        ) -> gpui::Stateful<Div> {
-            let twelve_hour = this.settings.read(cx).clock.twelve_hour;
-            let (hour, minute, meridiem) = crate::settings::to_12h(value);
-            let (options, current): (Vec<String>, usize) = match part {
-                NightPart::Hour if !twelve_hour => (
-                    (0..24).map(|hour| format!("{hour:02}")).collect(),
-                    hour + 12 * meridiem,
-                ),
-                NightPart::Hour => (
-                    crate::settings::HOUR_CHOICES
-                        .iter()
-                        .map(|h| h.to_string())
-                        .collect(),
-                    hour,
-                ),
-                NightPart::Minute => (
-                    crate::settings::MINUTE_CHOICES
-                        .iter()
-                        .map(|m| m.to_string())
-                        .collect(),
-                    minute,
-                ),
-                NightPart::Meridiem => (
-                    crate::settings::MERIDIEM_CHOICES
-                        .iter()
-                        .map(|m| m.to_string())
-                        .collect(),
-                    meridiem,
-                ),
-            };
-            let label = options[current].clone();
-            let id = format!("night-{which:?}-{part:?}");
-            let open = this.night_menu == Some((which, part));
-            kit::dropdown(
-                cx,
-                &id,
-                label,
-                options,
-                current,
-                open,
-                // toggle
-                move |this: &mut SettingsView, _, cx| {
-                    this.night_menu =
-                        if this.night_menu == Some((which, part)) {
-                            None
-                        } else {
-                            Some((which, part))
-                        };
-                    cx.notify();
-                },
-                // pick: recompute this half's "HH:MM", keep the other
-                move |index, this: &mut SettingsView, _, cx| {
-                    this.night_menu = None;
-                    this.settings.update(cx, |settings, cx| {
-                        let s = &settings.night_light;
-                        let (hour, minute, meridiem) = crate::settings::to_12h(
-                            match which {
-                                NightField::Start => s.window_start.as_deref(),
-                                NightField::End => s.window_end.as_deref(),
-                            },
-                        );
-                        let (hour, minute, meridiem) = match part {
-                            NightPart::Hour if !twelve_hour => {
-                                (index % 12, minute, index / 12)
-                            }
-                            NightPart::Hour => (index, minute, meridiem),
-                            NightPart::Minute => (hour, index, meridiem),
-                            NightPart::Meridiem => (hour, minute, index),
-                        };
-                        let value = crate::settings::from_12h(hour, minute, meridiem);
-                        let (start, end) = match which {
-                            NightField::Start => (Some(value), s.window_end.clone()),
-                            NightField::End => (s.window_start.clone(), Some(value)),
-                        };
-                        settings.set_night_light_window(start, end, cx);
-                    });
-                },
-                // close
-                move |this: &mut SettingsView, _, cx| {
-                    this.night_menu = None;
-                    cx.notify();
-                },
-            )
-        }
-
-        let start = config.window_start.clone();
-        let end = config.window_end.clone();
-        let scheduled = start.is_some() && end.is_some();
-        let start_row = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(crate::theme::current().text))
-                    .child("From"),
-            )
-            .child(time_dropdown(
-                self, NightField::Start, NightPart::Hour, start.as_deref(), cx,
-            ))
-            .child(time_dropdown(
-                self, NightField::Start, NightPart::Minute, start.as_deref(), cx,
-            ))
-            .children(twelve_hour.then(|| {
-                time_dropdown(
-                    self, NightField::Start, NightPart::Meridiem, start.as_deref(), cx,
-                )
-            }));
-        let end_row = div()
-            .flex()
-            .items_center()
-            .gap_2()
-            .child(
-                div()
-                    .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(crate::theme::current().text))
-                    .child("To"),
-            )
-            .child(time_dropdown(
-                self, NightField::End, NightPart::Hour, end.as_deref(), cx,
-            ))
-            .child(time_dropdown(
-                self, NightField::End, NightPart::Minute, end.as_deref(), cx,
-            ))
-            .children(twelve_hour.then(|| {
-                time_dropdown(
-                    self, NightField::End, NightPart::Meridiem, end.as_deref(), cx,
-                )
-            }));
-
-        // The window card: one honest switch over the two states the
-        // backend always had, with the dropdowns dimmed but visible
-        // outside Scheduled (showing what Scheduled would start
-        // from) instead of the old implicit rule where a state the
-        // UI could not show did the work.
-        let shown_window = if scheduled {
-            (start.clone().unwrap_or_default(), end.clone().unwrap_or_default())
-        } else {
-            self.night_last_window
-                .clone()
-                .unwrap_or_else(|| {
-                    (
-                        crate::settings::NIGHT_DEFAULT_WINDOW.0.into(),
-                        crate::settings::NIGHT_DEFAULT_WINDOW.1.into(),
-                    )
-                })
-        };
-        let dim_time_chip = |value: &str| {
-            let text = crate::settings::parse_hhmm(value)
-                .map(|(hour, minute)| {
-                    crate::settings::format_time(hour, minute, twelve_hour)
-                })
-                .unwrap_or_default();
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child(text)
-        };
-        let window_card = if scheduled {
-            kit::card("night-light-window")
-                .child(kit::card_note(&format!(
-                    "Scheduled: only tint between these times. {} to {} spans midnight.",
-                    crate::settings::format_time(21, 0, twelve_hour),
-                    crate::settings::format_time(7, 0, twelve_hour),
-                )))
-                .child(start_row)
-                .child(end_row)
-        } else {
-            kit::card("night-light-window")
-                .child(kit::card_note(
-                    "Always: tint whenever night light is on, day and night.",
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .opacity(0.55)
-                        .child(
-                            div()
-                                .text_size(px(design::TEXT_BODY))
-                                .text_color(rgb(crate::theme::current().text_dim))
-                                .child("From"),
-                        )
-                        .child(dim_time_chip(&shown_window.0)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .opacity(0.55)
-                        .child(
-                            div()
-                                .text_size(px(design::TEXT_BODY))
-                                .text_color(rgb(crate::theme::current().text_dim))
-                                .child("To"),
-                        )
-                        .child(dim_time_chip(&shown_window.1)),
-                )
-        };
-
-        div()
-            .id("page-night-light")
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .overflow_y_scroll()
-            .child(crate::controls::toggle_row(
-                "night-light-toggle",
-                "icons/moon.svg",
-                "Night light",
-                config.enabled,
-                move |_, _, cx| {
-                    settings_handle.update(cx, |settings, cx| {
-                        settings.set_night_light_enabled(!settings.night_light.enabled, cx)
-                    });
-                },
-            ))
-            .child(kit::setting_row(
-                "Temperature",
-                self.segmented(
-                    "night-kelvin",
-                    &TEMPS,
-                    config.kelvin,
-                    |kelvin| format!("{kelvin}K"),
-                    |settings, kelvin, cx| settings.set_night_light_kelvin(kelvin, cx),
-                    cx,
-                ),
-            ))
-            .child(
-                kit::setting_row(
-                    "Schedule",
-                    self.night_schedule_segmented(scheduled, cx),
-                ),
-            )
-            .child(window_card)
-    }
-
-    /// The window card's Always/Scheduled switch, a hand-rolled pair
-    /// of the settings segmented's segments: the generic helper's
-    /// mutator sees only `Settings`, and the flip has to move the
-    /// window through the view's memory (leaving Scheduled stashes
-    /// it; returning to Scheduled restores it before the config
-    /// defaults get a say).
-    fn night_schedule_segmented(
-        &mut self,
-        scheduled: bool,
-        cx: &mut Context<Self>,
-    ) -> gpui::Stateful<Div> {
-        div()
-            .id("seg-night-schedule")
-            .flex()
-            .gap_0p5()
-            .p_0p5()
-            .rounded(px(design::RADIUS_CONTROL))
-            .bg(rgb(crate::theme::current().inset))
-            .children([false, true].iter().map(|&option| {
-                let active = option == scheduled;
-                div()
-                    .id(SharedString::from(format!("seg-night-schedule-{option}")))
-                    .px_2()
-                    .py_1()
-                    .rounded_sm()
-                    .text_size(px(design::TEXT_SMALL))
-                    .cursor_pointer()
-                    .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().inset }))
-                    .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text_dim }))
-                    .hover(|style| {
-                        style
-                            .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().surface }))
-                    })
-                    .tooltip(kit::text_tooltip(
-                        if option { "Scheduled" } else { "Always" }.into(),
-                    ))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if !option {
-                            // leaving Scheduled behind: remember its
-                            // window in memory, not in the config
-                            let night = &this.settings.read(cx).night_light;
-                            if let (Some(start), Some(end)) =
-                                (&night.window_start, &night.window_end)
-                            {
-                                this.night_last_window = Some((start.clone(), end.clone()));
-                            }
-                        }
-                        this.settings.update(cx, |settings, cx| {
-                            settings.set_night_light_scheduled(option, cx)
-                        });
-                        cx.notify();
-                    }))
-                    .child(if option { "Scheduled" } else { "Always" })
-            }))
     }
 
     /// The result of a displays probe, from the 2s tick or a one-shot
@@ -2130,234 +1607,6 @@ impl SettingsView {
                     .on_click(|_, _, cx| kuma_platform::open::url(ISSUES_URL, cx))
                     .child(ISSUES_URL),
             )
-    }
-
-    /// The weather page: the location query with its resolved match,
-    /// and the unit. Enter on the field commits the query and runs
-    /// the resolve; the coordinates cache into the settings so the
-    /// poll never geocodes.
-    fn weather_page(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
-        let weather = self.settings.read(cx).weather.clone();
-        let settings_handle = self.settings.clone();
-        let location_card = kit::card("weather-location")
-            .child(kit::card_title("Location"))
-            .child(
-                div()
-                    .text_size(px(design::TEXT_SMALL))
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .child("A city with its state, or a postal code."),
-            )
-            .child(
-                div()
-                    .id("weather-location-field")
-                    .when_some(
-                        self.weather_edit.as_ref().map(|edit| edit.focus.clone()),
-                        |el, focus| {
-                            el.track_focus(&focus)
-                                .on_key_down(cx.listener(Self::weather_key))
-                        },
-                    )
-                    .cursor_text()
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        if this.weather_edit.is_some() {
-                            return;
-                        }
-                        let focus = cx.focus_handle();
-                        focus.focus(window, cx);
-                        this.weather_edit = Some(WeatherEdit {
-                            // seeded with the committed query, so
-                            // backspace edits what is there
-                            text: this.settings.read(cx).weather.query.clone(),
-                            focus,
-                        });
-                        this.weather_resolve = None;
-                        cx.notify();
-                    }))
-                    .w_full()
-                    .px_3()
-                    .py_2()
-                    .rounded(px(design::RADIUS_CONTROL))
-                    .bg(rgb(crate::theme::current().inset))
-                    .border_1()
-                    .border_color(rgb(if self.weather_edit.is_some() {
-                        crate::theme::current().accent
-                    } else {
-                        crate::theme::current().divider
-                    }))
-                    .child(
-                        div()
-                            .text_size(px(design::TEXT_BODY))
-                            .text_color(rgb(if self.weather_edit.is_some() {
-                                crate::theme::current().text
-                            } else if weather.query.is_empty() {
-                                crate::theme::current().text_dim
-                            } else {
-                                crate::theme::current().text
-                            }))
-                            .when_some(
-                                self.weather_edit.as_ref().map(|edit| edit.text.clone()),
-                                |el, text| el.child(text),
-                            )
-                            .when(self.weather_edit.is_none(), |el| {
-                                el.child(if weather.query.is_empty() {
-                                    "Click to type a location".to_string()
-                                } else {
-                                    weather.query.clone()
-                                })
-                            }),
-                    ),
-            )
-            .children(match (&self.weather_resolve, &weather.resolved) {
-                (Some(WeatherResolve::Working), _) => {
-                    vec![div()
-                        .text_size(px(design::TEXT_SMALL))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .child("Resolving...")]
-                }
-                (Some(WeatherResolve::Failed(err)), _) => {
-                    vec![div()
-                        .text_size(px(design::TEXT_SMALL))
-                        .text_color(rgb(crate::theme::URGENT))
-                        .child(err.clone())]
-                }
-                (None, Some(resolved)) => vec![div()
-                    .text_size(px(design::TEXT_SMALL))
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .child(format!("Resolved: {}", resolved.label))],
-                (None, None) => vec![],
-            });
-        let fahrenheit = weather.fahrenheit;
-
-        div()
-            .id("page-weather")
-            .flex_1()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .overflow_y_scroll()
-            .on_mouse_down(
-                gpui::MouseButton::Left,
-                cx.listener(|this, _, _, cx| {
-                    // click-away closes the field without resolving
-                    if this.weather_edit.take().is_some() {
-                        cx.notify();
-                    }
-                }),
-            )
-            .child(location_card)
-            .child(crate::controls::toggle_row(
-                "weather-fahrenheit",
-                "icons/temp.svg",
-                "Fahrenheit",
-                fahrenheit,
-                move |_, _, cx| {
-                    settings_handle.update(cx, |settings, cx| {
-                        settings.set_weather_fahrenheit(!settings.weather.fahrenheit, cx);
-                    });
-                },
-            ))
-            .when(weather.resolved.is_none(), |el| {
-                el.child(
-                    div()
-                        .text_size(px(design::TEXT_SMALL))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .child(
-                            "The weather widget stays hidden until a location resolves.",
-                        ),
-                )
-            })
-    }
-
-    /// The weather field's keys: Enter commits (and starts the
-    /// resolve), backspace edits, plain characters type.
-    fn weather_key(&mut self, event: &gpui::KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let Some(edit) = self.weather_edit.as_mut() else {
-            return;
-        };
-        match event.keystroke.key.as_str() {
-            "enter" => {
-                let query = std::mem::take(&mut edit.text).trim().to_string();
-                self.weather_edit = None;
-                if query.is_empty() {
-                    self.settings.update(cx, |settings, cx| {
-                        settings.set_weather_location(String::new(), None, cx)
-                    });
-                    return;
-                }
-                self.weather_resolve = Some(WeatherResolve::Working);
-                cx.notify();
-                let query_text = query.clone();
-                cx.spawn(async move |this, cx| {
-                    let result =
-                        cx.background_spawn(async move { crate::weather::geolocate(&query) })
-                            .await;
-                    let _ = this.update(cx, |this, cx| {
-                        match result {
-                            Ok(resolved) => {
-                                this.weather_resolve = None;
-                                this.settings.update(cx, |settings, cx| {
-                                    settings.set_weather_location(query_text, Some(resolved), cx)
-                                });
-                            }
-                            Err(err) => {
-                                this.weather_resolve = Some(WeatherResolve::Failed(format!(
-                                    "Resolve failed: {err}"
-                                )));
-                            }
-                        }
-                        cx.notify();
-                    });
-                })
-                .detach();
-            }
-            "escape" => {
-                self.weather_edit = None;
-                // the field consumed the cancel: it must not bubble to
-                // the panel chrome and close the whole panel with it
-                cx.stop_propagation();
-                cx.notify();
-            }
-            "backspace" => {
-                edit.text.pop();
-                cx.notify();
-            }
-            "space" => {
-                edit.text.push(' ');
-                cx.notify();
-            }
-            // paste a location or a key: modified keys are shortcuts,
-            // not text, so the field needs its own arm for them
-            "v" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
-                if let Some(text) = crate::paste::pasted_text(cx) {
-                    edit.text.push_str(&text);
-                    cx.notify();
-                }
-            }
-            "u" if event.keystroke.modifiers.control || event.keystroke.modifiers.platform => {
-                if !edit.text.is_empty() {
-                    edit.text.clear();
-                    cx.notify();
-                }
-            }
-            // shift alone is a capital: the key name is the lowercase
-            // letter, the shift flag says to raise it. Control and alt
-            // stay shortcuts, not text.
-            other if other.chars().count() == 1
-                && (!event.keystroke.modifiers.modified()
-                    || (event.keystroke.modifiers.shift
-                        && !event.keystroke.modifiers.control
-                        && !event.keystroke.modifiers.alt
-                        && !event.keystroke.modifiers.platform)) =>
-            {
-                if event.keystroke.modifiers.shift {
-                    edit.text.push_str(&other.to_uppercase());
-                } else {
-                    edit.text.push_str(other);
-                }
-                cx.notify();
-            }
-            _ => {}
-        }
     }
 
 
@@ -3378,18 +2627,9 @@ impl Render for SettingsView {
             .when(self.page == Page::Displays, |el| {
                 el.child(self.displays_page(cx))
             })
-            .when(self.page == Page::Notifications, |el| {
-                el.child(self.dnd_section(cx))
-            })
             .when(self.page == Page::Idle, |el| el.child(self.idle_page(cx)))
             .when(self.page == Page::Backgrounds, |el| {
                 el.child(self.backgrounds_page(cx))
-            })
-            .when(self.page == Page::Weather, |el| {
-                el.child(self.weather_page(cx))
-            })
-            .when(self.page == Page::NightLight, |el| {
-                el.child(self.night_light_page(cx))
             })
             .when(self.page == Page::About, |el| el.child(self.about_page(cx)));
 

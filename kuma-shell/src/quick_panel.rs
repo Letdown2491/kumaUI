@@ -12,6 +12,9 @@ use log::error;
 
 use crate::bluetooth_panel::BluetoothPanelView;
 use crate::controls;
+use crate::dnd_options::{DndOptions, hours_label, quiet_hours};
+use crate::night_options::NightOptions;
+use crate::notifications::NotificationState;
 use crate::panel::{PanelGeometry, PanelKind};
 use crate::panel_kit as kit;
 use crate::settings::Settings;
@@ -21,6 +24,8 @@ use crate::wifi_panel::WifiPanelView;
 /// The square buttons, the slider rows, and the profile choices.
 const TARGET: f32 = 44.;
 const TILE: f32 = 64.;
+/// Narrow enough to leave "Do not disturb" its room.
+const TILE_ARROW: f32 = 36.;
 
 /// Whether the Wi-Fi list shows in the panel, for the scan's gate. It
 /// means something only while the panel is open: each open resets it.
@@ -38,6 +43,8 @@ enum Page {
     Main,
     Wifi(Entity<WifiPanelView>),
     Bluetooth(Entity<BluetoothPanelView>),
+    Dnd(Entity<DndOptions>),
+    NightLight(Entity<NightOptions>),
     Power,
 }
 
@@ -116,6 +123,7 @@ impl PowerAct {
 pub struct QuickPanelView {
     settings: Entity<Settings>,
     sysmon: Entity<SysMon>,
+    notifications: Entity<NotificationState>,
     geometry: PanelGeometry,
     page: Page,
     /// The power action waiting for its answer.
@@ -127,15 +135,18 @@ impl QuickPanelView {
     pub fn new(
         settings: Entity<Settings>,
         sysmon: Entity<SysMon>,
+        notifications: Entity<NotificationState>,
         cx: &mut Context<Self>,
         geometry: PanelGeometry,
     ) -> Self {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         cx.observe(&sysmon, |_, _, cx| cx.notify()).detach();
+        cx.observe(&notifications, |_, _, cx| cx.notify()).detach();
         cx.set_global(WifiListShown(false));
         Self {
             settings,
             sysmon,
+            notifications,
             geometry,
             page: Page::Main,
             asking: None,
@@ -263,9 +274,12 @@ impl QuickPanelView {
             .as_ref()
             .map(|state| (state.enabled, bluetooth_status(state)));
         let settings = self.settings.read(cx);
-        let notifications = settings.notifications;
-        let quiet_hours =
-            notifications.quiet_from.is_some() && notifications.quiet_to.is_some();
+        // what is in force now, quiet hours included
+        let dnd = self.notifications.read(cx).dnd_effective();
+        let hours = quiet_hours(&settings.notifications)
+            .map(|hours| hours_label(hours, settings.clock.twelve_hour));
+        let dnd_status =
+            hours.unwrap_or_else(|| if dnd { "On" } else { "Off" }.to_string());
         let night = (
             settings.night_light.enabled,
             settings.night_light.window_start.is_some()
@@ -325,15 +339,19 @@ impl QuickPanelView {
             "dnd",
             "icons/bell.svg",
             "Do not disturb",
-            on_status(notifications.dnd, quiet_hours, "Quiet hours").into(),
-            notifications.dnd,
+            dnd_status,
+            dnd,
             cx.listener(|this, _, _, cx| {
-                this.settings.update(cx, |settings, cx| {
-                    let dnd = !settings.notifications.dnd;
-                    settings.set_notifications_dnd(dnd, cx);
-                });
+                this.notifications.update(cx, |state, cx| state.toggle_dnd(cx));
             }),
-            None,
+            Some((
+                "Do not disturb options",
+                Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let settings = this.settings.clone();
+                    let options = cx.new(|cx| DndOptions::new(settings, cx));
+                    this.go(Page::Dnd(options), cx);
+                })),
+            )),
         ));
         tiles.push(tile(
             "night-light",
@@ -347,7 +365,14 @@ impl QuickPanelView {
                     settings.set_night_light_enabled(on, cx);
                 });
             }),
-            None,
+            Some((
+                "Night light options",
+                Box::new(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    let (settings, back) = (this.settings.clone(), Self::back(cx));
+                    let options = cx.new(|cx| NightOptions::new(settings, back, cx));
+                    this.go(Page::NightLight(options), cx);
+                })),
+            )),
         ));
         tiles
     }
@@ -479,6 +504,23 @@ impl QuickPanelView {
                             .on_click(cx.listener(|this, _, _, cx| this.go(Page::Power, cx))),
                     ),
             )
+    }
+
+    fn dnd_page(&self, options: Entity<DndOptions>, cx: &mut Context<Self>) -> Div {
+        let on = self.notifications.read(cx).dnd_effective();
+        page()
+            .child(
+                kit::back_header("Do not disturb", Self::back(cx)).child(
+                    controls::header_switch(
+                        "dnd-toggle",
+                        on,
+                        cx.listener(|this, _, _, cx| {
+                            this.notifications.update(cx, |state, cx| state.toggle_dnd(cx));
+                        }),
+                    ),
+                ),
+            )
+            .child(options)
     }
 
     fn power_page(&self, cx: &mut Context<Self>) -> Div {
@@ -703,7 +745,7 @@ fn tile(
         .children(list.map(|(label, open)| {
             div()
                 .id(SharedString::from(format!("tile-{id}-list")))
-                .w(px(TARGET))
+                .w(px(TILE_ARROW))
                 .h_full()
                 .flex_none()
                 .flex()
@@ -797,6 +839,8 @@ impl Render for QuickPanelView {
             Page::Main => self.main_page(cx),
             Page::Wifi(page) => div().child(page),
             Page::Bluetooth(page) => div().child(page),
+            Page::Dnd(options) => self.dnd_page(options, cx),
+            Page::NightLight(page) => div().child(page),
             Page::Power => self.power_page(cx),
         };
         let content = content

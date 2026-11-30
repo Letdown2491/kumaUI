@@ -1279,33 +1279,35 @@ impl ShellBar {
                 let state = self.weather.read(cx);
                 let weather_cfg = &self.settings.read(cx).weather;
                 let fahrenheit = weather_cfg.fahrenheit;
-                let _location = weather_cfg
-                    .resolved
-                    .as_ref()
-                    .map(|resolved| resolved.label.clone());
-                let stale = state.stale();
-                let color = if stale { crate::theme::current().text_dim } else { crate::theme::current().text };
-                // no location configured reads as a hidden widget until
-                // the settings page fills one in
-                let current = state.current.as_ref()?;
-                let text = match widget.mode {
-                    WidgetMode::Icon => None,
-                    WidgetMode::IconText => Some(
-                        WeatherState::format_temp(fahrenheit, current.temp_c)
-                            .trim_end_matches(['F', 'C'])
-                            .to_string(),
-                    ),
-                    WidgetMode::Text | WidgetMode::DateTime | WidgetMode::Time | WidgetMode::Date => {
-                        Some(WeatherState::format_temp(fahrenheit, current.temp_c))
+                // only weather gone old is dim: with no location yet,
+                // the cloud is there to be clicked
+                let dim = weather_cfg.resolved.is_some() && state.stale();
+                let color = if dim { crate::theme::current().text_dim } else { crate::theme::current().text };
+                let text = state.current.as_ref().and_then(|current| {
+                    let temp = WeatherState::format_temp(fahrenheit, current.temp_c);
+                    match widget.mode {
+                        WidgetMode::Icon => None,
+                        WidgetMode::IconText => {
+                            Some(temp.trim_end_matches(['F', 'C']).to_string())
+                        }
+                        WidgetMode::Text
+                        | WidgetMode::DateTime
+                        | WidgetMode::Time
+                        | WidgetMode::Date => Some(temp),
                     }
-                };
-                let (_, condition_icon) = WeatherState::condition(current.code);
+                });
+                // with nothing to say yet, there is always the icon
+                let mode = if text.is_some() { widget.mode } else { WidgetMode::Icon };
+                let condition_icon = state
+                    .current
+                    .as_ref()
+                    .map_or("icons/cloud.svg", |current| WeatherState::condition(current.code).1);
                 let weather_entity = self.weather.clone();
                 let settings_entity = self.settings.clone();
                 Some(
                     sys_widget(
                         kind,
-                        widget.mode,
+                        mode,
                         text,
                         color,
                         move |_: &SysMon, cx: &gpui::App| {
@@ -1326,8 +1328,13 @@ impl ShellBar {
                                     )
                                     .into()
                                 }
-                                (_, None) => "Weather: no location set".into(),
-                                (None, Some(_)) => "Weather: waiting for first read".into(),
+                                (_, None) => "Weather: choose a location".into(),
+                                (None, Some(resolved)) if state.failed => {
+                                    format!("{}: couldn't get the weather", resolved.label).into()
+                                }
+                                (None, Some(resolved)) => {
+                                    format!("{}: getting the weather", resolved.label).into()
+                                }
                             }
                         },
                         Some(WidgetIcon::Path(condition_icon)),

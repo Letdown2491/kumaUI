@@ -280,7 +280,6 @@ impl WidgetKind {
             WidgetKind::Vpn => Some("Shows when a VPN is set up"),
             WidgetKind::KeyboardLayout => Some("Shows with two or more keyboard layouts"),
             WidgetKind::Tray => Some("Shows when an app uses it"),
-            WidgetKind::Weather => Some("Shows when a location is set"),
             WidgetKind::Updates => Some("Shows when there are updates"),
             _ => None,
         }
@@ -695,43 +694,11 @@ pub fn format_time(hour: u32, minute: u32, twelve_hour: bool) -> String {
     format!("{}:{minute:02} {half}", HOUR_CHOICES[(hour % 12) as usize])
 }
 
-/// The dropdown trio's hour choices (12-hour clock).
-pub const HOUR_CHOICES: [&str; 12] = [
+/// The 12-hour clock's hours, by the 24-hour clock's hour modulo 12.
+const HOUR_CHOICES: [&str; 12] = [
     "12", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11",
 ];
-/// The dropdown trio's minute choices.
-pub const MINUTE_CHOICES: [&str; 4] = ["00", "15", "30", "45"];
-/// The dropdown trio's half-day choices.
-pub const MERIDIEM_CHOICES: [&str; 2] = ["AM", "PM"];
-
-/// "HH:MM" 24-hour to (hour choice index, minute choice index,
-/// meridiem choice index) for the dropdown trio. An absent or
-/// unparsable value lands on 12:00 AM by index.
-pub fn to_12h(text: Option<&str>) -> (usize, usize, usize) {
-    let Some((hour, minute)) = text.and_then(parse_hhmm) else {
-        return (0, 0, 0);
-    };
-    let pm = hour >= 12;
-    let hour12 = match hour % 12 {
-        0 => 0,
-        h => h,
-    };
-    (hour12 as usize, (minute / 15) as usize, usize::from(pm))
-}
-
-/// The dropdown trio's indices back to "HH:MM" 24-hour.
-pub fn from_12h(hour: usize, minute: usize, meridiem: usize) -> String {
-    let mut hour24 = match hour {
-        0 => 0, // "12" AM
-        h => h, // 1..=11 stay
-    };
-    if hour == 0 && meridiem == 1 {
-        hour24 = 12; // "12" PM is noon
-    } else if meridiem == 1 {
-        hour24 += 12;
-    }
-    format!("{hour24:02}:{}", MINUTE_CHOICES[minute.min(3)])
-}
+const MERIDIEM_CHOICES: [&str; 2] = ["AM", "PM"];
 
 /// The pinned schedule rule: `start == end` means the whole day,
 /// `start > end` spans midnight.
@@ -1721,6 +1688,12 @@ impl Settings {
         self.commit(cx);
     }
 
+    /// Show a temperature without saving it, while its slider moves.
+    pub fn preview_night_light_kelvin(&mut self, kelvin: u32, cx: &mut Context<Self>) {
+        self.night_light.kelvin = kelvin.clamp(2500, 6500);
+        cx.notify();
+    }
+
     /// Set the window ends as given. One end without the other is
     /// stored but stays inactive (window() needs both); an empty
     /// commit clears just the edited end.
@@ -2147,39 +2120,6 @@ mod tests {
         // a config from before the setting keeps its 24-hour clock
         let old: Settings = toml::from_str("").unwrap();
         assert!(!old.clock.twelve_hour);
-    }
-
-    #[test]
-    fn a_24_hour_choice_is_the_same_time() {
-        // the night light's single hour list stands for two of the trio
-        for hour in 0..24 {
-            let text = format!("{hour:02}:30");
-            let (h, m, pm) = to_12h(Some(&text));
-            assert_eq!(h + 12 * pm, hour);
-            assert_eq!(from_12h(hour % 12, m, hour / 12), text);
-        }
-    }
-
-    #[test]
-    fn twelve_hour_conversions_round_trip() {
-        // every "HH:MM" on the quarter hours survives the 12-hour
-        // dropdown trio's round trip
-        for hour in 0..24 {
-            for minute in [0, 15, 30, 45] {
-                let text = format!("{hour:02}:{minute:02}");
-                let (h, m, pm) = to_12h(Some(&text));
-                assert_eq!(from_12h(h, m, pm), text, "round trip {text}");
-            }
-        }
-        // edges: midnight is 12 AM, noon is 12 PM, 11 PM is 23:00
-        assert_eq!(from_12h(0, 0, 0), "00:00");
-        assert_eq!(from_12h(0, 0, 1), "12:00");
-        assert_eq!(from_12h(11, 3, 1), "23:45");
-        // an absent or unparsable value lands somewhere coherent
-        assert_eq!(to_12h(None), (0, 0, 0));
-        assert_eq!(to_12h(Some("garbage")), (0, 0, 0));
-        // off-grid minutes snap to the nearest quarter below
-        assert_eq!(to_12h(Some("21:37")), (9, 2, 1));
     }
 
     #[test]

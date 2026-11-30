@@ -373,7 +373,7 @@ impl PanelKind {
             PanelKind::TrayMenu => (280., 480., KeyboardInteractivity::OnDemand),
             PanelKind::Nostr => (560., 520., KeyboardInteractivity::OnDemand),
             // measured height refines this: the forecast strip sets it
-            PanelKind::Weather => (320., 240., KeyboardInteractivity::OnDemand),
+            PanelKind::Weather => (424., 240., KeyboardInteractivity::OnDemand),
             PanelKind::Wifi => (360., 320., KeyboardInteractivity::OnDemand),
             PanelKind::Bluetooth => (360., 320., KeyboardInteractivity::OnDemand),
             PanelKind::Updates => (560., 520., KeyboardInteractivity::OnDemand),
@@ -438,7 +438,13 @@ impl PanelKind {
                 .into(),
             PanelKind::QuickSettings => cx
                 .new(|cx| {
-                    crate::quick_panel::QuickPanelView::new(settings, sysmon, cx, geometry)
+                    crate::quick_panel::QuickPanelView::new(
+                        settings,
+                        sysmon,
+                        notifications,
+                        cx,
+                        geometry,
+                    )
                 })
                 .into(),
             PanelKind::Launcher => cx

@@ -1,112 +1,377 @@
-use kuma_platform::design;
-use gpui::{Context, Entity, Render, Window, div, prelude::*, px, rgb, rgba};
+//! The weather panel: the weather where you are, and choosing where
+//! that is.
 
+use std::rc::Rc;
+
+use gpui::{
+    ClickEvent, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, SharedString,
+    Task, Window, div, prelude::*, px, rgb, svg,
+};
+use kuma_platform::design;
+
+use crate::controls;
 use crate::panel_kit as kit;
 use crate::settings::Settings;
-use crate::weather::{Current, WeatherState};
+use crate::weather::{Current, Place, WeatherState, find_places};
 
-/// The weather panel: current conditions up top, the five-day strip
-/// under it. Clicking the bar widget opens it; the data is the slow
-/// snapshot, nothing here fetches.
+/// The field, its button, and the header's.
+const TARGET: f32 = 44.;
+
+enum Search {
+    Idle,
+    /// Dropping the task drops its answer, so only the newest search's
+    /// answer shows.
+    Working { _task: Task<()> },
+    Found(Vec<Place>),
+    Failed,
+}
+
 pub struct WeatherPanelView {
     geometry: crate::panel::PanelGeometry,
     weather: Entity<WeatherState>,
     settings: Entity<Settings>,
+    focus: FocusHandle,
+    /// Choosing a place or the units, over the weather.
+    changing: bool,
+    text: String,
+    search: Search,
 }
 
 impl WeatherPanelView {
     pub fn new(
         weather: Entity<WeatherState>,
         settings: Entity<Settings>,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
         geometry: crate::panel::PanelGeometry,
     ) -> Self {
         cx.observe(&weather, |_, _, cx| cx.notify()).detach();
+        cx.observe(&settings, |_, _, cx| cx.notify()).detach();
+        let focus = cx.focus_handle();
+        // ready to type into when there is no place yet
+        focus.focus(window, cx);
         Self {
             geometry,
             weather,
             settings,
+            focus,
+            changing: false,
+            text: String::new(),
+            search: Search::Idle,
         }
     }
 
-    fn current_block(&self, current: &Current, fahrenheit: bool, stale: bool) -> gpui::Div {
-        let (condition, icon) = WeatherState::condition(current.code);
-        let color = if stale { crate::theme::current().text_dim } else { crate::theme::current().text };
+    fn set_changing(&mut self, changing: bool, cx: &mut Context<Self>) {
+        self.changing = changing;
+        self.search = Search::Idle;
+        self.text = if changing {
+            self.settings.read(cx).weather.query.clone()
+        } else {
+            String::new()
+        };
+        cx.notify();
+    }
+
+    fn find(&mut self, cx: &mut Context<Self>) {
+        let query = self.text.trim().to_string();
+        if query.is_empty() || matches!(self.search, Search::Working { .. }) {
+            return;
+        }
+        let task = cx.spawn(async move |this, cx| {
+            let found = cx.background_spawn(async move { find_places(&query) }).await;
+            let _ = this.update(cx, |this, cx| {
+                this.search = match found {
+                    Ok(places) => Search::Found(places),
+                    Err(err) => {
+                        log::info!("place search failed: {err:#}");
+                        Search::Failed
+                    }
+                };
+                cx.notify();
+            });
+        });
+        self.search = Search::Working { _task: task };
+        cx.notify();
+    }
+
+    fn choose(&mut self, place: Place, cx: &mut Context<Self>) {
+        let query = self.text.trim().to_string();
+        self.settings.update(cx, |settings, cx| {
+            settings.set_weather_location(query, Some(place.location), cx);
+        });
+        self.set_changing(false, cx);
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if !self.changing && self.settings.read(cx).weather.resolved.is_some() {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "enter" => {
+                // Enter on the only match takes it
+                match &self.search {
+                    Search::Found(places) if places.len() == 1 => {
+                        let place = places[0].clone();
+                        self.choose(place, cx);
+                    }
+                    _ => self.find(cx),
+                }
+            }
+            // back to the weather, rather than closing the panel
+            "escape" if self.changing => {
+                self.set_changing(false, cx);
+                cx.stop_propagation();
+            }
+            _ => {
+                if crate::typing::edit(&mut self.text, &event.keystroke, cx) {
+                    // what was found was for other text
+                    self.search = Search::Idle;
+                    cx.notify();
+                }
+            }
+        }
+    }
+
+    fn search_field(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = crate::theme::current();
+        let focused = self.focus.is_focused(window);
+        // a long search shows its end, where the typing is
+        let long = kit::text_width(&self.text, design::TEXT_BODY, window) > 200.;
+        let field = div()
+            .id("weather-field")
+            .flex_1()
+            .min_w_0()
+            .h(px(TARGET))
+            .px(px(design::SPACE_MD))
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .when(long, |el| el.justify_end())
+            .rounded(px(design::RADIUS_CONTROL))
+            .bg(rgb(theme.inset))
+            .border_2()
+            .border_color(rgb(if focused { theme.accent } else { theme.divider }))
+            .cursor_text()
+            .text_size(px(design::TEXT_BODY))
+            .text_color(rgb(theme.text))
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.focus.focus(window, cx);
+                cx.notify();
+            }))
+            .child(div().flex_none().whitespace_nowrap().child(self.text.clone()))
+            .when(focused, |el| {
+                el.child(div().flex_none().w(px(1.)).h(px(18.)).bg(rgb(theme.accent)))
+            })
+            .when(self.text.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .text_color(rgb(theme.text_dim))
+                        .child("City or postal code"),
+                )
+            });
+        let button = div()
+            .id("weather-search")
+            .flex_none()
+            .h(px(TARGET))
+            .px(px(design::SPACE_LG))
+            .flex()
+            .items_center()
+            .gap(px(design::SPACE_SM))
+            .rounded(px(design::RADIUS_CONTROL))
+            .bg(rgb(theme.accent))
+            .text_size(px(design::TEXT_BODY))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(theme.accent_text))
+            .cursor_pointer()
+            .child(
+                svg()
+                    .path("icons/search.svg")
+                    .size(px(16.))
+                    .flex_none()
+                    .text_color(rgb(theme.accent_text)),
+            )
+            .child("Search")
+            .on_click(cx.listener(|this, _, _, cx| this.find(cx)));
+        div()
+            .flex()
+            .gap(px(design::SPACE_SM))
+            .child(field)
+            .child(button)
+    }
+
+    /// Under the field: the units, or how the search went.
+    fn under_field(&self, fahrenheit: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let theme = crate::theme::current();
+        let say = |text: &'static str| {
+            div()
+                .text_size(px(design::TEXT_BODY))
+                .text_color(rgb(theme.text))
+                .child(text)
+                .into_any_element()
+        };
+        match &self.search {
+            Search::Idle => {
+                let settings = self.settings.clone();
+                kit::setting_row(
+                    "Units",
+                    controls::segmented(
+                        "weather-units",
+                        &["°F", "°C"],
+                        usize::from(!fahrenheit),
+                        move |index, _, cx| {
+                            settings.update(cx, |settings, cx| {
+                                settings.set_weather_fahrenheit(index == 0, cx);
+                            });
+                        },
+                    ),
+                )
+                .into_any_element()
+            }
+            Search::Working { .. } => say("Searching…"),
+            Search::Failed => say("Couldn't search. Check your connection and try again."),
+            Search::Found(places) if places.is_empty() => {
+                say("No places found. Check the spelling, or add the state or country.")
+            }
+            Search::Found(places) => div()
+                .flex()
+                .flex_col()
+                .p(px(design::SPACE_XS))
+                .rounded(px(design::RADIUS_INNER))
+                .bg(rgb(theme.surface))
+                .children(places.iter().enumerate().map(|(index, place)| {
+                    let chosen = place.clone();
+                    div()
+                        .id(SharedString::from(format!("place-{index}")))
+                        .h(px(52.))
+                        .px(px(design::SPACE_MD))
+                        .flex()
+                        .items_center()
+                        .gap(px(design::SPACE_MD))
+                        .rounded(px(design::RADIUS_CONTROL))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                        .child(pin_icon())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(px(design::TEXT_BODY))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme.text))
+                                        .truncate()
+                                        .child(place.location.label.clone()),
+                                )
+                                .when(!place.detail.is_empty(), |el| {
+                                    el.child(
+                                        div()
+                                            .text_size(px(design::TEXT_SMALL))
+                                            .text_color(rgb(theme.text_dim))
+                                            .truncate()
+                                            .child(place.detail.clone()),
+                                    )
+                                }),
+                        )
+                        .on_click(
+                            cx.listener(move |this, _, _, cx| this.choose(chosen.clone(), cx)),
+                        )
+                }))
+                .into_any_element(),
+        }
+    }
+
+    fn header(&self, label: String, cx: &mut Context<Self>) -> gpui::Div {
+        let theme = crate::theme::current();
         div()
             .flex()
             .items_center()
-            .gap_3()
+            .gap(px(design::SPACE_SM))
+            .child(pin_icon())
+            .child(div().flex_1().min_w_0().child(kit::pane_header(&label)))
             .child(
                 div()
+                    .id("weather-change")
+                    .size(px(TARGET))
+                    .flex_none()
                     .flex()
-                    .flex_col()
-                    .gap_0p5()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(design::RADIUS_INNER))
+                    .bg(rgb(theme.surface))
+                    .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                    .cursor_pointer()
+                    .tooltip(kit::text_tooltip("Change location or units".into()))
                     .child(
-                        div()
-                            .text_size(px(34.))
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(color))
-                            .child(WeatherState::format_temp(fahrenheit, current.temp_c)),
+                        svg()
+                            .path("icons/pencil.svg")
+                            .size(px(16.))
+                            .text_color(rgb(theme.text)),
                     )
-                    .child(
-                        div()
-                            .text_size(px(design::TEXT_BODY))
-                            .text_color(rgb(crate::theme::current().text_dim))
-                            .child(format!(
-                                "Feels like {} / {}",
-                                WeatherState::format_temp(fahrenheit, current.feels_c),
-                                condition
-                            )),
-                    ),
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.focus.focus(window, cx);
+                        this.set_changing(true, cx);
+                    })),
+            )
+    }
+
+    fn current_block(&self, current: &Current, fahrenheit: bool, stale: bool) -> gpui::Div {
+        let theme = crate::theme::current();
+        let (condition, icon) = WeatherState::condition(current.code);
+        let (color, icon_color) = if stale {
+            (theme.text_dim, theme.text_dim)
+        } else {
+            (theme.text, theme.accent)
+        };
+        let temp = |celsius| WeatherState::format_temp(fahrenheit, celsius);
+        div()
+            .p(px(design::SPACE_LG))
+            .flex()
+            .items_center()
+            .gap(px(design::SPACE_LG))
+            .rounded(px(design::RADIUS_INNER))
+            .bg(rgb(theme.surface))
+            .text_size(px(design::TEXT_BODY))
+            .text_color(rgb(color))
+            .child(
+                svg()
+                    .path(icon)
+                    .size(px(48.))
+                    .flex_none()
+                    .text_color(rgb(icon_color)),
             )
             .child(
                 div()
                     .flex_1()
-                    .flex()
-                    .justify_end()
-                    .child(gpui::svg().path(icon).size(px(40.)).text_color(rgb(color))),
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_size(px(32.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(temp(current.temp_c)),
+                    )
+                    .child(format!("{condition}, feels like {}", temp(current.feels_c))),
             )
-    }
-
-    fn stat_row(&self, current: &Current, fahrenheit: bool) -> gpui::Div {
-        div()
-            .flex()
-            .gap_2()
-            .child(kit::card("weather-today").flex_1().child(
+            .child(
                 div()
+                    .flex_none()
                     .flex()
                     .flex_col()
-                    .gap_0p5()
-                    .py_1p5()
-                    .px_2()
-                    .child(kit::card_note("Today"))
+                    .items_end()
+                    .gap(px(design::SPACE_XS))
+                    .child(format!("{} / {}", temp(current.hi_c), temp(current.lo_c)))
                     .child(
                         div()
-                            .text_size(px(design::TEXT_HEADING))
-                            .text_color(rgb(crate::theme::current().text))
+                            .text_size(px(design::TEXT_SMALL))
+                            .text_color(rgb(theme.text_dim))
                             .child(format!(
-                                "{} / {}",
-                                WeatherState::format_temp(fahrenheit, current.hi_c),
-                                WeatherState::format_temp(fahrenheit, current.lo_c)
+                                "Wind {}",
+                                WeatherState::format_wind(fahrenheit, current.wind_kph)
                             )),
-                    ),
-            ))
-            .child(kit::card("weather-wind").flex_1().child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_0p5()
-                    .py_1p5()
-                    .px_2()
-                    .child(kit::card_note("Wind"))
-                    .child(
-                        div()
-                            .text_size(px(design::TEXT_HEADING))
-                            .text_color(rgb(crate::theme::current().text))
-                            .child(format!("{:.0} km/h", current.wind_kph)),
-                    ),
-            ))
+                    )
+                    .when(stale, |el| el.child("Out of date")),
+            )
     }
 
     fn forecast_strip(
@@ -118,8 +383,7 @@ impl WeatherPanelView {
         let color = if stale { crate::theme::current().text_dim } else { crate::theme::current().text };
         div()
             .flex()
-            .justify_between()
-            .gap_1()
+            .gap(px(design::SPACE_SM))
             .children(forecast.iter().enumerate().map(|(index, day)| {
                 let (_, icon) = WeatherState::condition(day.code);
                 let name = if index == 0 {
@@ -128,25 +392,26 @@ impl WeatherPanelView {
                     day.day.clone()
                 };
                 div()
-                    .id(gpui::SharedString::from(format!("forecast-{index}")))
+                    .id(SharedString::from(format!("forecast-{index}")))
                     .flex()
                     .flex_col()
                     .items_center()
                     .gap_1()
                     .flex_1()
-                    .py_1p5()
-                    .rounded(px(design::RADIUS_CONTROL))
-                    .bg(rgb(crate::theme::current().inset))
+                    .py(px(10.))
+                    .rounded(px(design::RADIUS_INNER))
+                    .bg(rgb(crate::theme::current().surface))
                     .child(
                         div()
                             .text_size(px(design::TEXT_SMALL))
                             .text_color(rgb(crate::theme::current().text_dim))
                             .child(name),
                     )
-                    .child(gpui::svg().path(icon).size(px(18.)).text_color(rgb(color)))
+                    .child(svg().path(icon).size(px(18.)).text_color(rgb(color)))
                     .child(
                         div()
                             .text_size(px(design::TEXT_SMALL))
+                            .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(crate::theme::current().text))
                             .child(WeatherState::format_temp(fahrenheit, day.hi_c)),
                     )
@@ -168,59 +433,56 @@ impl WeatherPanelView {
 
 impl Render for WeatherPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let fahrenheit = self.settings.read(cx).weather.fahrenheit;
-        let location = self
-            .settings
-            .read(cx)
-            .weather
-            .resolved
-            .as_ref()
-            .map(|resolved| resolved.label.clone());
-        let weather = self.weather.read(cx);
-        let stale = weather.stale();
-
-        let content = div()
+        let config = self.settings.read(cx).weather.clone();
+        let fahrenheit = config.fahrenheit;
+        let page = div()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key))
             .flex()
             .flex_col()
-            .pt(px(10.))
-            .px(px(16.))
-            .pb(px(12.))
-            .gap_2p5()
-            .child(kit::pane_header(
-                location.as_deref().unwrap_or("Weather").to_string().as_str(),
-            ))
-            .children(match (&weather.current, location) {
-                (Some(current), Some(_)) => {
-                    let current = current.clone();
-                    let forecast = weather.forecast.clone();
-                    vec![
-                        self.current_block(&current, fahrenheit, stale)
-                            .into_any_element(),
-                        self.stat_row(&current, fahrenheit).into_any_element(),
-                        div()
-                            .h(px(1.))
-                            .w_full()
-                            .bg(rgba(crate::theme::current().divider_soft))
-                            .into_any_element(),
-                        self.forecast_strip(&forecast, fahrenheit, stale)
-                            .into_any_element(),
-                    ]
-                }
-                (Some(_), None) | (None, None) => vec![kit::empty_state(
-                    "icons/cloud.svg",
-                    "No location set",
-                    "Set one on the Weather page in settings",
+            .p(px(design::SPACE_XL))
+            .gap(px(design::SPACE_LG));
+        let content = match config.resolved {
+            None => page
+                .child(kit::pane_header("Weather"))
+                .child(
+                    div()
+                        .text_size(px(design::TEXT_BODY))
+                        .text_color(rgb(crate::theme::current().text))
+                        .child("Choose a location to see its weather."),
                 )
-                .into_any_element()],
-                (None, Some(_)) => {
-                    vec![kit::empty_state(
+                .child(self.search_field(window, cx))
+                .child(self.under_field(fahrenheit, cx)),
+            Some(_) if self.changing => {
+                let view = cx.weak_entity();
+                let back: kit::OnBack = Rc::new(move |_: &ClickEvent, _, cx| {
+                    let _ = view.update(cx, |this, cx| this.set_changing(false, cx));
+                });
+                page.child(kit::back_header("Location and units", back))
+                    .child(self.search_field(window, cx))
+                    .child(self.under_field(fahrenheit, cx))
+            }
+            Some(place) => {
+                let page = page.child(self.header(place.label, cx));
+                let weather = self.weather.read(cx);
+                let stale = weather.stale();
+                match &weather.current {
+                    Some(current) => page
+                        .child(self.current_block(current, fahrenheit, stale))
+                        .child(self.forecast_strip(&weather.forecast, fahrenheit, stale)),
+                    None if weather.failed => page.child(kit::empty_state(
                         "icons/cloud.svg",
-                        stale_label(stale),
-                        "Waiting on the next poll",
-                    )
-                    .into_any_element()]
+                        "Couldn't get the weather",
+                        "It will try again within 15 minutes",
+                    )),
+                    None => page.child(kit::empty_state(
+                        "icons/cloud.svg",
+                        "Getting the weather",
+                        "This takes a few seconds",
+                    )),
                 }
-            });
+            }
+        };
 
         // measured-panel flow: the content height refines the panel
         // height; the surface itself is never resized (it spans the
@@ -242,10 +504,10 @@ impl Render for WeatherPanelView {
     }
 }
 
-fn stale_label(stale: bool) -> &'static str {
-    if stale {
-        "Weather data is stale"
-    } else {
-        "Loading weather"
-    }
+fn pin_icon() -> gpui::Svg {
+    svg()
+        .path("icons/pin.svg")
+        .size(px(18.))
+        .flex_none()
+        .text_color(rgb(crate::theme::current().text))
 }

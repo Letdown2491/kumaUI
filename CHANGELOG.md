@@ -15,14 +15,14 @@ Entries land with the change they describe; the next tag takes this section as i
 - The Dock page also sets which screens the dock is on, whether it shows windows from every workspace or only the current one, and whether it has the launcher button. If none of the chosen screens is connected, the dock is on all of them.
 - Pinned apps, on the Dock page: drag to reorder them, or remove them, including ones that are not installed.
 - Dock settings, in the menu for the dock's launcher button or an empty part of the dock, opens the Dock page.
-- `kuma-shell msg settings <page>` opens Settings on a page, for keyboard shortcuts: `bar`, `widgets`, `ordering`, `dock`, `displays`, `notifications`, `idle`, `wallpapers`, `weather`, `night-light`, or `about`. If Settings is open on another page, it switches to that one, and if it is already there, it closes. `kuma-shell msg settings` works as before.
+- `kuma-shell msg settings <page>` opens Settings on a page, for keyboard shortcuts: `bar`, `widgets`, `ordering`, `dock`, `displays`, `idle`, `wallpapers`, or `about`. If Settings is open on another page, it switches to that one, and if it is already there, it closes. `kuma-shell msg settings` works as before.
 - In the dock, middle-click opens a new window, scrolling switches between an app's windows, and a red dot marks an app that wants attention.
 - A System widget that combines CPU, memory, temperature, and disk. It is one icon until something needs attention, then says what, such as "Memory 93%". CPU, memory, and disk warn after 10 seconds at 90% or more, and clear at 85% or less. The CPU temperature warns a little below the limit its sensor names, or at 90°C when it names none, and clears 5°C lower. Choose icon+text on the Widgets page to always show the CPU and memory numbers. A click opens one panel for all four, with any problem at the top and a button for the system monitor when it is installed. Add it on the Widgets page: existing bars do not change, and the separate widgets stay.
 - The quick settings button at the end of the bar can be turned off, on the Bar page in Settings. It stays on until you turn it off. Without it, `kuma-shell msg quick-settings` opens the panel.
 - Attach panels to bar and dock, on the Bar page in Settings. It is on by default, which keeps today's look. Off, the dock, panels, and dock menus are cards with four rounded corners and a small gap around them.
 - A 12-hour or 24-hour choice under the calendar (click the clock). The bar, the lock screen, quiet hours, the night light schedule, and the Nostr activity times all follow it. It starts on 24-hour, so the night light schedule no longer shows AM and PM until you choose 12-hour. The login screen stays on 24-hour.
 - A Status widget that combines the network, volume, and battery in one button, which opens quick settings and replaces the quick settings button while it is on the bar. It shows when you are offline, when sound is muted, and when the battery is low. Scrolling over its volume icon changes the volume. The battery number always shows, and icon+text adds the volume's. Add it on the Widgets page: existing bars do not change, and the separate widgets stay.
-- A quick settings panel, which the button at the end of the bar now opens instead of Settings. That button is now a sliders icon: a gear always means Settings. One click turns Wi-Fi, Bluetooth, Do Not Disturb, or the night light on or off, and an arrow beside Wi-Fi and Bluetooth opens their lists in the same panel. Below are the volume, brightness, and microphone sliders (the volume and microphone icons mute), the power profile, the battery, an All settings button, and the power options. Open it from a shortcut with `kuma-shell msg quick-settings`.
+- A quick settings panel, which the button at the end of the bar now opens instead of Settings. That button is now a sliders icon: a gear always means Settings. One click turns Wi-Fi, Bluetooth, Do Not Disturb, or the night light on or off, and the arrow beside each opens its list or options in the same panel. Below are the volume, brightness, and microphone sliders (the volume and microphone icons mute), the power profile, the battery, an All settings button, and the power options. Open it from a shortcut with `kuma-shell msg quick-settings`.
 - The power options include Lock.
 - A media panel: album art, a progress bar that seeks with a click, play/pause, next, and previous, and with several players open, a list to pick from (#137). A pick lasts until that player closes or a different one starts playing. Web album art loads over https only, while the panel is open, and is kept only in memory.
 - The Bluetooth panel shows when a connected device is untrusted (before, only a disconnected one said so) and offers a Trust button on paired, untrusted devices. A trusted device can reconnect without a permission prompt. Devices that are already paired are never trusted without that press.
@@ -30,12 +30,15 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- Weather is set from its own widget, which shows a cloud until you choose a location. A search lists the matching places with their region and country, and the pencil button changes the location or units. Wind is in mph with °F. The Weather page is gone from Settings.
+- The night light's options are behind its arrow in quick settings, with a slider for the color temperature. Its page is gone from Settings.
+- Quiet hours and Allow urgent notifications are behind the Do Not Disturb arrow in quick settings and in the notifications panel, whether or not Do Not Disturb is on.
 - Urgent notifications stay until you dismiss them. They step aside for a few seconds when others arrive, then come back. Do Not Disturb still decides whether they show.
 - Nothing pops up while the notifications panel is open, since new ones show in its list. Urgent notifications and ones that wait for an answer pop up when it closes.
 - The notifications panel shows an app's name once for its group, and fits its contents.
 - The launcher always shows its search box. It used to appear only after you typed.
 - A message says when an app can't open from the launcher, the dock, or the System panel, even during Do Not Disturb. It used to be only in the log.
-- The Widgets page says when a widget shows, for those that can be on but hidden: Keyboard layout, Kuma Updates, Media, System tray, VPN, Weather, and Window title.
+- The Widgets page says when a widget shows, for those that can be on but hidden: Keyboard layout, Kuma Updates, Media, System tray, VPN, and Window title.
 - Everything you can click on the bar responds across the bar's full height, so with no offset, clicks at the very edge of the screen count. It also shows a highlight under the pointer, except the workspace you are on. Nothing on the bar moves.
 - Notifications, Nostr Signer, and Kuma Updates always show a count when something is waiting, so they no longer offer an icon-only display. One set to icon only now shows its count.
 - The Notifications icon is a crossed-out bell while Do Not Disturb is on, even with unread notifications.
@@ -55,7 +58,7 @@ Entries land with the change they describe; the next tag takes this section as i
 - The dock shows an app as soon as it is installed. It used to look only when an open window matched no app it knew.
 - Apps opened from the dock count toward the launcher's Frequent list.
 - The calendar panel shows the time and the full date, and stays the same height from month to month.
-- The Quick Settings page is gone from Settings. Its controls are in the quick settings panel, and quiet hours are on a new Notifications page, where you now pick each hour from a list. Mod+S (the kumaOS shortcut) and `kuma-shell msg settings` still open Settings, which now starts on the Bar page.
+- The Quick Settings page is gone from Settings. Its controls are in the quick settings panel, including quiet hours, where you now pick each hour from a list. Mod+S (the kumaOS shortcut) and `kuma-shell msg settings` still open Settings, which now starts on the Bar page.
 - Log out, Restart, and Shut down ask before they act, with separate buttons to cancel and confirm. Confirming used to be a second click on the same button, so a double click could end the session. Logging out no longer asks for Enter as well.
 - The other panels, notifications, and tooltips match the new look: slightly larger text in a few set sizes, and rounder corners. Tooltips follow the shell's colors instead of always being near black. The lock screen and password prompts have not changed yet.
 - The bar has more room between widgets and at its ends, and slightly larger text, at the same height. The clock is bolder, and the media widget's button has a background. Less fits on a crowded bar.
@@ -75,6 +78,8 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Changing the weather location no longer shows the old place's weather under the new name.
+- The Do Not Disturb button in quick settings follows quiet hours: it shows when they are on, and a click turns Do Not Disturb off until they end.
 - A long window title no longer pushes other widgets off the right side of the bar. It shortens first, and anything that still does not fit is cut off at the end.
 - Bar tooltips go away when the pointer leaves the bar, and no longer cover it. The keyboard layout's stays up to date while it shows.
 - A window title too long for the bar ends in "…" instead of partway through a letter.
