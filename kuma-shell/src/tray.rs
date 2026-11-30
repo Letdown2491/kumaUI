@@ -463,7 +463,30 @@ impl TrayWatcher {
     ) -> zbus::Result<()>;
 }
 
-/// The typed view of one item's properties.
+/// One image an item sends: width, height, ARGB32 pixels.
+type Pixmap = (i32, i32, Vec<u8>);
+
+/// The one image to draw from the sizes an item offers: the smallest
+/// that fills the decode size, or else the largest. One whose bytes
+/// disagree with its size cannot be drawn and is passed over.
+fn best_pixmap(pixmaps: Vec<Pixmap>) -> Option<Pixmap> {
+    let wanted = i64::from(ICON_RESOLVE_SIZE);
+    pixmaps
+        .into_iter()
+        .filter(|(width, height, data)| {
+            *width > 0
+                && *height > 0
+                && (i64::from(*width) * i64::from(*height)).checked_mul(4)
+                    == i64::try_from(data.len()).ok()
+        })
+        .min_by_key(|(width, height, _)| {
+            let side = i64::from(*width.min(height));
+            if side >= wanted { (0, side) } else { (1, -side) }
+        })
+}
+
+/// The typed view of one item's properties. Images are lists, one entry
+/// per size (`a(iiay)`): reading one as a single image fails outright.
 #[zbus::proxy(
     interface = "org.kde.StatusNotifierItem",
     default_path = "/StatusNotifierItem"
@@ -478,9 +501,9 @@ trait StatusNotifierItem {
     #[zbus(property)]
     fn attention_icon_name(&self) -> zbus::Result<String>;
     #[zbus(property)]
-    fn icon_pixmap(&self) -> zbus::Result<(i32, i32, Vec<u8>)>;
+    fn icon_pixmap(&self) -> zbus::Result<Vec<Pixmap>>;
     #[zbus(property)]
-    fn tool_tip(&self) -> zbus::Result<(String, (i32, i32, Vec<u8>), String, String)>;
+    fn tool_tip(&self) -> zbus::Result<(String, Vec<Pixmap>, String, String)>;
     #[zbus(property)]
     fn item_is_menu(&self) -> zbus::Result<bool>;
     #[zbus(property)]
@@ -519,7 +542,7 @@ async fn poll_item(
         .unwrap_or_default();
     let icon_name = proxy.icon_name().await.unwrap_or_default();
     let attention_icon_name = proxy.attention_icon_name().await.unwrap_or_default();
-    let icon_pixmap = proxy.icon_pixmap().await.ok();
+    let icon_pixmap = proxy.icon_pixmap().await.ok().and_then(best_pixmap);
     let tooltip = proxy
         .tool_tip()
         .await
@@ -595,7 +618,7 @@ async fn poll_item(
 
 /// The pixmap's content hash: identity for the conversion skip and
 /// the state side's raster pin. Zero means no pixmap at all.
-fn pixmap_hash(pixmap: &Option<(i32, i32, Vec<u8>)>) -> u64 {
+fn pixmap_hash(pixmap: &Option<Pixmap>) -> u64 {
     match pixmap {
         Some((width, height, data)) => {
             let mut hash = std::hash::DefaultHasher::new();
@@ -612,7 +635,7 @@ fn pixmap_hash(pixmap: &Option<(i32, i32, Vec<u8>)>) -> u64 {
 /// last render per item so the tile survives replacement (ADR-0016).
 fn resolve_icon(
     icon_name: &str,
-    pixmap: Option<(i32, i32, Vec<u8>)>,
+    pixmap: Option<Pixmap>,
 ) -> (Option<IconImage>, u64) {
     if !icon_name.is_empty()
         && let Some(icon) = imaging::resolve(icon_name, ICON_RESOLVE_SIZE)
@@ -1625,6 +1648,33 @@ mod tests {
         // raster — the state must answer None, not repaint the tray
         let again = pixmap_item(":1000", 7, render_image());
         assert!(state.absorb_items(vec![again]).is_none());
+    }
+
+    #[test]
+    fn item_images_are_lists_on_the_wire() {
+        use zbus::zvariant::Type;
+        assert_eq!(Vec::<Pixmap>::SIGNATURE.to_string(), "a(iiay)");
+        assert_eq!(
+            <(String, Vec<Pixmap>, String, String)>::SIGNATURE.to_string(),
+            "(sa(iiay)ss)"
+        );
+    }
+
+    #[test]
+    fn the_best_pixmap_fills_the_icon_without_waste() {
+        let image = |side: i32| (side, side, vec![0; (side * side * 4) as usize]);
+        let best = |sides: &[i32]| {
+            best_pixmap(sides.iter().copied().map(image).collect()).map(|(side, ..)| side)
+        };
+        assert_eq!(best(&[]), None);
+        assert_eq!(best(&[16, 64, 32, 128]), Some(32));
+        assert_eq!(best(&[128, 48]), Some(48));
+        // none is large enough: the largest scales up the least
+        assert_eq!(best(&[16, 24, 22]), Some(24));
+        // bytes that disagree with the size are no image
+        let broken = vec![(32, 32, vec![0; 8]), (0, 0, vec![]), image(16)];
+        assert_eq!(best_pixmap(broken).map(|(side, ..)| side), Some(16));
+        assert!(best_pixmap(vec![(i32::MAX, i32::MAX, vec![])]).is_none());
     }
 
     #[test]
