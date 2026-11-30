@@ -5,6 +5,7 @@ use gpui::{
     Context, Entity, FontWeight, MouseButton, ObjectFit, Render, RenderImage, SharedString, Window,
     canvas, div, img, prelude::*, px, relative, rgb, svg,
 };
+use kuma_platform::design;
 use smol::channel::Sender;
 
 use crate::controls::{TrackStash, track_stash};
@@ -18,7 +19,7 @@ const POSITION_POLL: Duration = Duration::from_secs(1);
 /// How close to the end a click can land: players may take the very
 /// end as a skip.
 const SEEK_MARGIN: i64 = 1_000_000;
-const ART_SIZE: f32 = 96.;
+const ART_SIZE: f32 = 104.;
 
 /// The media panel: the target player's track, art, position, and
 /// buttons, and with several players open, the list to pick from.
@@ -178,7 +179,7 @@ impl MediaPanelView {
         div()
             .size(px(ART_SIZE))
             .flex_none()
-            .rounded_lg()
+            .rounded(px(design::RADIUS_INNER))
             .overflow_hidden()
             .bg(rgb(theme.inset))
             .flex()
@@ -188,7 +189,7 @@ impl MediaPanelView {
                 Some(art) => el.child(
                     img(art.clone())
                         .size(px(ART_SIZE))
-                        .rounded_lg()
+                        .rounded(px(design::RADIUS_INNER))
                         .object_fit(ObjectFit::Cover),
                 ),
                 None => el.child(
@@ -208,7 +209,7 @@ impl MediaPanelView {
         let bounds = self.bar_bounds.clone();
         let time = |at: i64| {
             div()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(theme.text_dim))
                 .child(clock(at))
         };
@@ -234,10 +235,10 @@ impl MediaPanelView {
                         .child(
                             div()
                                 .w_full()
-                                .h(px(4.))
+                                .h(px(design::TRACK))
                                 .rounded_full()
                                 .overflow_hidden()
-                                .bg(rgb(theme.inset))
+                                .bg(rgb(theme.surface))
                                 .child(
                                     div()
                                         .h_full()
@@ -281,7 +282,7 @@ impl MediaPanelView {
         };
         div()
             .id(SharedString::from(act.method()))
-            .size(px(if primary { 40. } else { 32. }))
+            .size(px(if primary { 48. } else { 44. }))
             .flex()
             .items_center()
             .justify_center()
@@ -299,7 +300,7 @@ impl MediaPanelView {
             .child(
                 svg()
                     .path(icon)
-                    .size(px(if primary { 20. } else { 16. }))
+                    .size(px(if primary { 22. } else { 18. }))
                     .text_color(rgb(color)),
             )
     }
@@ -384,10 +385,10 @@ impl MediaPanelView {
         } else {
             player.media.title.clone()
         };
-        let line = |text: &str, color: u32| {
+        let line = |text: &str, size: f32, color: u32| {
             (!text.is_empty()).then(|| {
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(size))
                     .text_color(rgb(color))
                     .truncate()
                     .child(text.to_string())
@@ -396,9 +397,9 @@ impl MediaPanelView {
         div()
             .flex()
             .flex_col()
-            .gap_3()
+            .gap(px(design::SPACE_LG))
             .child(
-                div().flex().items_center().gap_3().child(self.art()).child(
+                div().flex().items_center().gap(px(design::SPACE_LG)).child(self.art()).child(
                     div()
                         .flex_1()
                         .min_w_0()
@@ -407,15 +408,16 @@ impl MediaPanelView {
                         .gap_1()
                         .child(
                             div()
-                                .text_size(px(15.))
+                                .text_size(px(design::TEXT_TITLE))
+                                .line_height(px(24.))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(theme.text))
                                 .line_clamp(2)
                                 .child(title),
                         )
-                        .children(line(&player.media.artist, theme.text))
-                        .children(line(&player.album, theme.text_dim))
-                        .children(line(&player.media.player, theme.text_dim)),
+                        .children(line(&player.media.artist, design::TEXT_BODY, theme.text))
+                        .children(line(&player.album, design::TEXT_BODY, theme.text_dim))
+                        .children(line(&player.media.player, design::TEXT_SMALL, theme.text_dim)),
                 ),
             )
             .children(self.progress(player, cx))
@@ -465,8 +467,8 @@ impl Render for MediaPanelView {
         let content = div()
             .flex()
             .flex_col()
-            .p(px(16.))
-            .gap_3()
+            .p(px(design::SPACE_XL))
+            .gap(px(design::SPACE_LG))
             .map(|el| match &player {
                 Some(player) => el.child(self.now_playing(player, cx)),
                 None => el.child(kit::empty_state(
@@ -489,7 +491,13 @@ impl Render for MediaPanelView {
                 }
             });
         });
-        crate::panel::chrome(self.geometry, window, cx, measured)
+        crate::panel::chrome_rounded(
+            self.geometry,
+            design::RADIUS_SURFACE,
+            window,
+            cx,
+            measured,
+        )
     }
 }
 

@@ -350,7 +350,7 @@ impl PanelKind {
             PanelKind::Mic => (360., 150., KeyboardInteractivity::OnDemand),
             PanelKind::PowerProfile => (280., 170., KeyboardInteractivity::OnDemand),
             // measured height refines this: the player list sets it
-            PanelKind::Media => (360., 240., KeyboardInteractivity::OnDemand),
+            PanelKind::Media => (392., 274., KeyboardInteractivity::OnDemand),
             PanelKind::Cpu => (320., 220., KeyboardInteractivity::OnDemand),
             PanelKind::Ram | PanelKind::Temp | PanelKind::Disk => {
                 (320., 220., KeyboardInteractivity::OnDemand)
@@ -1095,6 +1095,18 @@ pub fn chrome(
     cx: &mut App,
     content: impl IntoElement,
 ) -> Stateful<Div> {
+    chrome_rounded(geometry, CORNER_RADIUS, window, cx, content)
+}
+
+/// [`chrome`] with its own corner radius, while panels move to the
+/// shared design scale one at a time.
+pub fn chrome_rounded(
+    geometry: PanelGeometry,
+    radius: f32,
+    window: &mut Window,
+    cx: &mut App,
+    content: impl IntoElement,
+) -> Stateful<Div> {
     let PanelGeometry {
         width,
         height,
@@ -1152,7 +1164,7 @@ pub fn chrome(
         .child(
             svg()
                 .data(&cached_drawer_silhouette(
-                    width, height, cove, CORNER_RADIUS, cove_side,
+                    width, height, cove, radius, cove_side,
                 ))
                 .absolute()
                 .top(px(drawer_top))

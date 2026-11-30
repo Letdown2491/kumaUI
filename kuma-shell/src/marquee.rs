@@ -13,8 +13,8 @@ use gpui::{
 };
 
 const MAX_WIDTH: f32 = 240.;
-const HEIGHT: f32 = 16.;
-const TEXT_SIZE: f32 = 12.;
+const HEIGHT: f32 = 18.;
+const TEXT_SIZE: f32 = kuma_platform::design::TEXT_BODY;
 /// Pixels per second: slow enough to read.
 const SPEED: f32 = 40.;
 /// Still at the start, so the eye can find the first word, and at the

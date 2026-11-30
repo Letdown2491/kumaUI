@@ -6,6 +6,7 @@ use gpui::{
     AnyElement, AnyView, App, Bounds, Context, Div, Entity, MouseMoveEvent, Pixels, Point, Render,
     SharedString, Window, div, img, point, prelude::*, px, rgb, rgba, size, svg,
 };
+use kuma_platform::design;
 use log::error;
 
 use crate::scroll::{ScrollSteps, Swipe};
@@ -326,7 +327,7 @@ impl Render for ShellBar {
                 .grid()
                 .grid_cols(3)
                 .items_center()
-                .px_2()
+                .px(px(design::SPACE_LG))
                 .bg(rgba(crate::theme::current().panel_bg)),
             bar.radius,
             bar.corners,
@@ -345,7 +346,7 @@ impl Render for ShellBar {
                 .min_w_0()
                 .flex()
                 .justify_center()
-                .gap_1p5()
+                .gap(px(design::SPACE_LG))
                 .overflow_hidden()
                 .children(
                     bar.center
@@ -358,7 +359,7 @@ impl Render for ShellBar {
                 .min_w_0()
                 .flex()
                 .justify_end()
-                .gap_1p5()
+                .gap(px(design::SPACE_MD))
                 .overflow_hidden()
                 .child(self.render_section(Section::Right, cx, tooltips_on))
                 .when_some(self.sysmon.read(cx).recording.clone(), |el, rec| {
@@ -440,6 +441,9 @@ fn self_corner(
     if corners.bottom_right { br(el) } else { el }
 }
 
+/// Tooltips keep their own size for now.
+const TOOLTIP_TEXT: f32 = 12.;
+
 /// A tooltip that reads its text fresh from SysMon every render, so the value
 /// updates while it hangs there, not just when it first appears.
 struct SysmonTooltip {
@@ -455,7 +459,7 @@ impl Render for SysmonTooltip {
             .py_1()
             .rounded_sm()
             .bg(rgb(0x11111B))
-            .text_size(px(12.))
+            .text_size(px(TOOLTIP_TEXT))
             .text_color(rgb(crate::theme::current().text))
             // one line by design: these are short status labels, and a
             // wrapped tail ("held" alone on line two) reads broken
@@ -492,7 +496,7 @@ impl ShellBar {
         // the settings' own slice, borrowed: the widgets clone was a
         // per-render copy of a Vec that never changed between frames
         let settings = self.settings.read(cx);
-        div().flex().flex_row().items_center().gap_1p5().children(
+        div().flex().flex_row().items_center().gap(px(design::SPACE_MD)).children(
             settings
                 .widgets(section)
                 .iter()
@@ -592,7 +596,7 @@ impl ShellBar {
                                     .h(px(16.))
                                     .flex()
                                     .items_center()
-                                    .text_size(px(12.))
+                                    .text_size(px(design::TEXT_BODY))
                                     .text_color(rgb(crate::theme::current().text))
                                     .child(name),
                             )
@@ -959,7 +963,7 @@ impl ShellBar {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap(px(design::SPACE_SM))
                     .child(media_button(playing, enabled, cx))
                     .children(label);
                 sys_widget(
@@ -1189,6 +1193,7 @@ impl ShellBar {
                         self.sysmon.clone(),
                     None,
                     )
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_panel(crate::panel::PanelKind::Calendar, cx)
@@ -1595,7 +1600,7 @@ impl ShellBar {
                         .items_center()
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(design::TEXT_BODY))
                                 .text_color(rgb(color))
                                 .truncate()
                                 .child(text),
@@ -1781,7 +1786,7 @@ fn sys_widget(
                     .items_center()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(design::TEXT_BODY))
                             .text_color(rgb(color))
                             .truncate()
                             .children(text),
@@ -1801,13 +1806,14 @@ fn media_button(
     let theme = crate::theme::current();
     div()
         .id("media-play-pause")
-        .size(px(22.))
+        .size(px(24.))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .rounded_full()
-        .when(enabled, |el| el.hover(|el| el.bg(rgb(theme.surface))))
+        .bg(rgb(theme.surface))
+        .when(enabled, |el| el.hover(|el| el.bg(rgb(theme.surface_hover))))
         .when(!enabled, |el| el.cursor_default().opacity(0.4))
         .on_click(cx.listener(move |this, _, _, cx| {
             cx.stop_propagation();
@@ -1857,19 +1863,19 @@ fn workspaces_widget(
                 })
                 .child(
                     // the wide oval is only drawn on the focused workspace;
-                    // the rest stay compact, sharing the bar's 12px rhythm
+                    // the rest stay compact
                     div()
                         .flex()
                         .items_center()
                         .justify_center()
                         .py_0p5()
-                        .text_size(px(12.))
-                        // same 16px middle-aligned box every widget
-                        // stands on
-                        .h(px(16.))
+                        .text_size(px(design::TEXT_BODY))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .h(px(20.))
                         .when(workspace.focused, |el| {
-                            el.min_w(px(34.))
+                            el.min_w(px(32.))
                                 .px_2()
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .rounded_full()
                                 .bg(rgb(crate::theme::current().accent))
                                 .text_color(rgb(crate::theme::current().accent_text))
@@ -1896,7 +1902,7 @@ fn window_title_widget(title: &str, tooltips_on: bool) -> gpui::Stateful<Div> {
         .h(px(16.))
         .flex()
         .items_center()
-        .text_size(px(12.))
+        .text_size(px(design::TEXT_BODY))
         .text_color(rgb(crate::theme::current().text))
         .when(tooltips_on, |el| el.tooltip(text_tooltip(title.into())))
         .truncate()
@@ -1937,7 +1943,7 @@ fn recording_indicator(
                 .h(px(16.))
                 .flex()
                 .items_center()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::URGENT))
                 .child(format!("{mins}:{secs:02}")),
         )
@@ -2032,7 +2038,7 @@ fn sharing_indicator(
                 .h(px(16.))
                 .flex()
                 .items_center()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::SHARING))
                 .child(what.to_string()),
         )

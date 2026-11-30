@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use gpui::RenderImage;
 
 /// Twice the size the panel paints, for hidpi screens.
-const SIZE: u32 = 192;
+const SIZE: u32 = 208;
 const KEEP: usize = 8;
 const FETCH_SECS: u32 = 10;
 const MAX_BYTES: usize = 5_000_000;
