@@ -20,15 +20,26 @@
 //!    So the fingerprint attempt is bounded, but slow to fail, and a
 //!    typed password sent through a fprintd-first stack (system-auth,
 //!    which kuma-lock includes) eats that wait before pam_unix runs.
-//!    The password attempt therefore prefers the authselect
-//!    password-only stack, and the fingerprint attempt rides the
-//!    authselect fingerprint-only stack: two services, two
-//!    conversations, the same split GDM makes.
+//!    The lock screen's password attempt therefore prefers the
+//!    authselect password-only stack, and its fingerprint attempt rides
+//!    `kuma-lock-touch`, or authselect's `fingerprint-auth` without it:
+//!    two services, two conversations, the same split GDM makes.
+//!    `fingerprint-auth` uses the reader only with authselect's
+//!    `with-fingerprint` on. Without it, it fails at once.
+
+/// How long a helper or greetd exchange may wait. It must outlast the
+/// reader (30 s by default) and the stack's own delays, or a typed
+/// password behind the reader is never sent.
+pub const EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
 /// Whether a PAM prompt (or helper line, or greetd auth message) is
 /// pam_fprintd talking about the finger rather than asking for a
 /// secret. The module ignores the answer either way; the caller shows
 /// the text and answers empty so no password rides into it.
+///
+/// It only knows English. pam_fprintd translates its prompts if its host
+/// process sets a locale, which none of ours does. A prompt it does not
+/// know must never make a caller keep retrying.
 pub fn finger_prompt(text: &str) -> bool {
     let lower = text.to_ascii_lowercase();
     lower.contains("finger") || lower.contains("timed out")

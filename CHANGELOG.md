@@ -89,6 +89,10 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- The lock screen can use a separate PAM service for fingerprints, `kuma-lock-touch`, if the system has one. Otherwise it uses `fingerprint-auth`, as before.
+- If the system cannot check a fingerprint, the lock screen no longer tries again every 5 seconds. It waits longer each time, up to a minute.
+- Password prompts no longer keep sending empty passwords when the system cannot check a fingerprint, or asks for a password after it. They stop trying the reader for that request, and you can still type your password.
+- Password prompts no longer give up on a typed password when the system checks for a fingerprint first.
 - The login screen shows your username as you type it. It used to show dots, like the password.
 - Updated four more libraries that had known memory-safety problems, or a version that was withdrawn for one.
 - Updated three libraries with known security problems: two that Koguma uses to preview EPUB and Markdown files, and one that every app uses for web addresses. Koguma did not use the parts of its two with the problems.

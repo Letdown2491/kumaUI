@@ -127,7 +127,7 @@ const MAX_RESPONSE: usize = 1024 * 1024;
 /// greeter gave up first, and a typed password behind the reader was
 /// never sent. The bound exists so a wedged greetd surfaces as an error
 /// instead of a forever-busy greeter.
-const GREETD_EXCHANGE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
+const GREETD_EXCHANGE_TIMEOUT: std::time::Duration = crate::fingerprint::EXCHANGE_TIMEOUT;
 
 /// What the card says while a typed password waits for the reader. PAM
 /// asks in its own order, and the greeter cannot skip the reader.
@@ -410,6 +410,35 @@ mod tests {
             success,
         ];
         assert_eq!(note_for(&script, "hunter2"), finger);
+    }
+
+    #[test]
+    fn password_first_stacks_take_a_password_or_a_touch() {
+        let finger = "Place your finger on the fingerprint reader";
+        let success = serde_json::json!({ "type": "success" });
+        // an empty field passes the password prompt by, and then touches
+        let script = [
+            auth_message("secret", "Password: "),
+            auth_message("secret", finger),
+            success.clone(),
+            success.clone(),
+        ];
+        let (mut client, fake) = FakeGreetd::spawn(&script);
+        let (note_tx, note_rx) = smol::channel::unbounded::<String>();
+        let outcome = login(&mut client, "martin", "", &["niri-session"], &note_tx).unwrap();
+        assert_eq!(outcome, LoginOutcome::Started);
+        let requests: Vec<serde_json::Value> = (0..4).map(|i| fake.sent(i)).collect();
+        assert_eq!(requests[1]["response"], "");
+        assert_eq!(requests[2]["response"], "");
+        assert_eq!(note_rx.try_recv().unwrap(), finger);
+        // a typed password is used at once, and nothing mentions a wait
+        let script = [auth_message("secret", "Password: "), success.clone(), success];
+        let (mut client, fake) = FakeGreetd::spawn(&script);
+        let (note_tx, note_rx) = smol::channel::unbounded::<String>();
+        login(&mut client, "martin", "hunter2", &["niri-session"], &note_tx).unwrap();
+        let requests: Vec<serde_json::Value> = (0..3).map(|i| fake.sent(i)).collect();
+        assert_eq!(requests[1]["response"], "hunter2");
+        assert!(note_rx.try_recv().is_err());
     }
 
     #[test]

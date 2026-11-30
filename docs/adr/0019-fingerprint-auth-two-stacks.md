@@ -78,6 +78,47 @@ fprintd lists another user's only for an administrator (the
 reader, and leaves the prints to PAM. A reader without prints gets the
 hint too.
 
+## Correction: failed touches (2026-11-30)
+
+`fingerprint-auth` is all reader only with authselect's
+`with-fingerprint` on. Without it, as on stock kumaOS, it always fails,
+so a touch cannot unlock, and the lock screen asked again every 5 s.
+With `with-faillock` on too, it counts failed and timed-out touches
+toward a lockout. The polkit helper always uses the `polkit-1` service.
+Where that has no reader, each touch attempt gave its password prompt an
+empty answer, every 2 s. These come from reading the code and config.
+Whether they reach faillock's count has not been tested.
+
+1. **The lock screen prefers `kuma-lock-touch`**, a service for touch
+   that does not count failed touches. It uses `fingerprint-auth` only
+   if the first is missing or has no auth rules, never because an
+   attempt on it failed. Until kumaOS ships it, nothing changes about
+   when a touch can unlock. The check reads the file PAM would: one in
+   `/etc/pam.d` hides the one in `/usr/lib/pam.d`, even if it is empty.
+2. **The lock screen's attempts that never ask for a finger wait longer
+   each time**: 5, 10, 30, then 60 s. A finger prompt or waking from
+   sleep starts them again at 5 s. Ordinary timeouts still wait 5 s. A
+   loop ends with its own lock, as a long wait can outlast it.
+3. **A polkit touch attempt is retried only if PAM asked for a finger
+   and for nothing else after it.** Any other failure ends touch for
+   that request, even if the account changes. A password can still be
+   typed. With `with-fingerprint` on, the password prompt after a reader
+   timeout therefore ends touch until the next request.
+4. **A polkit touch attempt gives at most one empty answer to anything
+   but the reader**, and only to a hidden prompt before a finger prompt:
+   a stack that asks for the password first takes that as choosing
+   touch. At any other prompt it closes the exchange. That limits
+   repeats, but may not prevent every count: the helper's PAM modules
+   may see a failed conversation and still reach authfail, as they may
+   when typing cancels a touch.
+5. **A prompt the classifier does not know is never retried quickly.**
+   `finger_prompt` knows only English, and many of pam_fprintd's
+   translations do not match it. It translates only if its host process
+   sets a locale. The polkit helper does not, and nor does our code. If
+   one ever does, polkit stops, and the lock screen waits up to 60 s.
+6. **The polkit helper gets 90 s, as greetd does**, so a typed password
+   behind the reader is still sent.
+
 ## Consequences
 
 - Enrolled machines unlock by touch at all three surfaces; machines
