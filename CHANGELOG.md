@@ -36,6 +36,8 @@ Entries land with the change they describe; the next tag takes this section as i
 - The Widgets and Ordering pages are one Widgets page, which shows what is on the bar in order. Add a widget to the section you choose, drag widgets to reorder or move them, or remove one with its ×. Displays are named, such as Icon and text.
 - Settings uses clearer words, such as Gap from the screen edge instead of Offset, and four corner buttons replace TL, TR, BL, and BR. Reload the settings file is on the About page instead of Wallpapers.
 - On a crowded bar, the least important text goes before anything is cut off. Window and song titles shorten first, then the System, CPU, memory, temperature, and disk numbers become icons, then other text, with the battery, weather, and date last. Warnings and counts stay.
+- The Kuma Updates and Nostr Signer panels fit their contents.
+- The dock's tooltips show beside it, centered on their icon, instead of over the next icons.
 - A panel wider than its bar opens as a separate card, instead of joining edges the bar does not have.
 - Weather is set from its own widget, which shows a cloud until you choose a location. A search lists the matching places with their region and country, and the pencil button changes the location or units. Wind is in mph with °F. The Weather page is gone from Settings.
 - The night light's options are behind its arrow in quick settings, with a slider for the color temperature. Its page is gone from Settings.

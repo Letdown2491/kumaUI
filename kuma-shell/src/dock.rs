@@ -792,7 +792,18 @@ impl Render for DockView {
 
         let mut items: Vec<gpui::AnyElement> = Vec::new();
         for (index, entry) in all_entries.into_iter().enumerate() {
-            let icon = dock_icon(entry, &self.icons, shape, layout, over, over && !self.menu_open, cx);
+            let middle = layout.start(index) - scrolled + layout.size.cell() / 2.;
+            let middle = layout.offset + middle.clamp(0., layout.length);
+            let icon = dock_icon(
+                entry,
+                &self.icons,
+                shape,
+                layout,
+                middle,
+                over,
+                over && !self.menu_open,
+                cx,
+            );
             items.push(
                 along(icon.absolute(), horizontal, layout.start(index) - scrolled)
                     .into_any_element(),
@@ -1421,15 +1432,59 @@ fn window_marks(focused: bool, windows: usize) -> gpui::Div {
         })
 }
 
+/// An app's name past the dock, centered on its icon. Beside the
+/// pointer, where gpui puts a tooltip, it would cover the next icons.
+struct DockTooltip {
+    text: gpui::SharedString,
+    shape: Shape,
+    depth: f32,
+    middle: f32,
+}
+
+impl Render for DockTooltip {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (width, height) = {
+            let viewport = window.viewport_size();
+            (f32::from(viewport.width), f32::from(viewport.height))
+        };
+        let away = self.depth + design::SPACE_SM;
+        let (anchor, x, y) = match self.shape.position {
+            DockPosition::Bottom => (gpui::Anchor::BottomCenter, self.middle, height - away),
+            DockPosition::Top => (gpui::Anchor::TopCenter, self.middle, away),
+            DockPosition::Left => (gpui::Anchor::LeftCenter, away, self.middle),
+            DockPosition::Right => (gpui::Anchor::RightCenter, width - away, self.middle),
+        };
+        // a long name beside a side dock is cut off, not put over it
+        let room = if self.shape.position.is_horizontal() {
+            width
+        } else {
+            self.shape.room()
+        } - 2. * design::SPACE_SM;
+        gpui::anchored()
+            .anchor(anchor)
+            .position(point(px(x), px(y)))
+            .snap_to_window_with_margin(px(design::SPACE_XS))
+            .child(
+                kit::tooltip_card(self.text.clone())
+                    .max_w(px(room))
+                    .overflow_hidden()
+                    .text_ellipsis(),
+            )
+    }
+}
+
 /// One dock cell: icon, window marks, click to switch windows or launch,
 /// middle-click for a new window, scroll to switch, right-click for the
 /// pin menu, drag to reorder. The launcher fixture is a special
 /// cell: it opens the launcher panel and neither drags nor receives drops.
+#[allow(clippy::too_many_arguments)]
 fn dock_icon(
     entry: DockEntry,
     icons: &HashMap<String, Option<IconImage>>,
     shape: Shape,
     layout: Layout,
+    // along the dock, for its tooltip
+    middle: f32,
     over: bool,
     tooltips: bool,
     cx: &mut Context<DockView>,
@@ -1506,7 +1561,12 @@ fn dock_icon(
             }
         })
         .cursor_pointer()
-        .when(tooltips, |el| el.tooltip(kit::text_tooltip(tooltip.into())))
+        .when(tooltips, |el| {
+            el.tooltip(move |_, cx| {
+                cx.new(|_| DockTooltip { text: tooltip.clone().into(), shape, depth, middle })
+                    .into()
+            })
+        })
         .on_click(cx.listener(move |this, _, _, cx| {
             if is_fixture {
                 crate::panel::toggle_panel_on(&this.output, crate::panel::PanelKind::Launcher, cx);

@@ -12,6 +12,9 @@ use crate::panel::PanelGeometry;
 use crate::panel_kit as kit;
 use crate::updates::{ApplyOutcome, PackageUpdate, UpdatesState};
 
+/// How tall the list grows before it scrolls.
+const LIST_MAX: f32 = 400.;
+
 pub struct UpdatesPanelView {
     geometry: PanelGeometry,
     state: Entity<UpdatesState>,
@@ -60,18 +63,18 @@ impl Render for UpdatesPanelView {
                 .flex()
                 .flex_col()
                 .gap_1()
+                .max_h(px(LIST_MAX))
                 .overflow_y_scroll()
-                .flex_1()
-                .min_h_0()
                 .children(updates.iter().enumerate().flat_map(|(ix, update)| {
                     // the launcher's section rule: hairlines between the
                     // rows, never a box around one
                     let divider = div()
                         .id(SharedString::from(format!("update-rule-{ix}")))
                         .h(px(1.))
+                        .flex_none()
                         .bg(rgba(crate::theme::current().divider_soft))
                         .into_any_element();
-                    let row = update_row(ix, update).into_any_element();
+                    let row = update_row(ix, update).flex_none().into_any_element();
                     if ix == 0 {
                         vec![row]
                     } else {
@@ -103,7 +106,6 @@ impl Render for UpdatesPanelView {
             .px(px(12.))
             .pb(px(12.))
             .gap_2()
-            .size_full()
             .child(header)
             .child(list)
             // the apply button hides while a stage waits on the
@@ -203,7 +205,16 @@ impl Render for UpdatesPanelView {
                 )
             });
 
-        crate::panel::chrome(self.geometry, window, cx, content)
+        let view = cx.weak_entity();
+        let measured = crate::panel::MeasureHeight::new(content, move |height, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                if (this.geometry.height - height).abs() > 0.5 {
+                    this.geometry.height = height;
+                    cx.notify();
+                }
+            });
+        });
+        crate::panel::chrome(self.geometry, window, cx, measured)
     }
 }
 

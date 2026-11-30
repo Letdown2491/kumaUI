@@ -142,6 +142,9 @@ impl Drop for VaultForm {
 /// The signer's panel. Ephemeral by design: every open builds a fresh
 /// view; the state that outlives it (the snapshot, the offer, the last
 /// tab a person chose) lives on the entity.
+/// How tall a tab's body grows before it scrolls.
+const BODY_MAX: f32 = 440.;
+
 pub struct NostrSignerView {
     geometry: PanelGeometry,
     nostr: Entity<NostrState>,
@@ -526,9 +529,8 @@ impl Render for NostrSignerView {
                 .id("nostr-pane")
                 .flex()
                 .flex_col()
-                .flex_1()
-                .min_h_0()
                 .gap_3()
+                .max_h(px(BODY_MAX))
                 .overflow_y_scroll()
                 .child(body),
         );
@@ -538,8 +540,6 @@ impl Render for NostrSignerView {
             .flex_row()
             .gap_3()
             .p(px(14.))
-            .size_full()
-            .min_h_0()
             // the Vault form's fields take the typing while a form is
             // open; focus rides the handle, the keys ride the bubble
             .track_focus(&self.focus_handle)
@@ -549,7 +549,16 @@ impl Render for NostrSignerView {
             .child(rail)
             .child(pane);
 
-        crate::panel::chrome(self.geometry, window, cx, content)
+        let view = cx.weak_entity();
+        let measured = crate::panel::MeasureHeight::new(content, move |height, _, cx| {
+            let _ = view.update(cx, |this, cx| {
+                if (this.geometry.height - height).abs() > 0.5 {
+                    this.geometry.height = height;
+                    cx.notify();
+                }
+            });
+        });
+        crate::panel::chrome(self.geometry, window, cx, measured)
     }
 }
 
