@@ -9,7 +9,7 @@ use anyhow::Context as _;
 use gpui::{App, AppContext, Context, Entity};
 use kuma_platform::process::timed_output;
 
-use crate::media::MediaAct;
+use crate::media::{Ask, MediaAct, MediaPlayer};
 use crate::panel::{is_open, PanelKind};
 use crate::settings::{Settings, WidgetKind};
 
@@ -291,6 +291,8 @@ pub struct SysMon {
     /// bus name (see `media.rs`). It can be set while `media` is None:
     /// a player with nothing to show still takes the keys.
     pub(crate) media_target: Option<String>,
+    /// Every open player, the target among them: the media panel's.
+    pub(crate) media_players: Vec<MediaPlayer>,
     pub recording: Option<RecordingState>,
     /// The last system pass that reached the state: the pass applies
     /// and repaints only when a reading differs from this, so an
@@ -322,8 +324,8 @@ pub struct SysMon {
     bluetooth_refresh: Option<smol::channel::Sender<()>>,
     /// Asks the power profile watcher for a read.
     profile_refresh: Option<smol::channel::Sender<()>>,
-    /// Asks the media watcher for a read.
-    media_refresh: Option<smol::channel::Sender<()>>,
+    /// Asks the media watcher to read, or to switch its target.
+    media_asks: Option<smol::channel::Sender<Ask>>,
     /// The serialized av worker's queue, started by the first request.
     av_sender: Option<AvQueue>,
     /// The Wi-Fi panel's last connect/forget failure: the panel shows
@@ -796,38 +798,73 @@ impl SysMon {
     /// signal brings the change. Either way the watcher looks again
     /// after, so a player that ignored the act corrects the flip.
     pub fn request_media(&mut self, act: MediaAct, cx: &mut Context<Self>) {
-        let previous = self.media.clone();
-        let flips = act == MediaAct::PlayPause && previous.is_some();
-        if flips && let Some(current) = &mut self.media {
-            current.status = match current.status {
+        let target = self.media_target.clone();
+        // what to put back if the act fails: the player and its status
+        let mut flipped = None;
+        if act == MediaAct::PlayPause
+            && let Some(player) = self.media_player()
+        {
+            let before = player.media.status;
+            let owner = player.owner.clone();
+            let after = match before {
                 Playback::Playing => Playback::Paused,
                 Playback::Paused | Playback::Stopped => Playback::Playing,
             };
+            self.show_playback(&owner, after);
+            flipped = Some((owner, before));
             cx.notify();
         }
-        let target = self.media_target.clone();
         cx.spawn(async move |this, cx| {
-            let result = crate::media::send(target, act).await;
-            let failed = result.is_err();
-            if let Err(err) = result {
-                log::error!("media {} failed: {err:#}", act.method());
-            }
-            if failed && flips {
-                let _ = this.update(cx, |sysmon, cx| {
-                    sysmon.media = previous;
-                    cx.notify();
-                });
-            }
-            if !failed {
-                cx.background_executor().timer(MEDIA_LANDING).await;
-            }
-            let _ = this.update(cx, |sysmon, _| {
-                if let Some(refresh) = &sysmon.media_refresh {
-                    let _ = refresh.try_send(());
+            match crate::media::send(target, act).await {
+                Ok(()) => cx.background_executor().timer(MEDIA_LANDING).await,
+                Err(err) => {
+                    log::error!("media {} failed: {err:#}", act.method());
+                    if let Some((owner, before)) = flipped {
+                        let _ = this.update(cx, |sysmon, cx| {
+                            sysmon.show_playback(&owner, before);
+                            cx.notify();
+                        });
+                    }
                 }
-            });
+            }
+            let _ = this.update(cx, |sysmon, _| sysmon.ask_media(Ask::Look));
         })
         .detach();
+    }
+
+    /// The player the widget, the panel, and the keys act on.
+    pub(crate) fn media_player(&self) -> Option<&MediaPlayer> {
+        let target = self.media_target.as_ref()?;
+        self.media_players
+            .iter()
+            .find(|player| player.owner == *target)
+    }
+
+    /// Show a status ahead of the player's own word, in both places
+    /// that hold one.
+    fn show_playback(&mut self, owner: &str, status: Playback) {
+        for player in &mut self.media_players {
+            if player.owner == owner {
+                player.media.status = status;
+            }
+        }
+        if self.media_target.as_deref() == Some(owner)
+            && let Some(media) = &mut self.media
+        {
+            media.status = status;
+        }
+    }
+
+    /// Make a player the target. The watcher owns the choice, so its
+    /// next read brings the change.
+    pub(crate) fn pick_media_player(&self, owner: String) {
+        self.ask_media(Ask::Pick(owner));
+    }
+
+    fn ask_media(&self, ask: Ask) {
+        if let Some(asks) = &self.media_asks {
+            let _ = asks.try_send(ask);
+        }
     }
 
     /// Absolute volume set (the quick-settings slider path): optimistic
@@ -1411,9 +1448,10 @@ pub fn run(state: &Entity<SysMon>, settings: &Entity<Settings>, cx: &mut App) {
     });
     crate::power_profiles::spawn(state.downgrade(), profile_rx, cx);
     // nor do the media players
-    let (media_tx, media_rx) = smol::channel::bounded(1);
+    // unbounded: a full channel may drop a read, but never a pick
+    let (media_tx, media_rx) = smol::channel::unbounded();
     state.update(cx, |sysmon, _| {
-        sysmon.media_refresh = Some(media_tx);
+        sysmon.media_asks = Some(media_tx);
     });
     crate::media::spawn(state.downgrade(), media_rx, cx);
 }

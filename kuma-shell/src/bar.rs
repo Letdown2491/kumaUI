@@ -47,6 +47,10 @@ pub struct ShellBar {
     applied_geometry: Option<(f32, f32, f32, f32, f32, BarPosition)>,
     clock: String,
     scroll: ScrollSteps,
+    /// The media label's current scroll, None at rest.
+    marquee: Option<(Instant, crate::marquee::Pace)>,
+    /// The title and artist the label last scrolled for.
+    marquee_track: Option<(String, String)>,
     /// Set by the panel host on every panel transition; consumed at the next
     /// render, which snapshots the mouse position into `tooltips_suppressed_at`.
     suppress_tooltips_requested: bool,
@@ -73,7 +77,22 @@ impl ShellBar {
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe(&niri, |_, _, cx| cx.notify()).detach();
-        cx.observe(&sysmon, |_, _, cx| cx.notify()).detach();
+        cx.observe(&sysmon, |this: &mut Self, sysmon, cx| {
+            let track = sysmon
+                .read(cx)
+                .media
+                .as_ref()
+                .map(|media| (media.title.clone(), media.artist.clone()));
+            if this.marquee_track != track {
+                this.marquee = None;
+                if track.is_some() {
+                    this.start_marquee(cx);
+                }
+                this.marquee_track = track;
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         cx.observe(&notifications, |_, _, cx| cx.notify()).detach();
         cx.observe(&tray, |_, _, cx| cx.notify()).detach();
@@ -121,6 +140,8 @@ impl ShellBar {
             applied_geometry: None,
             clock: String::new(),
             scroll: ScrollSteps::default(),
+            marquee: None,
+            marquee_track: None,
             suppress_tooltips_requested: false,
             tooltips_suppressed_at: None,
         }
@@ -142,6 +163,41 @@ impl ShellBar {
 
     /// The anchored flavor: the drawer hangs under the pointer x in
     /// this bar's own coordinates.
+    /// Scroll the media label through once. One timer repaints for
+    /// it, as often as the label's pace asks.
+    fn start_marquee(&mut self, cx: &mut Context<Self>) {
+        let started = Instant::now();
+        let pace = crate::marquee::Pace::default();
+        self.marquee = Some((started, pace.clone()));
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            while let Some(wait) = pace.get() {
+                if started.elapsed() + wait >= crate::marquee::MAX_PASS {
+                    break;
+                }
+                cx.background_executor().timer(wait).await;
+                let current = this.update(cx, |this, cx| {
+                    let current = this.marquee.as_ref().is_some_and(|(at, _)| *at == started);
+                    if current {
+                        cx.notify();
+                    }
+                    current
+                });
+                if !current.unwrap_or(false) {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |this, cx| {
+                // a newer pass is not this one's to end
+                if this.marquee.as_ref().is_some_and(|(at, _)| *at == started) {
+                    this.marquee = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     fn toggle_panel_anchored(&self, kind: crate::panel::PanelKind, anchor_x: f32, cx: &mut App) {
         crate::panel::toggle_panel_anchored_on(&self.output, kind, anchor_x, cx);
     }
@@ -876,20 +932,35 @@ impl ShellBar {
                 .into_any_element()
             }),
             WidgetKind::Media => sysmon.media.clone().map(|media| {
-                let text = if media.artist.is_empty() {
-                    media.title.clone()
+                let theme = crate::theme::current();
+                let playing = media.status == Playback::Playing;
+                let pass = self.marquee.clone();
+                let label = (widget.mode != WidgetMode::Icon).then(|| {
+                    crate::marquee::label(
+                        crate::marquee::Label {
+                            title: media.title,
+                            artist: media.artist,
+                            title_color: if playing { theme.text } else { theme.text_dim },
+                            artist_color: theme.text_dim,
+                        },
+                        pass,
+                    )
+                });
+                let icon = if playing {
+                    widget_icon(kind)
                 } else {
-                    format!("{} – {}", media.artist, media.title)
-                };
-                let color = match media.status {
-                    Playback::Playing => crate::theme::current().accent,
-                    Playback::Paused | Playback::Stopped => crate::theme::current().text_dim,
+                    Some(WidgetIcon::Path("icons/pause.svg"))
                 };
                 sys_widget(
                     kind,
-                    widget.mode,
-                    Some(text),
-                    color,
+                    // the label replaces the widget's own text
+                    if widget.mode == WidgetMode::Text {
+                        WidgetMode::Text
+                    } else {
+                        WidgetMode::Icon
+                    },
+                    None,
+                    if playing { theme.accent } else { theme.text_dim },
                     move |sysmon: &SysMon, _| {
                         let Some(media) = &sysmon.media else {
                             return "No media".into();
@@ -909,18 +980,33 @@ impl ShellBar {
                             Playback::Stopped => format!("Stopped: {text}").into(),
                         }
                     },
-                    widget_icon(kind),
+                    icon,
                     tooltips_on,
                     self.sysmon.clone(),
-                    None,
+                    label,
                 )
-                // it plays/pauses on click: the cursor says so
+                .min_w_0()
                 .cursor_pointer()
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.sysmon
-                        .update(cx, |sysmon, cx| {
+                .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                    if *hovered && this.marquee.is_none() {
+                        this.start_marquee(cx);
+                    }
+                }))
+                .on_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                    let anchor = f32::from(event.position().x);
+                    this.toggle_panel_anchored(crate::panel::PanelKind::Media, anchor, cx)
+                }))
+                .on_aux_click(cx.listener(|this, event: &gpui::ClickEvent, _, cx| {
+                    // aux clicks cover middle and right
+                    if matches!(
+                        event,
+                        gpui::ClickEvent::Mouse(event)
+                            if event.down.button == gpui::MouseButton::Middle
+                    ) {
+                        this.sysmon.update(cx, |sysmon, cx| {
                             sysmon.request_media(crate::media::MediaAct::PlayPause, cx)
                         });
+                    }
                 }))
                 .on_scroll_wheel(
                     cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {

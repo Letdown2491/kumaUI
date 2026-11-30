@@ -322,6 +322,7 @@ pub enum PanelKind {
     Brightness,
     Mic,
     PowerProfile,
+    Media,
     Cpu,
     Ram,
     Temp,
@@ -348,6 +349,8 @@ impl PanelKind {
             PanelKind::Brightness => (360., 150., KeyboardInteractivity::OnDemand),
             PanelKind::Mic => (360., 150., KeyboardInteractivity::OnDemand),
             PanelKind::PowerProfile => (280., 170., KeyboardInteractivity::OnDemand),
+            // measured height refines this: the player list sets it
+            PanelKind::Media => (360., 240., KeyboardInteractivity::OnDemand),
             PanelKind::Cpu => (320., 220., KeyboardInteractivity::OnDemand),
             PanelKind::Ram | PanelKind::Temp | PanelKind::Disk => {
                 (320., 220., KeyboardInteractivity::OnDemand)
@@ -376,6 +379,7 @@ impl PanelKind {
             PanelKind::Brightness => "brightness",
             PanelKind::Mic => "mic",
             PanelKind::PowerProfile => "power-profile",
+            PanelKind::Media => "media",
             PanelKind::Cpu => "cpu",
             PanelKind::Ram => "ram",
             PanelKind::Temp => "temp",
@@ -473,6 +477,9 @@ impl PanelKind {
                 .into(),
             PanelKind::PowerProfile => cx
                 .new(|cx| crate::power_panel::PowerProfileView::new(sysmon, window, cx, geometry))
+                .into(),
+            PanelKind::Media => cx
+                .new(|cx| crate::media_panel::MediaPanelView::new(sysmon, window, cx, geometry))
                 .into(),
             PanelKind::Cpu => cx
                 .new(|cx| {
@@ -1622,6 +1629,7 @@ mod tests {
             PanelKind::Notifications,
             PanelKind::Volume,
             PanelKind::Brightness,
+            PanelKind::Media,
             PanelKind::DockMenu,
             PanelKind::Nostr,
             PanelKind::Weather,

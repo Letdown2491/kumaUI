@@ -22,7 +22,7 @@ use anyhow::Context as _;
 use futures_lite::{StreamExt, stream};
 use smol::channel::Receiver;
 use zbus::message::Type;
-use zbus::zvariant::OwnedValue;
+use zbus::zvariant::{ObjectPath, OwnedValue};
 use zbus::{Connection, MatchRule, Message, MessageStream};
 
 use crate::sysmon::{MediaState, Playback, SysMon, parse_playback};
@@ -82,16 +82,36 @@ impl MediaAct {
     }
 }
 
-/// One player as a read found it.
-#[derive(Clone, Debug, PartialEq)]
-struct Player {
+/// One player as a read found it. The position is not here: players
+/// do not signal it, so the panel asks while it is open.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct MediaPlayer {
     /// The unique bus name: the address calls go to.
-    owner: String,
-    media: MediaState,
+    pub owner: String,
+    pub media: MediaState,
+    pub album: String,
+    pub art: Option<String>,
+    /// What a seek must name, so one meant for the last track cannot
+    /// land on the next. None is a player that does not say.
+    pub track: Option<String>,
+    /// Microseconds, as every MPRIS time is.
+    pub length: Option<i64>,
+    pub can_play_pause: bool,
+    pub can_next: bool,
+    pub can_previous: bool,
+    pub can_seek: bool,
+}
+
+/// What the shell asks of the watch.
+pub enum Ask {
+    /// Read now.
+    Look,
+    /// Make this player the target, by its owner.
+    Pick(String),
 }
 
 struct Read {
-    players: Vec<Player>,
+    players: Vec<MediaPlayer>,
     /// A player did not answer in time.
     silent: bool,
 }
@@ -102,6 +122,9 @@ struct Read {
 struct Activity {
     clock: u64,
     last: HashMap<String, (Playback, u64)>,
+    /// The player picked in the panel: the target until it closes or
+    /// a different one starts playing.
+    picked: Option<String>,
 }
 
 impl Activity {
@@ -118,6 +141,11 @@ impl Activity {
                 None if status != Playback::Playing => 0,
                 _ => {
                     self.clock += 1;
+                    if status == Playback::Playing
+                        && self.picked.as_ref().is_some_and(|picked| *picked != player.owner)
+                    {
+                        self.picked = None;
+                    }
                     self.clock
                 }
             };
@@ -125,8 +153,9 @@ impl Activity {
         }
         // a frozen player is missing, not gone: keep its place
         if !read.silent {
-            self.last
-                .retain(|owner, _| read.players.iter().any(|player| player.owner == *owner));
+            let open = |owner: &String| read.players.iter().any(|player| player.owner == *owner);
+            self.last.retain(|owner, _| open(owner));
+            self.picked = self.picked.take().filter(open);
         }
     }
 
@@ -135,13 +164,14 @@ impl Activity {
     }
 }
 
-/// The target: a playing player first, then the one whose status
-/// changed last. With no history, paused goes before stopped, and the
+/// The target: the picked player, then a playing one, then the one
+/// whose status changed last. With no history, paused goes before stopped, and the
 /// names settle what is left, so reads agree with each other.
-fn choose<'a>(players: &'a [Player], activity: &Activity) -> Option<&'a Player> {
+fn choose<'a>(players: &'a [MediaPlayer], activity: &Activity) -> Option<&'a MediaPlayer> {
     players.iter().max_by_key(|player| {
         let media = &player.media;
         (
+            activity.picked.as_ref() == Some(&player.owner),
             media.status == Playback::Playing,
             activity.stamp(&player.owner),
             media.status == Playback::Paused,
@@ -150,9 +180,9 @@ fn choose<'a>(players: &'a [Player], activity: &Activity) -> Option<&'a Player> 
     })
 }
 
-/// Keep the watch up for the life of the shell. `refresh` asks for a
-/// read now; it closes with the entity, and that ends the watch.
-pub fn spawn(state: gpui::WeakEntity<SysMon>, refresh: Receiver<()>, cx: &mut gpui::App) {
+/// Keep the watch up for the life of the shell. `asks` closes with the
+/// entity, and that ends the watch.
+pub fn spawn(state: gpui::WeakEntity<SysMon>, asks: Receiver<Ask>, cx: &mut gpui::App) {
     cx.spawn(async move |cx| {
         let mut backoff = RECONNECT_AFTER;
         // one line per outage, not one per retry
@@ -160,7 +190,7 @@ pub fn spawn(state: gpui::WeakEntity<SysMon>, refresh: Receiver<()>, cx: &mut gp
         let mut activity = Activity::default();
         loop {
             let started = Instant::now();
-            let Err(err) = watch(&state, &refresh, &mut activity, &mut reported, cx).await else {
+            let Err(err) = watch(&state, &asks, &mut activity, &mut reported, cx).await else {
                 break;
             };
             if !reported {
@@ -168,7 +198,7 @@ pub fn spawn(state: gpui::WeakEntity<SysMon>, refresh: Receiver<()>, cx: &mut gp
                 reported = true;
             }
             // unknown is the honest state while nothing is watching
-            if !land(&state, None, cx) {
+            if !land(&state, Vec::new(), None, cx) {
                 break;
             }
             if started.elapsed() >= RECONNECT_RESET {
@@ -186,14 +216,14 @@ enum Wake {
     Changed,
     /// Something that moves neither the status nor the track.
     Noise,
-    Asked,
+    Asked(Ask),
     Gone,
 }
 
 /// One connection's worth of watching. Ok means the entity is gone.
 async fn watch(
     state: &gpui::WeakEntity<SysMon>,
-    refresh: &Receiver<()>,
+    asks: &Receiver<Ask>,
     activity: &mut Activity,
     reported: &mut bool,
     cx: &mut gpui::AsyncApp,
@@ -222,8 +252,10 @@ async fn watch(
     let mut first = true;
     loop {
         let read = timed(read_players(&calls)).await?;
+        let silent = read.silent;
         activity.update(&read);
-        if !land(state, choose(&read.players, activity), cx) {
+        let target = choose(&read.players, activity).cloned();
+        if !land(state, read.players, target, cx) {
             return Ok(());
         }
         if first {
@@ -246,25 +278,29 @@ async fn watch(
                         }
                     },
                     async {
-                        Ok(match refresh.recv().await {
-                            Ok(()) => Wake::Asked,
+                        Ok(match asks.recv().await {
+                            Ok(ask) => Wake::Asked(ask),
                             Err(_) => Wake::Gone,
                         })
                     },
                 ),
                 async {
-                    if !read.silent {
+                    if !silent {
                         smol::future::pending::<()>().await;
                     }
                     smol::Timer::at(retry).await;
-                    Ok(Wake::Asked)
+                    Ok(Wake::Asked(Ask::Look))
                 },
             )
             .await?;
             match wake {
                 Wake::Noise => continue,
                 Wake::Gone => return Ok(()),
-                Wake::Asked => break,
+                Wake::Asked(Ask::Look) => break,
+                Wake::Asked(Ask::Pick(owner)) => {
+                    activity.picked = Some(owner);
+                    break;
+                }
                 Wake::Changed => {
                     // swallow the rest of the burst: the read that
                     // follows covers it
@@ -283,8 +319,8 @@ async fn watch(
 }
 
 /// Whether a signal can move what we show. Players also announce
-/// volume, rate, and what they can do, some of them often. A body we
-/// cannot read counts, and so does a name changing hands.
+/// volume and rate, some of them often. A body we cannot read counts,
+/// and so does a name changing hands.
 fn matters(change: &Message) -> bool {
     let header = change.header();
     if header.member().is_none_or(|member| member.as_str() != "PropertiesChanged") {
@@ -294,7 +330,7 @@ fn matters(change: &Message) -> bool {
         Ok((_, changed, invalidated)) => changed
             .keys()
             .chain(&invalidated)
-            .any(|key| key == "PlaybackStatus" || key == "Metadata"),
+            .any(|key| key == "PlaybackStatus" || key == "Metadata" || key.starts_with("Can")),
         Err(_) => true,
     }
 }
@@ -334,6 +370,9 @@ async fn read_players(bus: &Connection) -> anyhow::Result<Read> {
             Ok(Err(Silent)) | Err(_) => read.silent = true,
         }
     }
+    // the bus lists names in no fixed order, and the panel lists these
+    read.players
+        .sort_by(|a, b| (&a.media.player, &a.owner).cmp(&(&b.media.player, &b.owner)));
     Ok(read)
 }
 
@@ -346,7 +385,7 @@ async fn read_player(
     bus: Connection,
     name: String,
     player: String,
-) -> Result<Option<Player>, Silent> {
+) -> Result<Option<MediaPlayer>, Silent> {
     let read = async {
         let reply = bus
             .call_method(
@@ -368,7 +407,7 @@ async fn read_player(
             )
             .await?;
         let properties: Properties = reply.body().deserialize()?;
-        anyhow::Ok(media_state(player, properties).map(|media| Player { owner, media }))
+        anyhow::Ok(media_player(owner, player, properties))
     };
     smol::future::or(async { Ok(read.await.ok().flatten()) }, async {
         smol::Timer::after(PLAYER_TIMEOUT).await;
@@ -385,22 +424,73 @@ fn display_name(name: &str) -> Option<String> {
     (player != PROXY).then(|| player.to_string())
 }
 
-fn media_state(player: String, mut properties: Properties) -> Option<MediaState> {
+fn media_player(
+    owner: String,
+    player: String,
+    mut properties: Properties,
+) -> Option<MediaPlayer> {
     let status = properties
         .get("PlaybackStatus")
         .and_then(|value| value.downcast_ref::<&str>().ok())
         .and_then(parse_playback)?;
+    // a player that leaves one out gets to try
+    let can = |key: &str| {
+        properties
+            .get(key)
+            .and_then(|value| value.downcast_ref::<bool>().ok())
+            .unwrap_or(true)
+    };
+    let playing = status == Playback::Playing;
+    let can_play_pause = can("CanControl") && can(if playing { "CanPause" } else { "CanPlay" });
+    let can_next = can("CanControl") && can("CanGoNext");
+    let can_previous = can("CanControl") && can("CanGoPrevious");
+    let can_seek = can("CanControl") && can("CanSeek");
     // no track at all is normal: a player that just opened
     let mut metadata = properties
         .remove("Metadata")
         .and_then(|value| Properties::try_from(value).ok())
         .unwrap_or_default();
-    Some(MediaState {
-        player,
-        status,
-        artist: metadata.remove("xesam:artist").map(words).unwrap_or_default(),
-        title: metadata.remove("xesam:title").map(words).unwrap_or_default(),
+    let mut text = |key: &str| metadata.remove(key).map(words).unwrap_or_default();
+    Some(MediaPlayer {
+        owner,
+        media: MediaState {
+            player,
+            status,
+            artist: text("xesam:artist"),
+            title: text("xesam:title"),
+        },
+        album: text("xesam:album"),
+        art: Some(text("mpris:artUrl")).filter(|url| !url.is_empty()),
+        track: metadata.remove("mpris:trackid").and_then(track_id),
+        length: metadata
+            .get("mpris:length")
+            .and_then(micros)
+            .filter(|length| *length > 0),
+        can_play_pause,
+        can_next,
+        can_previous,
+        can_seek,
     })
+}
+
+/// A track id a seek can name: an object path by the spec, plain text
+/// from some players. NoTrack is the spec's word for none.
+fn track_id(value: OwnedValue) -> Option<String> {
+    let id = match value.downcast_ref::<ObjectPath>() {
+        Ok(path) => path.to_string(),
+        Err(_) => value.downcast_ref::<&str>().ok()?.to_string(),
+    };
+    let names_one = ObjectPath::try_from(id.as_str()).is_ok() && !id.ends_with("/NoTrack");
+    names_one.then_some(id)
+}
+
+/// A time: signed by the spec, unsigned or a float from some players.
+fn micros(value: &OwnedValue) -> Option<i64> {
+    value
+        .downcast_ref::<i64>()
+        .ok()
+        .or_else(|| i64::try_from(value.downcast_ref::<u64>().ok()?).ok())
+        .or_else(|| Some(value.downcast_ref::<f64>().ok()? as i64))
 }
 
 /// A text value on one line. The artist is a list by the spec, and
@@ -437,6 +527,55 @@ pub async fn send(target: Option<String>, act: MediaAct) -> anyhow::Result<()> {
     .await
 }
 
+/// Where the player is in its track. None is no answer, or a player
+/// that does not say.
+pub async fn position(bus: &Connection, owner: &str) -> Option<i64> {
+    let read = async {
+        let reply = bus
+            .call_method(
+                Some(owner),
+                PATH,
+                Some(PROPERTIES),
+                "Get",
+                &(PLAYER, "Position"),
+            )
+            .await
+            .ok()?;
+        let value: OwnedValue = reply.body().deserialize().ok()?;
+        micros(&value).map(|position| position.max(0))
+    };
+    smol::future::or(read, async {
+        smol::Timer::after(PLAYER_TIMEOUT).await;
+        None
+    })
+    .await
+}
+
+/// Move to `to` in `track`. A player that names no track can only be
+/// moved by a distance, so that one is asked where it is first.
+pub async fn seek(owner: String, track: Option<String>, to: i64) -> anyhow::Result<()> {
+    timed(async {
+        let bus = Connection::session().await?;
+        let owner = owner.as_str();
+        match &track {
+            Some(track) => {
+                let track = ObjectPath::try_from(track.as_str())?;
+                bus.call_method(Some(owner), PATH, Some(PLAYER), "SetPosition", &(track, to))
+                    .await?;
+            }
+            None => {
+                let from = position(&bus, owner)
+                    .await
+                    .context("the player does not say where it is")?;
+                bus.call_method(Some(owner), PATH, Some(PLAYER), "Seek", &(to - from))
+                    .await?;
+            }
+        }
+        Ok(())
+    })
+    .await
+}
+
 /// The CLI's road when no shell takes the verb.
 pub fn send_standalone(act: MediaAct) -> anyhow::Result<()> {
     smol::block_on(send(None, act))
@@ -450,23 +589,28 @@ async fn timed<T>(call: impl Future<Output = anyhow::Result<T>>) -> anyhow::Resu
     .await
 }
 
-/// Land the target. One with neither a title nor an artist has nothing
-/// to show, but the keys still reach it. False means the entity is
-/// gone.
+/// Land a read. A target with neither a title nor an artist leaves the
+/// widget nothing to show, but the keys still reach it. False means
+/// the entity is gone.
 fn land(
     state: &gpui::WeakEntity<SysMon>,
-    target: Option<&Player>,
+    players: Vec<MediaPlayer>,
+    target: Option<MediaPlayer>,
     cx: &mut gpui::AsyncApp,
 ) -> bool {
-    let owner = target.map(|player| player.owner.clone());
+    let owner = target.as_ref().map(|player| player.owner.clone());
     let media = target
-        .map(|player| player.media.clone())
+        .map(|player| player.media)
         .filter(|media| !(media.title.is_empty() && media.artist.is_empty()));
     state
         .update(cx, |sysmon, cx| {
-            sysmon.media_target = owner;
-            if sysmon.media != media {
+            if sysmon.media != media
+                || sysmon.media_target != owner
+                || sysmon.media_players != players
+            {
                 sysmon.media = media;
+                sysmon.media_target = owner;
+                sysmon.media_players = players;
                 cx.notify();
             }
         })
@@ -478,8 +622,8 @@ mod tests {
     use super::*;
     use zbus::zvariant::Value;
 
-    fn player(name: &str, status: Playback) -> Player {
-        Player {
+    fn player(name: &str, status: Playback) -> MediaPlayer {
+        MediaPlayer {
             owner: format!(":{name}"),
             media: MediaState {
                 player: name.into(),
@@ -487,17 +631,18 @@ mod tests {
                 artist: String::new(),
                 title: "Song".into(),
             },
+            ..MediaPlayer::default()
         }
     }
 
-    fn read(players: &[Player]) -> Read {
+    fn read(players: &[MediaPlayer]) -> Read {
         Read {
             players: players.to_vec(),
             silent: false,
         }
     }
 
-    fn chosen(players: &[Player], activity: &Activity) -> String {
+    fn chosen(players: &[MediaPlayer], activity: &Activity) -> String {
         choose(players, activity).unwrap().media.player.clone()
     }
 
@@ -523,7 +668,7 @@ mod tests {
     fn the_player_used_last_keeps_the_keys() {
         use Playback::{Paused, Playing, Stopped};
         let mut activity = Activity::default();
-        let mut step = |players: &[Player]| {
+        let mut step = |players: &[MediaPlayer]| {
             activity.update(&read(players));
             chosen(players, &activity)
         };
@@ -576,6 +721,101 @@ mod tests {
         assert_eq!(name(":1.42"), None);
     }
 
+    fn state(name: &str, properties: Properties) -> Option<MediaState> {
+        media_player(":1.1".into(), name.into(), properties).map(|player| player.media)
+    }
+
+    #[test]
+    fn a_pick_holds_until_another_player_starts_or_it_closes() {
+        use Playback::{Paused, Playing};
+        let mut activity = Activity::default();
+        let both = [player("a", Paused), player("z", Playing)];
+        activity.update(&read(&both));
+        assert_eq!(chosen(&both, &activity), "z");
+        // over a playing player, and through another read
+        activity.picked = Some(":a".into());
+        activity.update(&read(&both));
+        assert_eq!(chosen(&both, &activity), "a");
+        // starting and pausing the pick itself keeps it
+        for status in [Playing, Paused] {
+            let now = [player("a", status), player("z", Playing)];
+            activity.update(&read(&now));
+            assert_eq!(chosen(&now, &activity), "a");
+        }
+        // the other one pausing does too, and starting ends it
+        let paused = [player("a", Paused), player("z", Paused)];
+        activity.update(&read(&paused));
+        assert_eq!(chosen(&paused, &activity), "a");
+        activity.update(&read(&both));
+        assert_eq!(activity.picked, None);
+        assert_eq!(chosen(&both, &activity), "z");
+        // a frozen pick is kept, a closed one is not
+        activity.picked = Some(":a".into());
+        let mut partial = read(&both[1..]);
+        partial.silent = true;
+        activity.update(&partial);
+        assert_eq!(activity.picked.as_deref(), Some(":a"));
+        activity.update(&read(&both[1..]));
+        assert_eq!(activity.picked, None);
+    }
+
+    #[test]
+    fn the_panel_fields_take_what_players_really_send() {
+        let build = |metadata: Vec<(&str, Value<'static>)>, can: &[(&str, bool)]| {
+            let metadata: HashMap<String, Value> = metadata
+                .into_iter()
+                .map(|(key, value)| (key.to_string(), value))
+                .collect();
+            let mut properties = Properties::from([
+                ("PlaybackStatus".to_string(), owned(Value::from("Playing"))),
+                ("Metadata".to_string(), owned(Value::from(metadata))),
+            ]);
+            for (key, value) in can {
+                properties.insert(key.to_string(), owned(Value::from(*value)));
+            }
+            media_player(":1.1".into(), "mpv".into(), properties).unwrap()
+        };
+        let path = |path: &'static str| Value::from(ObjectPath::try_from(path).unwrap());
+        let full = build(
+            vec![
+                ("xesam:album", Value::from("Album")),
+                ("mpris:artUrl", Value::from("https://example.com/a.jpg")),
+                ("mpris:trackid", path("/track/1")),
+                ("mpris:length", Value::from(90_000_000_i64)),
+            ],
+            &[("CanGoNext", false), ("CanPlay", false)],
+        );
+        assert_eq!(full.album, "Album");
+        assert_eq!(full.art.as_deref(), Some("https://example.com/a.jpg"));
+        assert_eq!(full.track.as_deref(), Some("/track/1"));
+        assert_eq!(full.length, Some(90_000_000));
+        // what it leaves out it gets to try; CanPlay is not about pausing
+        assert!(!full.can_next && full.can_previous && full.can_seek && full.can_play_pause);
+
+        let odd = build(
+            vec![
+                ("mpris:trackid", Value::from("/as/text")),
+                ("mpris:length", Value::from(5_u64)),
+            ],
+            &[("CanControl", false)],
+        );
+        assert_eq!(odd.track.as_deref(), Some("/as/text"));
+        assert_eq!((odd.length, odd.art.clone()), (Some(5), None));
+        assert!(!odd.can_next && !odd.can_previous && !odd.can_seek && !odd.can_play_pause);
+
+        for none in [
+            path("/org/mpris/MediaPlayer2/TrackList/NoTrack"),
+            Value::from("spotify:track:1"),
+            Value::from(1_u32),
+        ] {
+            let player = build(
+                vec![("mpris:trackid", none), ("mpris:length", Value::from(0_i64))],
+                &[],
+            );
+            assert_eq!((player.track, player.length), (None, None));
+        }
+    }
+
     #[test]
     fn properties_become_the_widget_state() {
         let full = |artist: Value<'static>| {
@@ -589,15 +829,15 @@ mod tests {
                 ("Metadata".to_string(), owned(Value::from(metadata))),
             ])
         };
-        let media = media_state("mpv".into(), full(Value::from(vec!["One", "Two"]))).unwrap();
+        let media = state("mpv", full(Value::from(vec!["One", "Two"]))).unwrap();
         assert_eq!(media.status, Playback::Paused);
         assert_eq!(media.title, "Come As You Are");
         assert_eq!(media.artist, "One, Two");
         // plain text where the spec says a list
-        let media = media_state("mpv".into(), full(Value::from("Solo"))).unwrap();
+        let media = state("mpv", full(Value::from("Solo"))).unwrap();
         assert_eq!(media.artist, "Solo");
         // and something that is neither
-        let media = media_state("mpv".into(), full(Value::from(7_u32))).unwrap();
+        let media = state("mpv", full(Value::from(7_u32))).unwrap();
         assert_eq!(media.artist, "");
 
         // no metadata is still a player; no status is not
@@ -605,12 +845,12 @@ mod tests {
             "PlaybackStatus".to_string(),
             owned(Value::from("Stopped")),
         )]);
-        assert_eq!(media_state("vlc".into(), bare).unwrap().title, "");
-        assert!(media_state("vlc".into(), Properties::new()).is_none());
+        assert_eq!(state("vlc", bare).unwrap().title, "");
+        assert!(state("vlc", Properties::new()).is_none());
     }
 
     #[test]
-    fn only_status_and_track_signals_matter() {
+    fn only_what_we_show_matters() {
         let signal = |changed: &[&str], invalidated: &[&str]| {
             let changed: HashMap<&str, Value> =
                 changed.iter().map(|key| (*key, Value::from("x"))).collect();
@@ -622,7 +862,8 @@ mod tests {
         assert!(matters(&signal(&["PlaybackStatus"], &[])));
         assert!(matters(&signal(&["Volume", "Metadata"], &[])));
         assert!(matters(&signal(&[], &["Metadata"])));
-        assert!(!matters(&signal(&["Volume", "Rate"], &["CanSeek"])));
+        assert!(matters(&signal(&["CanGoNext"], &[])));
+        assert!(!matters(&signal(&["Volume", "Rate"], &["Shuffle"])));
         let owner = Message::signal("/org/freedesktop/DBus", DBUS, "NameOwnerChanged")
             .unwrap()
             .build(&("org.mpris.MediaPlayer2.mpv", "", ":1.5"))

@@ -6,11 +6,13 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Added
 
+- A media panel: album art, a progress bar that seeks with a click, play/pause, next, and previous, and with several players open, a list to pick from (#137). A pick lasts until that player closes or a different one starts playing. Web album art loads over https only, while the panel is open, and is kept only in memory.
 - The Bluetooth panel shows when a connected device is untrusted (before, only a disconnected one said so) and offers a Trust button on paired, untrusted devices. A trusted device can reconnect without a permission prompt. Devices that are already paired are never trusted without that press.
 - The tray speaks DBusMenu (#136): an item's real menu opens as a panel now instead of every click firing Activate. Separators, checkmark and radio toggles, submenus (entered in place, a Back row returns), entry icons, and disabled entries render; ItemIsMenu applets open the menu on left click, any menu on right click, and menuless items keep the classic Activate/SecondaryActivate pair. The tree refetches on the item's AboutToShow and LayoutUpdated, so toggles repaint and silent menu changes land. Menu tooltips still show on hover.
 
 ### Changed
 
+- The media widget shows the title first with the artist dimmed after it, and a pause icon when nothing plays. It is at most 240px wide, and a longer title scrolls through once when the track changes or the pointer arrives. A click opens the media panel, and a middle click now plays or pauses.
 - The media widget and the media keys talk to players over D-Bus instead of running `playerctl`. With the widget on the bar, changes show as players announce them instead of at a check every 2 seconds.
 - With several players open, the media keys and the widget use the one that is playing (the one that started last, if several are), or else the one that last played, paused, or stopped. After kuma-shell starts, it picks a paused player before a stopped one until a player is used. They used to leave the choice to `playerctl`.
 - With the battery as the only system widget on the bar, kuma-shell reads just the battery every 2 seconds, and repaints for it only when it changes. It used to read the CPU, memory, temperature, and disk too, and the changing uptime and load repainted the bar nearly every time.

@@ -68,7 +68,8 @@ functions (unit-tested) separate from the process spawns.
   only seen at the next read. It has no gate: the media keys need to
   know which player was used last, widget or not. The CLI hands its
   media verbs to the shell for the same reason, and calls a player
-  itself only when no shell takes them.
+  itself only when no shell takes them. Players do not signal their
+  position, so the media panel reads it once a second while it is open.
 - When the notification daemon and system tray arrive (they need zbus
   anyway), revisit this ADR: the poll readers sit behind an adapter seam
   (`sysmon.rs` readers), so a D-Bus adapter replaces the subprocess adapter
