@@ -6,16 +6,20 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Added
 
+- The Bluetooth panel shows when a connected device is untrusted (before, only a disconnected one said so) and offers a Trust button on paired, untrusted devices. A trusted device can reconnect without a permission prompt. Devices that are already paired are never trusted without that press.
 - The tray speaks DBusMenu (#136): an item's real menu opens as a panel now instead of every click firing Activate. Separators, checkmark and radio toggles, submenus (entered in place, a Back row returns), entry icons, and disabled entries render; ItemIsMenu applets open the menu on left click, any menu on right click, and menuless items keep the classic Activate/SecondaryActivate pair. The tree refetches on the item's AboutToShow and LayoutUpdated, so toggles repaint and silent menu changes land. Menu tooltips still show on hover.
 
 ### Changed
 
+- Device rows in the Bluetooth panel put the name on its own line, with the state and battery under it, so buttons no longer squeeze the name down to a few letters. About seven rows show before the list scrolls, instead of ten.
 - kuma-shell stops polling audio twice a second: it subscribes to the PulseAudio socket (pipewire-pulse) and reads the volume and microphone around each change, with a check every 30 seconds for anything missed (every 5 while there is no sink or no source to read). Two wpctl processes every half second are gone from an idle desktop. Without the socket it polls as before and keeps trying to subscribe. Brightness keeps its half-second read (no process involved) and confirms its changes apart from audio's.
 - Bluetooth status in the bar, the panel, and the settings arrives on BlueZ's own D-Bus signals instead of a `bluetoothctl` poll (every 5 seconds, or every 2 plus one call per device with the panel open): connections, batteries, and the radio's state show as they change, and the watch reconnects when the Bluetooth service restarts. Connecting, pairing, removing, scanning, and the radio switch still go through `bluetoothctl`.
 - The recording indicator looks for a recorder every 2 seconds instead of every half second, so the dot can appear up to 2 seconds after a recording starts; while one runs, its timer still counts seconds.
 
 ### Fixed
 
+- Pairing from the Bluetooth panel says when the device could not be trusted: that step's failure was only logged, or dropped entirely when the command could not run, and the pairing looked complete.
+- The Unpair button in the Bluetooth panel no longer also clicks its row, which connected or disconnected the device along with it.
 - kuma-shell gives back the memory a busy panel used: it now caps glibc's heap at two arenas when it starts, where the default allows eight per CPU core. In a test that opened the Backgrounds settings page five times over twenty 4K wallpapers, private memory peaked at 219 MB instead of 432 MB and settled at 87 MB instead of 374 MB. Setting `MALLOC_ARENA_MAX` in the environment still overrides the cap.
 - Notifications that wait for an answer stay up until they get one: a toast with buttons whose app asked for it never to expire used to be hidden after 5 seconds like any other, and the app was told it had expired. Blueman's Bluetooth authorization request then went unanswered. These toasts now have no countdown, step aside for other toasts and come back, stay put while the pointer is on them, and wait out Do Not Disturb. Clicking the text of one (when the app set no default action) only puts it away: it stays in the notification panel with its buttons.
 - Toasts no longer cut off their buttons under a longer message: the toast's surface kept its first height (88px) whatever its content needed, and now grows to fit, up to 220px. Toasts that wait for an answer also show up to five lines of text instead of two.

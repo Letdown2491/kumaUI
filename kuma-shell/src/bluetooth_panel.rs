@@ -87,19 +87,7 @@ impl BluetoothPanelView {
         } else {
             BluetoothAct::Pair
         };
-        let state_word = if busy {
-            "working..."
-        } else if device.connected {
-            "connected"
-        } else if device.paired {
-            if device.trusted {
-                "paired"
-            } else {
-                "paired, untrusted"
-            }
-        } else {
-            "nearby"
-        };
+        let state_word = if busy { "working..." } else { state_word(device) };
 
         let mut row = div()
             .id(gpui::SharedString::from(format!("bt-{}", device.mac)))
@@ -117,41 +105,65 @@ impl BluetoothPanelView {
                     .size(px(15.))
                     .text_color(rgb(if device.connected { crate::theme::current().accent } else { crate::theme::current().text })),
             )
+            // the name gets a line of its own: beside the state and
+            // the buttons, it was cut to a few letters
             .child(
                 div()
+                    .flex()
+                    .flex_col()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.5))
-                    .text_color(rgb(if device.connected { crate::theme::current().accent } else { crate::theme::current().text }))
-                    .truncate()
-                    .child(device.alias.clone()),
-            );
-        if let Some(battery) = device.battery {
-            row = row.child(
-                div()
-                    .text_size(px(11.))
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .child(format!("{battery}%")),
-            );
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_color(rgb(if device.connected { crate::theme::current().accent } else { crate::theme::current().text }))
+                            .truncate()
+                            .child(device.alias.clone()),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(11.))
+                            .text_color(rgb(if device.connected { crate::theme::current().text } else { crate::theme::current().text_dim }))
+                            .truncate()
+                            .child(match device.battery {
+                                Some(battery) => format!("{state_word}, {battery}%"),
+                                None => state_word.to_string(),
+                            }),
+                    ),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.sysmon.update(cx, |sysmon, cx| {
+                    sysmon.request_bluetooth_act(act, mac.clone(), cx)
+                });
+            }));
+
+        // an untrusted device has to ask each time it connects by
+        // itself. Trusting it is a person's call, so this is a button.
+        // Clicks bubble: every button in a row stops its own, or the
+        // row would also connect or disconnect the device. The unpair
+        // question needs the room while it is up.
+        let armed = self.armed_remove.as_deref() == Some(device.mac.as_str());
+        if device.paired && !device.trusted && !busy && !armed {
+            let trust_mac = device.mac.clone();
+            row = row.child(kit::button(
+                gpui::SharedString::from(format!("bt-trust-{}", device.mac)),
+                "Trust",
+                Some("icons/shield-check.svg"),
+                kit::ButtonVariant::Ghost,
+                cx.listener(move |this, _, _, cx| {
+                    cx.stop_propagation();
+                    this.sysmon.update(cx, |sysmon, cx| {
+                        sysmon.request_bluetooth_act(BluetoothAct::Trust, trust_mac.clone(), cx)
+                    });
+                }),
+            ));
         }
-        row = row.child(
-            div()
-                .text_size(px(11.))
-                .text_color(rgb(if device.connected { crate::theme::current().text } else { crate::theme::current().text_dim }))
-                .child(state_word),
-        )
-        .on_click(cx.listener(move |this, _, _, cx| {
-            this.sysmon.update(cx, |sysmon, cx| {
-                sysmon.request_bluetooth_act(act, mac.clone(), cx)
-            });
-        }));
 
         // the paired device's long-leave: remove the pairing entirely
         // (one mis-tap must not unpair a device: the kit's
         // arm-then-confirm, keyed to this row)
         if device.paired {
             let remove_mac = device.mac.clone();
-            let armed = self.armed_remove.as_deref() == Some(device.mac.as_str());
             if armed {
                 row = row.child(kit::button(
                     gpui::SharedString::from(format!("bt-remove-{}", device.mac)),
@@ -159,6 +171,7 @@ impl BluetoothPanelView {
                     Some("icons/trash.svg"),
                     kit::ButtonVariant::Destructive,
                     cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
                         this.remove_clicked(&remove_mac, cx);
                     }),
                 ));
@@ -168,6 +181,7 @@ impl BluetoothPanelView {
                     "icons/trash.svg",
                     kit::ButtonVariant::Ghost,
                     cx.listener(move |this, _, _, cx| {
+                        cx.stop_propagation();
                         this.remove_clicked(&remove_mac, cx);
                     }),
                 ));
@@ -286,8 +300,8 @@ impl Render for BluetoothPanelView {
                 )
                 .into_any_element()]
             } else {
-                // ten rows visible, the rest scroll, the Wi-Fi list's
-                // cap
+                // about seven two-line rows visible, the rest scroll:
+                // the Wi-Fi list's cap
                 vec![div()
                     .id("bluetooth-device-list")
                     .flex()
@@ -306,5 +320,43 @@ impl Render for BluetoothPanelView {
             });
 
         self.measured(content, window, cx)
+    }
+}
+
+/// A device's state in words. Untrusted shows on a connected device
+/// too: it decides whether the next connection has to ask.
+fn state_word(device: &BluetoothDevice) -> &'static str {
+    match (device.connected, device.paired, device.trusted) {
+        (true, true, false) => "connected, untrusted",
+        (true, _, _) => "connected",
+        (false, true, true) => "paired",
+        (false, true, false) => "paired, untrusted",
+        (false, false, _) => "nearby",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn untrusted_shows_whether_or_not_the_device_is_connected() {
+        let word = |connected, paired, trusted| {
+            state_word(&BluetoothDevice {
+                mac: "00:00:00:00:00:00".into(),
+                alias: "Test".into(),
+                connected,
+                paired,
+                trusted,
+                battery: None,
+            })
+        };
+        assert_eq!(word(true, true, true), "connected");
+        assert_eq!(word(true, true, false), "connected, untrusted");
+        assert_eq!(word(false, true, true), "paired");
+        assert_eq!(word(false, true, false), "paired, untrusted");
+        // trust means nothing before pairing
+        assert_eq!(word(false, false, false), "nearby");
+        assert_eq!(word(true, false, false), "connected");
     }
 }

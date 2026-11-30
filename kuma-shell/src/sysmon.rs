@@ -1019,9 +1019,9 @@ impl SysMon {
     }
 
     /// One bluetoothctl act on a device: connect, disconnect, pair
-    /// (pair, then trust, then connect: a paired-but-untrusted device
-    /// waits for permission, so the panel never leaves one behind),
-    /// or remove. `busy` tags the row while it runs; a failure lands
+    /// (pair, then trust, then connect: a failed trust still connects,
+    /// and the error line says the device is untrusted), trust, or
+    /// remove. `busy` tags the row while it runs; a failure lands
     /// in `bt_error` and the next scan reconciles.
     pub fn request_bluetooth_act(
         &mut self,
@@ -2109,8 +2109,12 @@ pub enum BluetoothAct {
     Connect,
     Disconnect,
     /// Pair, then trust, then connect: a paired-but-untrusted device
-    /// waits for permission, so the panel never leaves one behind.
+    /// waits for permission, so the panel says so if the trust fails.
     Pair,
+    /// Let a paired device connect without asking. Only ever a
+    /// person's press: the panel never trusts an already paired device
+    /// by itself.
+    Trust,
     /// Unpair and forget.
     Remove,
 }
@@ -2129,13 +2133,19 @@ impl BluetoothAct {
             BluetoothAct::Pair => {
                 let status = timed_output("bluetoothctl", &["pair", mac], 20)?.status;
                 anyhow::ensure!(status.success(), "pairing failed");
-                if let Ok(trust) = timed_output("bluetoothctl", &["trust", mac], 10)
-                    && !trust.status.success()
-                {
-                    log::info!("bluetooth: trust after pair failed for {mac}");
+                // both always run, and a command that could not run or
+                // timed out is as much a failure as one that said no
+                let trusted = timed_output("bluetoothctl", &["trust", mac], 10)
+                    .is_ok_and(|output| output.status.success());
+                let connected = timed_output("bluetoothctl", &["connect", mac], 15)
+                    .is_ok_and(|output| output.status.success());
+                if let Some(error) = pair_error(trusted, connected) {
+                    anyhow::bail!(error);
                 }
-                let status = timed_output("bluetoothctl", &["connect", mac], 15)?.status;
-                anyhow::ensure!(status.success(), "paired, but connect failed");
+            }
+            BluetoothAct::Trust => {
+                let status = timed_output("bluetoothctl", &["trust", mac], 10)?.status;
+                anyhow::ensure!(status.success(), "trust failed");
             }
             BluetoothAct::Remove => {
                 let status = timed_output("bluetoothctl", &["remove", mac], 10)?.status;
@@ -2143,6 +2153,16 @@ impl BluetoothAct {
             }
         }
         Ok(())
+    }
+}
+
+/// What the panel says about a pairing whose later steps went wrong.
+fn pair_error(trusted: bool, connected: bool) -> Option<&'static str> {
+    match (trusted, connected) {
+        (true, true) => None,
+        (true, false) => Some("paired, but connect failed"),
+        (false, true) => Some("paired and connected, but trust failed"),
+        (false, false) => Some("paired, but trust and connect failed"),
     }
 }
 
@@ -2759,6 +2779,16 @@ fn read_uptime() -> Option<u64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_pairing_reports_each_step_that_failed() {
+        assert_eq!(pair_error(true, true), None);
+        // a failed trust is never hidden by a connect that worked, nor
+        // by one that failed too
+        assert!(pair_error(false, true).unwrap().contains("trust failed"));
+        assert!(pair_error(false, false).unwrap().contains("trust and connect"));
+        assert_eq!(pair_error(true, false), Some("paired, but connect failed"));
+    }
 
     #[test]
     fn absolute_writes_collapse_into_the_newest() {
