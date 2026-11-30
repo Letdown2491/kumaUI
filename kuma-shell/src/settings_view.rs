@@ -416,6 +416,21 @@ impl SettingsView {
         on_pick: impl Fn(&mut Settings, T, &mut gpui::Context<Settings>) + Clone + 'static,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
+        self.segmented_except(id, options, current, None, label_of, on_pick, cx)
+    }
+
+    /// `segmented`, with one option that cannot be picked.
+    #[allow(clippy::too_many_arguments)]
+    fn segmented_except<T: Copy + PartialEq + std::fmt::Debug + 'static>(
+        &self,
+        id: &str,
+        options: &[T],
+        current: T,
+        unavailable: Option<T>,
+        label_of: impl Fn(T) -> String,
+        on_pick: impl Fn(&mut Settings, T, &mut gpui::Context<Settings>) + Clone + 'static,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
         div()
             .id(SharedString::from(format!("seg-{id}")))
             .flex()
@@ -426,15 +441,20 @@ impl SettingsView {
             .children(options.iter().map(|&option| {
                 let active = option == current;
                 let on_pick = on_pick.clone();
-                div()
+                let segment = div()
                     .id(SharedString::from(format!("seg-{id}-{option:?}")))
                     .px_2()
                     .py_1()
                     .rounded_sm()
                     .text_size(px(design::TEXT_SMALL))
-                    .cursor_pointer()
                     .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().inset }))
                     .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text_dim }))
+                    .child(label_of(option));
+                if unavailable == Some(option) {
+                    return segment.opacity(0.4);
+                }
+                segment
+                    .cursor_pointer()
                     .hover(|style| {
                         style
                             .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().surface }))
@@ -444,7 +464,6 @@ impl SettingsView {
                         this.settings
                             .update(cx, |settings, cx| on_pick(settings, option, cx));
                     }))
-                    .child(label_of(option))
             }))
     }
 
@@ -728,6 +747,7 @@ impl SettingsView {
         let settings = self.settings.read(cx);
         let enabled = settings.dock.enabled;
         let position = settings.dock.position;
+        let bar = settings.bar.position;
 
         let positions = [
             crate::settings::DockPosition::Bottom,
@@ -735,10 +755,11 @@ impl SettingsView {
             crate::settings::DockPosition::Left,
             crate::settings::DockPosition::Right,
         ];
-        let position_segmented = self.segmented(
+        let position_segmented = self.segmented_except(
             "dock-position",
             &positions,
             position,
+            positions.into_iter().find(|position| position.is_bars(bar)),
             |position| position.label().to_string(),
             |settings, position: crate::settings::DockPosition, cx| {
                 settings.set_dock_position(position, cx);
@@ -767,6 +788,12 @@ impl SettingsView {
                 },
             ))
             .child(kit::setting_row("Position", position_segmented))
+            .child(
+                div()
+                    .text_size(px(design::TEXT_SMALL))
+                    .text_color(rgb(crate::theme::current().text_dim))
+                    .child(format!("The {} edge is used by the bar.", bar.label())),
+            )
             .child(
                 div()
                     .text_size(px(design::TEXT_SMALL))

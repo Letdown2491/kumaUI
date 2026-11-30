@@ -994,6 +994,23 @@ impl DockPosition {
         }
     }
 
+    /// Whether the bar is on this edge. The two never share one.
+    pub fn is_bars(self, bar: BarPosition) -> bool {
+        matches!(
+            (self, bar),
+            (DockPosition::Top, BarPosition::Top) | (DockPosition::Bottom, BarPosition::Bottom)
+        )
+    }
+
+    fn opposite(self) -> DockPosition {
+        match self {
+            DockPosition::Bottom => DockPosition::Top,
+            DockPosition::Top => DockPosition::Bottom,
+            DockPosition::Left => DockPosition::Right,
+            DockPosition::Right => DockPosition::Left,
+        }
+    }
+
     /// True when the dock runs along the screen's horizontal edges.
     pub fn is_horizontal(self) -> bool {
         matches!(self, DockPosition::Bottom | DockPosition::Top)
@@ -1235,6 +1252,7 @@ impl Settings {
         .map_err(anyhow::Error::msg)?;
         settings.clamp_modes();
         settings.dock.adopt_old_pins();
+        settings.part_edges();
         Ok(settings)
     }
 
@@ -1273,6 +1291,14 @@ impl Settings {
             }
         }
         kinds
+    }
+
+    /// Keep the bar and the dock on different edges. The dock is the one
+    /// that moves; while it is off, it has nothing to move away from.
+    fn part_edges(&mut self) {
+        if self.dock.enabled && self.dock.position.is_bars(self.bar.position) {
+            self.dock.position = self.dock.position.opposite();
+        }
     }
 
     /// Every placement's mode must be one its widget offers: a config
@@ -1529,6 +1555,7 @@ impl Settings {
 
     pub fn set_position(&mut self, position: BarPosition, cx: &mut Context<Self>) {
         self.bar.position = position;
+        self.part_edges();
         self.commit(cx);
     }
 
@@ -1693,10 +1720,15 @@ impl Settings {
 
     pub fn set_dock_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
         self.dock.enabled = enabled;
+        self.part_edges();
         self.commit(cx);
     }
 
+    /// The bar's edge is taken: choosing it does nothing.
     pub fn set_dock_position(&mut self, position: DockPosition, cx: &mut Context<Self>) {
+        if position.is_bars(self.bar.position) {
+            return;
+        }
         self.dock.position = position;
         self.commit(cx);
     }
@@ -2174,6 +2206,28 @@ kind = \"nostr\"
         assert_eq!(order("x", 99), (true, "abcdx".into()));
         // the same app in another case moves, and is never pinned twice
         assert_eq!(order("A", 4), (true, "bcda".into()));
+    }
+
+    #[test]
+    fn the_dock_makes_way_for_the_bar() {
+        use DockPosition::{Bottom, Left, Right, Top};
+        let parted = |enabled, dock, bar| {
+            let mut settings = Settings::default();
+            settings.dock.enabled = enabled;
+            settings.dock.position = dock;
+            settings.bar.position = bar;
+            settings.part_edges();
+            // the bar never moves
+            assert_eq!(settings.bar.position, bar);
+            settings.dock.position
+        };
+        assert_eq!(parted(true, Top, BarPosition::Top), Bottom);
+        assert_eq!(parted(true, Bottom, BarPosition::Bottom), Top);
+        // a dock on another edge stays, and so does one that is off
+        assert_eq!(parted(true, Bottom, BarPosition::Top), Bottom);
+        assert_eq!(parted(true, Left, BarPosition::Top), Left);
+        assert_eq!(parted(true, Right, BarPosition::Bottom), Right);
+        assert_eq!(parted(false, Top, BarPosition::Top), Top);
     }
 
     fn read_dock(text: &str) -> DockSettings {

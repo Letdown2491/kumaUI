@@ -22,6 +22,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- The bar and the dock no longer share an edge. The Dock page does not offer the bar's edge, and a dock on it moves to the opposite edge, such as when you move the bar there. The bar stays where you put it.
 - The dock's menu fits its contents. One too long to join the dock opens as a separate card. It used to stick out past the end of a small dock.
 - Clicking an app in the dock goes to the window you used last, and each further click to its next one. It used to start from the oldest. A dot shows for each open window, up to three, and a bar marks the app in use.
 - Until you change the dock's pins, it shows the first installed terminal (Higuma first), the first installed browser (Zen first), and Koguma, and follows what is installed. It used to choose once, could not choose Higuma or Zen, and kept an empty list if it found nothing. Pins you already have stay as they are.
