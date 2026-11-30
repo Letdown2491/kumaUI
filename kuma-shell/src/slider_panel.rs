@@ -1,3 +1,4 @@
+use kuma_platform::design;
 use std::collections::HashMap;
 
 use gpui::{
@@ -324,7 +325,7 @@ impl Render for SliderPanelView {
                                         div()
                                             .flex_1()
                                             .min_w_0()
-                                            .text_size(px(12.))
+                                            .text_size(px(design::TEXT_BODY))
                                             .text_color(rgb(crate::theme::current().text))
                                             .truncate()
                                             .child(panel.model.clone()),
@@ -337,7 +338,7 @@ impl Render for SliderPanelView {
                                         .child(
                                             div()
                                                 .w(px(32.))
-                                                .text_size(px(11.))
+                                                .text_size(px(design::TEXT_SMALL))
                                                 .text_color(rgb(
                                                     crate::theme::current().text_dim,
                                                 ))
@@ -348,7 +349,7 @@ impl Render for SliderPanelView {
                                     .when_none(&panel.percent, |el| {
                                         el.child(
                                             div()
-                                                .text_size(px(11.5))
+                                                .text_size(px(design::TEXT_SMALL))
                                                 .text_color(rgb(
                                                     crate::theme::current().text_dim,
                                                 ))
@@ -374,7 +375,7 @@ impl Render for SliderPanelView {
                             .when_some(panel.error.clone(), |el, error| {
                                 el.child(
                                     div()
-                                        .text_size(px(11.))
+                                        .text_size(px(design::TEXT_SMALL))
                                         .text_color(rgb(crate::theme::URGENT))
                                         .child(error),
                                 )
@@ -393,7 +394,7 @@ impl Render for SliderPanelView {
                     vec![div()
                         .id("no-streams")
                         .py_1()
-                        .text_size(px(11.5))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .child("No apps playing")]
                 } else {
@@ -449,7 +450,7 @@ impl Render for SliderPanelView {
                                     div()
                                         .flex_1()
                                         .min_w_0()
-                                        .text_size(px(12.))
+                                        .text_size(px(design::TEXT_BODY))
                                         .text_color(rgb(crate::theme::current().text))
                                         .truncate()
                                         .child(label),
@@ -458,7 +459,7 @@ impl Render for SliderPanelView {
                                 .child(
                                     div()
                                         .w(px(32.))
-                                        .text_size(px(11.))
+                                        .text_size(px(design::TEXT_SMALL))
                                         .text_color(rgb(crate::theme::current().text_dim))
                                         .text_align(TextAlign::Right)
                                         .child(format!("{}%", stream.percent)),

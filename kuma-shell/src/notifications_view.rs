@@ -1,6 +1,7 @@
 //! The notification surfaces: the toast that pops under the bar when a
 //! notification arrives, and the history panel behind the bell widget.
 
+use kuma_platform::design;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -19,20 +20,23 @@ use crate::settings::Settings;
 
 /// The toast card's corner radius: the drain bar insets itself by this so
 /// it stays inside the rounded corners (gpui's overflow clip is rectangular).
-const TOAST_RADIUS: f32 = 12.;
+const TOAST_RADIUS: f32 = design::RADIUS_SURFACE;
 /// The toast window's first guess at its height; the measured-height flow
 /// refines it to the content (a wrapped body makes it taller).
 pub const TOAST_HEIGHT: f32 = 88.;
-/// How tall the wrapped body may grow (two lines of 11px text) before it
-/// clips; toasts are taps on the shoulder, not reading panes.
-const BODY_MAX_HEIGHT: f32 = 30.;
+/// The body's line height, set so that the limits below are whole
+/// lines and never cut one in half.
+const BODY_LINE: f32 = 18.;
+/// How tall the wrapped body may grow (two lines) before it clips;
+/// toasts are taps on the shoulder, not reading panes.
+const BODY_MAX_HEIGHT: f32 = 2. * BODY_LINE;
 /// A prompt's body shows more (five lines): what is being approved is
 /// the part that must be read.
-const PROMPT_BODY_MAX_HEIGHT: f32 = 75.;
+const PROMPT_BODY_MAX_HEIGHT: f32 = 5. * BODY_LINE;
 /// The toast's height bounds. The top one fits a prompt's full body
 /// and two rows of buttons.
 const TOAST_HEIGHT_MIN: f32 = 64.;
-const TOAST_HEIGHT_MAX: f32 = 220.;
+const TOAST_HEIGHT_MAX: f32 = 248.;
 /// How often a toast asks for one height before settling for what the
 /// compositor gives: a refusal must not become a redraw loop.
 const RESIZE_TRIES: u8 = 5;
@@ -167,7 +171,7 @@ impl Render for ToastView {
             .id("toast")
             .flex()
             .flex_col()
-            .rounded_xl()
+            .rounded(px(design::RADIUS_SURFACE))
             .bg(rgba(crate::theme::current().panel_bg))
             .border_1()
             .border_color(rgb(crate::theme::current().divider))
@@ -224,7 +228,7 @@ impl Render for ToastView {
                             })
                             .child(
                                 div()
-                                    .text_size(px(10.))
+                                    .text_size(px(design::TEXT_LABEL))
                                     .text_color(rgb(crate::theme::current().text_dim))
                                     .truncate()
                                     .child(notification.app_name.clone()),
@@ -232,7 +236,7 @@ impl Render for ToastView {
                     )
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(design::TEXT_BODY))
                             .text_color(rgb(crate::theme::current().text))
                             .truncate()
                             .child(notification.summary.clone()),
@@ -240,8 +244,9 @@ impl Render for ToastView {
                     .when(!notification.body.is_empty(), |el| {
                         el.child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(px(design::TEXT_SMALL))
                                 .text_color(rgb(crate::theme::current().text_dim))
+                                .line_height(px(BODY_LINE))
                                 .max_h(px(body_max))
                                 .overflow_hidden()
                                 .child(notification.body.clone()),
@@ -543,14 +548,14 @@ fn app_group(
                 .child(
                     div()
                         .flex_1()
-                        .text_size(px(10.))
+                        .text_size(px(design::TEXT_LABEL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .truncate()
                         .child(app_name.clone()),
                 )
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(px(design::TEXT_LABEL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .child(format!("{count}")),
                 )
@@ -610,7 +615,7 @@ fn notification_card(
                         })
                         .child(
                             div()
-                                .text_size(px(10.))
+                                .text_size(px(design::TEXT_LABEL))
                                 .text_color(rgb(crate::theme::current().text_dim))
                                 .truncate()
                                 .child(app_name),
@@ -618,21 +623,21 @@ fn notification_card(
                 )
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(px(design::TEXT_LABEL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .child(when),
                 ),
         )
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::current().text))
                 .child(summary),
         )
         .when(!body.is_empty(), |el| {
             el.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child(body),
             )

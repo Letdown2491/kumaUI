@@ -1,3 +1,4 @@
+use kuma_platform::design;
 use std::collections::HashMap;
 use std::path::PathBuf;
 
@@ -849,27 +850,27 @@ impl Render for LauncherView {
                             .gap_2()
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(px(design::TEXT_BODY))
                                     .text_color(rgb(crate::theme::current().text_dim))
                                     .child("Search"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(px(design::TEXT_BODY))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(rgb(crate::theme::current().text))
                                     .child(query.clone()),
                             )
                             .child(
                                 div()
-                                    .text_size(px(12.))
+                                    .text_size(px(design::TEXT_BODY))
                                     .text_color(rgb(crate::theme::current().text_dim))
                                     .child(format!("· {rows_count} {noun}")),
                             )
                             .child(div().flex_1())
                             .child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(px(design::TEXT_SMALL))
                                     .text_color(rgb(crate::theme::current().text_dim))
                                     .child("Esc clears"),
                             )
@@ -913,7 +914,7 @@ fn section_header(label: &'static str) -> Div {
         .pt_1()
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child(label.to_string()),
@@ -940,7 +941,7 @@ fn app_row(
         .gap_2()
         .px_3()
         .py_2()
-        .rounded_lg()
+        .rounded(px(design::RADIUS_INNER))
         // the wifi row's fills: inset at rest, surface when selected,
         // hover brightens; no naked rows on the drawer
         .bg(rgb(if is_selected {
@@ -984,7 +985,7 @@ fn app_row(
                     ),
                 })
                 .when_none(&icon, |el| {
-                    el.text_size(px(12.5))
+                    el.text_size(px(design::TEXT_BODY))
                         .text_color(rgb(if is_selected {
                             crate::theme::current().accent
                         } else {
@@ -1004,7 +1005,7 @@ fn app_row(
                 .gap_0p5()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(design::TEXT_BODY))
                         .font_weight(if is_selected {
                             gpui::FontWeight::SEMIBOLD
                         } else {
@@ -1017,7 +1018,7 @@ fn app_row(
                 .when(!app.generic.is_empty(), |el| {
                     el.child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(design::TEXT_SMALL))
                             .text_color(rgb(crate::theme::current().text_dim))
                             .truncate()
                             .child(app.generic.clone()),
@@ -1061,7 +1062,7 @@ fn calc_row(
         .gap_2()
         .px_3()
         .py_2()
-        .rounded_lg()
+        .rounded(px(design::RADIUS_INNER))
         // the app row's fills: inset at rest, surface when selected
         .bg(rgb(if is_selected {
             crate::theme::current().surface
@@ -1106,7 +1107,7 @@ fn calc_row(
                 .gap_0p5()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(design::TEXT_BODY))
                         .font_weight(if is_selected {
                             gpui::FontWeight::SEMIBOLD
                         } else {
@@ -1118,7 +1119,7 @@ fn calc_row(
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .truncate()
                         .child(format!("Enter copies · {query}")),

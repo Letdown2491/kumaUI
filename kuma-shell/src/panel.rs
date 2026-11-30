@@ -16,7 +16,7 @@ use gpui::{
 use crate::surfaces::display_key;
 
 pub const COVE: f32 = 16.;
-pub const CORNER_RADIUS: f32 = 12.;
+pub const CORNER_RADIUS: f32 = kuma_platform::design::RADIUS_SURFACE;
 
 /// Which edge the drawer hangs from: the coves flare out toward the
 /// owner surface (bar or dock) on that edge, and the convex rounded
@@ -348,7 +348,7 @@ impl PanelKind {
             PanelKind::Volume => (360., 150., KeyboardInteractivity::OnDemand),
             PanelKind::Brightness => (360., 150., KeyboardInteractivity::OnDemand),
             PanelKind::Mic => (360., 150., KeyboardInteractivity::OnDemand),
-            PanelKind::PowerProfile => (280., 170., KeyboardInteractivity::OnDemand),
+            PanelKind::PowerProfile => (280., 182., KeyboardInteractivity::OnDemand),
             // measured height refines this: the player list sets it
             PanelKind::Media => (392., 274., KeyboardInteractivity::OnDemand),
             PanelKind::Cpu => (320., 220., KeyboardInteractivity::OnDemand),
@@ -356,7 +356,7 @@ impl PanelKind {
                 (320., 220., KeyboardInteractivity::OnDemand)
             }
             PanelKind::Battery => (320., 220., KeyboardInteractivity::OnDemand),
-            PanelKind::DockMenu => (180., 96., KeyboardInteractivity::OnDemand),
+            PanelKind::DockMenu => (180., 102., KeyboardInteractivity::OnDemand),
             // the tray menu's height is measured content: the bound is
             // the scroll cap for a long menu
             PanelKind::TrayMenu => (280., 480., KeyboardInteractivity::OnDemand),
@@ -1095,18 +1095,6 @@ pub fn chrome(
     cx: &mut App,
     content: impl IntoElement,
 ) -> Stateful<Div> {
-    chrome_rounded(geometry, CORNER_RADIUS, window, cx, content)
-}
-
-/// [`chrome`] with its own corner radius, while panels move to the
-/// shared design scale one at a time.
-pub fn chrome_rounded(
-    geometry: PanelGeometry,
-    radius: f32,
-    window: &mut Window,
-    cx: &mut App,
-    content: impl IntoElement,
-) -> Stateful<Div> {
     let PanelGeometry {
         width,
         height,
@@ -1164,7 +1152,7 @@ pub fn chrome_rounded(
         .child(
             svg()
                 .data(&cached_drawer_silhouette(
-                    width, height, cove, radius, cove_side,
+                    width, height, cove, CORNER_RADIUS, cove_side,
                 ))
                 .absolute()
                 .top(px(drawer_top))

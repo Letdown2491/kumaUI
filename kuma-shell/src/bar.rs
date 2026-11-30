@@ -441,9 +441,6 @@ fn self_corner(
     if corners.bottom_right { br(el) } else { el }
 }
 
-/// Tooltips keep their own size for now.
-const TOOLTIP_TEXT: f32 = 12.;
-
 /// A tooltip that reads its text fresh from SysMon every render, so the value
 /// updates while it hangs there, not just when it first appears.
 struct SysmonTooltip {
@@ -457,9 +454,9 @@ impl Render for SysmonTooltip {
         div()
             .px_2()
             .py_1()
-            .rounded_sm()
-            .bg(rgb(0x11111B))
-            .text_size(px(TOOLTIP_TEXT))
+            .rounded(px(design::RADIUS_CONTROL))
+            .bg(rgb(crate::theme::current().inset))
+            .text_size(px(design::TEXT_SMALL))
             .text_color(rgb(crate::theme::current().text))
             // one line by design: these are short status labels, and a
             // wrapped tail ("held" alone on line two) reads broken

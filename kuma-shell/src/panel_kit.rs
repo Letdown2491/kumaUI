@@ -4,6 +4,7 @@
 //! column of cards; the pieces here are the card, the button, the
 //! empty state, and the header, so no panel grows its own dialect.
 
+use kuma_platform::design;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -26,15 +27,15 @@ pub fn card(id: impl Into<SharedString>) -> gpui::Stateful<Div> {
         .gap_2p5()
         .px_3p5()
         .py_3()
-        .rounded_lg()
+        .rounded(px(design::RADIUS_INNER))
         .bg(rgb(crate::theme::current().surface))
 }
 
-/// A card's title: the 13px semibold line every card opens with, over
-/// its 11px dim description (when it has one).
+/// A card's title: the semibold heading every card opens with, over
+/// its small dim description (when it has one).
 pub fn card_title(title: &str) -> Div {
     div()
-        .text_size(px(13.))
+        .text_size(px(design::TEXT_HEADING))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(crate::theme::current().text))
         .child(title.to_string())
@@ -44,7 +45,7 @@ pub fn card_title(title: &str) -> Div {
 /// that says what the control below it does.
 pub fn card_note(note: &str) -> Div {
     div()
-        .text_size(px(11.))
+        .text_size(px(design::TEXT_SMALL))
         .text_color(rgb(crate::theme::current().text_dim))
         .child(note.to_string())
 }
@@ -100,7 +101,7 @@ pub fn dropdown<V: 'static>(
                 .gap_1()
                 .px_2()
                 .py_1()
-                .rounded_md()
+                .rounded(px(design::RADIUS_CONTROL))
                 .bg(rgb(crate::theme::current().inset))
                 .border_1()
                 .border_color(rgb(if open {
@@ -113,7 +114,7 @@ pub fn dropdown<V: 'static>(
                 .on_click(toggle)
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(design::TEXT_BODY))
                         .text_color(rgb(crate::theme::current().text))
                         .child(label),
                 )
@@ -139,7 +140,7 @@ pub fn dropdown<V: 'static>(
                                 .max_h(px(280.))
                                 .overflow_y_scroll()
                                 .mt_1()
-                                .rounded_md()
+                                .rounded(px(design::RADIUS_CONTROL))
                                 .border_1()
                                 .shadow_lg()
                                 .bg(rgb(crate::theme::current().surface))
@@ -166,7 +167,7 @@ pub fn dropdown<V: 'static>(
                                         })
                                         .child(
                                             div()
-                                                .text_size(px(12.))
+                                                .text_size(px(design::TEXT_BODY))
                                                 .text_color(rgb(if index == current {
                                                     crate::theme::current().accent
                                                 } else {
@@ -198,13 +199,13 @@ pub fn setting_row(label: &str, control: impl IntoElement) -> gpui::Stateful<Div
         .gap_2()
         .px_3p5()
         .py_2p5()
-        .rounded_lg()
+        .rounded(px(design::RADIUS_INNER))
         .bg(rgb(crate::theme::current().surface))
         .child(
             div()
                 .flex_1()
                 .min_w_0()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::current().text))
                 .truncate()
                 .child(label.to_string()),
@@ -212,7 +213,7 @@ pub fn setting_row(label: &str, control: impl IntoElement) -> gpui::Stateful<Div
         .child(control)
 }
 
-/// The pane header: the 17px semibold title row, the loudest line in
+/// The pane header: the semibold title row, the loudest line in
 /// the panel. Callers append their trailing state (a count badge, a
 /// lock glyph, nav arrows) onto the returned row; the title takes the
 /// flex and the rest rides the right edge.
@@ -221,7 +222,7 @@ pub fn pane_header(title: &str) -> Div {
         div()
             .flex_1()
             .min_w_0()
-            .text_size(px(17.))
+            .text_size(px(design::TEXT_TITLE))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(crate::theme::current().text))
             .truncate()
@@ -254,7 +255,7 @@ pub fn count_badge(count: usize) -> Div {
         .py_0p5()
         .rounded_full()
         .bg(rgb(crate::theme::current().accent))
-        .text_size(px(11.))
+        .text_size(px(design::TEXT_SMALL))
         .font_weight(FontWeight::BOLD)
         .text_color(rgb(crate::theme::current().accent_text))
         .child(count.to_string())
@@ -271,7 +272,7 @@ impl Render for TooltipView {
             .py_1()
             .rounded_sm()
             .bg(rgb(0x11111B))
-            .text_size(px(12.))
+            .text_size(px(design::TEXT_BODY))
             .text_color(rgb(crate::theme::current().text))
             .child(self.text.clone())
     }
@@ -305,7 +306,7 @@ pub fn rail_tab(
         .gap_0p5()
         .w(px(44.))
         .py_2()
-        .rounded_md()
+        .rounded(px(design::RADIUS_CONTROL))
         .cursor_pointer()
         .when(active, |el| el.bg(rgb(crate::theme::current().surface)))
         .hover(|el| el.bg(rgb(crate::theme::current().surface)))
@@ -319,7 +320,7 @@ pub fn rail_tab(
         )
         .children(badge.map(|count| {
             div()
-                .text_size(px(10.))
+                .text_size(px(design::TEXT_LABEL))
                 .text_color(rgb(if active { crate::theme::current().accent } else { crate::theme::current().text_dim }))
                 .child(count.to_string())
         }))
@@ -344,14 +345,14 @@ pub fn empty_state(icon: &'static str, title: &str, subtitle: &str) -> Div {
         )
         .child(
             div()
-                .text_size(px(14.))
+                .text_size(px(design::TEXT_HEADING))
                 .font_weight(FontWeight::MEDIUM)
                 .text_color(rgb(crate::theme::current().text))
                 .child(title.to_string()),
         )
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child(subtitle.to_string()),
         )
@@ -390,7 +391,7 @@ pub fn button(
         .px_2()
         .py_1()
         .rounded_sm()
-        .text_size(px(11.))
+        .text_size(px(design::TEXT_SMALL))
         .text_color(rgb(fg))
         .cursor_pointer();
     let base = match variant {

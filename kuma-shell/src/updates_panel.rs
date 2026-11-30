@@ -3,6 +3,7 @@
 //! `kuma` reports. Read-only on purpose: staging is `kuma update`'s
 //! job, with its own authentication.
 
+use kuma_platform::design;
 use std::time::Instant;
 
 use gpui::{AnyElement, Context, Div, Entity, Render, SharedString, Window, div, prelude::*, px, rgba, rgb};
@@ -90,7 +91,7 @@ impl Render for UpdatesPanelView {
 
         let header = kit::pane_header("Kuma Updates").child(
             div()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child(SharedString::from(subtitle)),
         );
@@ -119,7 +120,7 @@ impl Render for UpdatesPanelView {
                         .gap_2()
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(px(design::TEXT_SMALL))
                                 .text_color(rgb(crate::theme::current().text_dim))
                                 .child(format!(
                                     "{security} of {} are security updates",
@@ -143,7 +144,7 @@ impl Render for UpdatesPanelView {
             .when(applying, |el| {
                 el.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .truncate()
                         .child(
@@ -162,7 +163,7 @@ impl Render for UpdatesPanelView {
                         .gap_2()
                         .child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(px(design::TEXT_SMALL))
                                 .text_color(rgb(crate::theme::current().text_dim))
                                 .child("Staged. It applies at the next reboot."),
                         )
@@ -182,13 +183,13 @@ impl Render for UpdatesPanelView {
                 // the user said no: say it back quietly, not as a failure
                 ApplyOutcome::Cancelled => el.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .child("Cancelled. Nothing was changed."),
                 ),
                 ApplyOutcome::Failed(err) => el.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::URGENT))
                         .child(SharedString::from(format!("The update failed: {err}"))),
                 ),
@@ -196,7 +197,7 @@ impl Render for UpdatesPanelView {
             .when(reboot_refused, |el| {
                 el.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::URGENT))
                         .child("The system refused the reboot. Stage is kept; `systemctl reboot` applies it."),
                 )
@@ -249,7 +250,7 @@ fn update_row(ix: usize, update: &PackageUpdate) -> Div {
                                 .child(
                                     div()
                                         .min_w_0()
-                                        .text_size(px(12.))
+                                        .text_size(px(design::TEXT_BODY))
                                         .text_color(rgb(crate::theme::current().text))
                                         .truncate()
                                         .child(update.name.clone()),
@@ -257,7 +258,7 @@ fn update_row(ix: usize, update: &PackageUpdate) -> Div {
                         )
                         .child(
                             div()
-                                .text_size(px(10.))
+                                .text_size(px(design::TEXT_LABEL))
                                 .text_color(rgb(crate::theme::current().text_dim))
                                 .truncate()
                                 .child(SharedString::from(format!(

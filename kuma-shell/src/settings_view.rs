@@ -1,3 +1,4 @@
+use kuma_platform::design;
 use std::{collections::HashMap, path::PathBuf, sync::Arc, time::Duration};
 
 use gpui::{
@@ -99,9 +100,9 @@ fn error_line(text: &str) -> Div {
     div()
         .px_3p5()
         .py_2()
-        .rounded_lg()
+        .rounded(px(design::RADIUS_INNER))
         .bg(rgb(crate::theme::current().surface))
-        .text_size(px(11.))
+        .text_size(px(design::TEXT_SMALL))
         .text_color(rgb(crate::theme::URGENT))
         .child(text.to_string())
 }
@@ -248,11 +249,11 @@ impl Render for WidgetDragGhost {
         div()
             .px_2()
             .py_1()
-            .rounded_md()
+            .rounded(px(design::RADIUS_CONTROL))
             .bg(rgba(crate::theme::current().panel_bg))
             .border_1()
             .border_color(rgb(crate::theme::current().divider))
-            .text_size(px(11.))
+            .text_size(px(design::TEXT_SMALL))
             .text_color(rgb(crate::theme::current().text))
             .child(self.label.clone())
     }
@@ -485,7 +486,7 @@ impl SettingsView {
             .flex()
             .gap_0p5()
             .p_0p5()
-            .rounded_md()
+            .rounded(px(design::RADIUS_CONTROL))
             .bg(rgb(crate::theme::current().inset))
             .children(options.iter().map(|&option| {
                 let active = option == current;
@@ -495,7 +496,7 @@ impl SettingsView {
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .cursor_pointer()
                     .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().inset }))
                     .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text_dim }))
@@ -822,7 +823,7 @@ impl SettingsView {
                     .when(self.num_edit.is_some(), |el| {
                         el.child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(px(design::TEXT_SMALL))
                                 .text_color(rgb(crate::theme::current().text_dim))
                                 .child("Enter or click away to apply. Whole hours, 24h."),
                         )
@@ -849,12 +850,12 @@ impl SettingsView {
             .gap_2()
             .px_3p5()
             .py_2p5()
-            .rounded_lg()
+            .rounded(px(design::RADIUS_INNER))
             .bg(rgb(crate::theme::current().surface))
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(12.))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(crate::theme::current().text))
                     .child(name.to_string()),
             )
@@ -884,13 +885,13 @@ impl SettingsView {
                     .w(px(72.))
                     .px_2()
                     .py_1()
-                    .rounded_md()
+                    .rounded(px(design::RADIUS_CONTROL))
                     .bg(rgb(crate::theme::current().inset))
                     .border_1()
                     .border_color(rgb(if editing.is_some() { crate::theme::current().accent } else { crate::theme::current().divider }))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(design::TEXT_BODY))
                             .text_color(rgb(if editing.is_some() {
                                 crate::theme::current().text
                             } else {
@@ -1016,7 +1017,7 @@ impl SettingsView {
             .flex()
             .gap_0p5()
             .p_0p5()
-            .rounded_md()
+            .rounded(px(design::RADIUS_CONTROL))
             .bg(rgb(crate::theme::current().inset))
             .children(corners.iter().map(|&(label, corner, active)| {
                 div()
@@ -1027,7 +1028,7 @@ impl SettingsView {
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .cursor_pointer()
                     .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().inset }))
                     .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text_dim }))
@@ -1090,7 +1091,7 @@ impl SettingsView {
             .child(kit::setting_row("Position", position_segmented))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child("Right-click an app in the dock to pin or unpin it."),
             )
@@ -1209,7 +1210,7 @@ impl SettingsView {
             .gap_2()
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(crate::theme::current().text))
                     .child("From"),
             )
@@ -1228,7 +1229,7 @@ impl SettingsView {
             .gap_2()
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(crate::theme::current().text))
                     .child("To"),
             )
@@ -1262,7 +1263,7 @@ impl SettingsView {
         let dim_time_chip = |value: &str| {
             let (hour, minute, meridiem) = crate::settings::to_12h(Some(value));
             div()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child(format!(
                     "{}:{} {}",
@@ -1291,7 +1292,7 @@ impl SettingsView {
                         .opacity(0.55)
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(design::TEXT_BODY))
                                 .text_color(rgb(crate::theme::current().text_dim))
                                 .child("From"),
                         )
@@ -1305,7 +1306,7 @@ impl SettingsView {
                         .opacity(0.55)
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(design::TEXT_BODY))
                                 .text_color(rgb(crate::theme::current().text_dim))
                                 .child("To"),
                         )
@@ -1367,7 +1368,7 @@ impl SettingsView {
             .flex()
             .gap_0p5()
             .p_0p5()
-            .rounded_md()
+            .rounded(px(design::RADIUS_CONTROL))
             .bg(rgb(crate::theme::current().inset))
             .children([false, true].iter().map(|&option| {
                 let active = option == scheduled;
@@ -1376,7 +1377,7 @@ impl SettingsView {
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .cursor_pointer()
                     .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().inset }))
                     .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text_dim }))
@@ -1973,7 +1974,7 @@ impl SettingsView {
                     .when(self.num_edit.is_some(), |el| {
                         el.child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(px(design::TEXT_SMALL))
                                 .text_color(rgb(crate::theme::current().text_dim))
                                 .child("Enter or click away to apply."),
                         )
@@ -1997,7 +1998,7 @@ impl SettingsView {
                     el.when(idle.screen_off_timeout < idle.lock_timeout, |el| {
                         el.child(
                             div()
-                                .text_size(px(11.))
+                                .text_size(px(design::TEXT_SMALL))
                                 .text_color(rgb(crate::theme::current().text_dim))
                                 .child(
                                     "Screens blank before the lock engages. The clocks are independent, nothing is clamped.",
@@ -2016,16 +2017,16 @@ impl SettingsView {
             // the name rides larger than the version under it: the
             // shared card title is 13px, the same as the tag, which
             // read backwards
-            .child(kit::card_title("kuma-shell").text_size(px(16.)))
+            .child(kit::card_title("kuma-shell").text_size(px(design::TEXT_TITLE)))
             .child(
                 div()
-                    .text_size(px(13.))
+                    .text_size(px(design::TEXT_HEADING))
                     .text_color(rgb(crate::theme::current().text))
                     .child(crate::version_tag()),
             )
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text))
                     .child(
                         "The desktop shell: bar, launcher, panels and lock screen, on gpui. \
@@ -2034,14 +2035,14 @@ impl SettingsView {
             )
             .children(distro_name().map(|name| {
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text))
                     .child(format!("Running on {name}."))
             }))
             .child(
                 div()
                     .id("about-repo")
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().accent))
                     .underline()
                     .cursor_pointer()
@@ -2051,7 +2052,7 @@ impl SettingsView {
             .child(
                 div()
                     .id("about-issues")
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().accent))
                     .underline()
                     .cursor_pointer()
@@ -2071,7 +2072,7 @@ impl SettingsView {
             .child(kit::card_title("Location"))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child("A city with its state, or a postal code."),
             )
@@ -2104,7 +2105,7 @@ impl SettingsView {
                     .w_full()
                     .px_3()
                     .py_2()
-                    .rounded_md()
+                    .rounded(px(design::RADIUS_CONTROL))
                     .bg(rgb(crate::theme::current().inset))
                     .border_1()
                     .border_color(rgb(if self.weather_edit.is_some() {
@@ -2114,7 +2115,7 @@ impl SettingsView {
                     }))
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(design::TEXT_BODY))
                             .text_color(rgb(if self.weather_edit.is_some() {
                                 crate::theme::current().text
                             } else if weather.query.is_empty() {
@@ -2138,18 +2139,18 @@ impl SettingsView {
             .children(match (&self.weather_resolve, &weather.resolved) {
                 (Some(WeatherResolve::Working), _) => {
                     vec![div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .child("Resolving...")]
                 }
                 (Some(WeatherResolve::Failed(err)), _) => {
                     vec![div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::URGENT))
                         .child(err.clone())]
                 }
                 (None, Some(resolved)) => vec![div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child(format!("Resolved: {}", resolved.label))],
                 (None, None) => vec![],
@@ -2187,7 +2188,7 @@ impl SettingsView {
             .when(weather.resolved.is_none(), |el| {
                 el.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .child(
                             "The weather widget stays hidden until a location resolves.",
@@ -2326,7 +2327,7 @@ impl SettingsView {
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(12.))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(if enabled { crate::theme::current().text } else { crate::theme::current().text_dim }))
                     .child(name.to_string()),
             )
@@ -2391,13 +2392,13 @@ impl SettingsView {
                     .w(px(72.))
                     .px_2()
                     .py_1()
-                    .rounded_md()
+                    .rounded(px(design::RADIUS_CONTROL))
                     .bg(rgb(crate::theme::current().inset))
                     .border_1()
                     .border_color(rgb(if editing.is_some() { crate::theme::current().accent } else { crate::theme::current().divider }))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(design::TEXT_BODY))
                             .text_color(rgb(if editing.is_some() {
                                 crate::theme::current().text
                             } else if enabled {
@@ -2575,7 +2576,7 @@ impl SettingsView {
             .gap_2()
             .px_3p5()
             .py_2()
-            .rounded_lg()
+            .rounded(px(design::RADIUS_INNER))
             .bg(rgb(crate::theme::current().surface))
             .child(match &icon {
                 Some(icon) => match &**icon {
@@ -2600,7 +2601,7 @@ impl SettingsView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(if enabled {
                         crate::theme::current().text
                     } else {
@@ -2660,7 +2661,7 @@ impl SettingsView {
             .gap_2()
             .px_3p5()
             .py_2()
-            .rounded_lg()
+            .rounded(px(design::RADIUS_INNER))
             .bg(rgb(crate::theme::current().surface))
             .child(
                 gpui::svg()
@@ -2672,7 +2673,7 @@ impl SettingsView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(crate::theme::current().text_dim))
                     .truncate()
                     .child(format!("{} (available to install)", manifest.label)),
@@ -2687,7 +2688,7 @@ impl SettingsView {
                     .px_2()
                     .py_1()
                     .rounded_sm()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(crate::theme::current().accent))
                     .bg(rgb(crate::theme::current().inset))
@@ -2737,7 +2738,7 @@ impl SettingsView {
             .gap_2()
             .px_3p5()
             .py_2()
-            .rounded_lg()
+            .rounded(px(design::RADIUS_INNER))
             .bg(rgb(crate::theme::current().surface))
             .child(
                 gpui::svg()
@@ -2752,7 +2753,7 @@ impl SettingsView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(if enabled { crate::theme::current().text } else { crate::theme::current().text_dim }))
                     .truncate()
                     .child(kind.label()),
@@ -2820,7 +2821,7 @@ impl SettingsView {
                 ),
             )
             .child(
-                div().text_size(px(11.)).text_color(rgb(crate::theme::current().text_dim)).child(
+                div().text_size(px(design::TEXT_SMALL)).text_color(rgb(crate::theme::current().text_dim)).child(
                     "Drag between sections to place them; drop on a chip to slot it before.",
                 ),
             )
@@ -2833,7 +2834,7 @@ impl SettingsView {
             .gap_2()
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(px(design::TEXT_LABEL))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child(label.to_uppercase()),
@@ -2884,7 +2885,7 @@ impl SettingsView {
             .when(settings.widgets(section).is_empty(), |el| {
                 el.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .child("no widgets: drop one here"),
                 )
@@ -2927,7 +2928,7 @@ impl SettingsView {
             .cursor_pointer()
             .child(
                 div()
-                    .text_size(px(11.5))
+                    .text_size(px(design::TEXT_SMALL))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(crate::theme::current().text))
                     .truncate()
@@ -3035,7 +3036,7 @@ impl SettingsView {
                             ),
                             None => el.child(
                                 div()
-                                    .text_size(px(10.))
+                                    .text_size(px(design::TEXT_LABEL))
                                     .line_height(px(12.))
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text_dim }))
@@ -3073,7 +3074,7 @@ impl SettingsView {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(11.))
+                                .text_size(px(design::TEXT_SMALL))
                                 .text_color(rgb(crate::theme::current().text_dim))
                                 .truncate()
                                 .child(format!("Folder: {}", background.folder.display())),
@@ -3267,7 +3268,7 @@ impl SettingsView {
             )
             .child(
                 div()
-                    .text_size(px(10.))
+                    .text_size(px(design::TEXT_LABEL))
                     .text_color(rgb(if selected { crate::theme::current().text } else { crate::theme::current().text_dim }))
                     .truncate()
                     .child(label),

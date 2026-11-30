@@ -321,7 +321,7 @@ impl MediaPanelView {
                 .gap_2()
                 .px_3()
                 .py_1p5()
-                .rounded_md()
+                .rounded(px(design::RADIUS_CONTROL))
                 .cursor_pointer()
                 .bg(rgb(if active { theme.surface } else { theme.inset }))
                 .hover(|el| el.bg(rgb(theme.surface)))
@@ -342,7 +342,7 @@ impl MediaPanelView {
                 .child(
                     div()
                         .flex_none()
-                        .text_size(px(12.))
+                        .text_size(px(design::TEXT_BODY))
                         .text_color(rgb(theme.text))
                         .child(player.media.player.clone()),
                 )
@@ -350,7 +350,7 @@ impl MediaPanelView {
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(theme.text_dim))
                         .truncate()
                         .child(player.media.title.clone()),
@@ -491,13 +491,7 @@ impl Render for MediaPanelView {
                 }
             });
         });
-        crate::panel::chrome_rounded(
-            self.geometry,
-            design::RADIUS_SURFACE,
-            window,
-            cx,
-            measured,
-        )
+        crate::panel::chrome(self.geometry, window, cx, measured)
     }
 }
 

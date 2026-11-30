@@ -1,6 +1,7 @@
 //! Shared interactive controls: the canvas-painted slider and its row, and
 //! the toggle pill. Quick settings and the per-widget mini panels use these.
 
+use kuma_platform::design;
 use std::cell::Cell;
 use std::rc::Rc;
 
@@ -111,7 +112,7 @@ pub fn slider_row(
         .child(
             div()
                 .w(px(32.))
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .text_align(TextAlign::Right)
                 .child(format!("{percent}%")),
@@ -134,7 +135,7 @@ pub fn toggle_row(
         .gap_2()
         .px_3p5()
         .py_2p5()
-        .rounded_lg()
+        .rounded(px(design::RADIUS_INNER))
         .bg(rgb(crate::theme::current().surface))
         .cursor_pointer()
         .hover(|style| style.bg(rgb(crate::theme::current().surface_hover)))
@@ -148,7 +149,7 @@ pub fn toggle_row(
         .child(
             div()
                 .flex_1()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(if enabled { crate::theme::current().text } else { crate::theme::current().text_dim }))
                 .child(label.to_string()),
         )

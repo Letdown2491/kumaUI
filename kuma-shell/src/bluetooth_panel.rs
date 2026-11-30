@@ -1,3 +1,4 @@
+use kuma_platform::design;
 use gpui::{Context, Div, Entity, Render, Window, div, prelude::*, px, rgb, rgba};
 
 use crate::controls;
@@ -96,7 +97,7 @@ impl BluetoothPanelView {
             .gap_2()
             .px_3()
             .py_2()
-            .rounded_lg()
+            .rounded(px(design::RADIUS_INNER))
             .bg(rgb(if device.connected { crate::theme::current().surface } else { crate::theme::current().inset }))
             .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
             .child(
@@ -115,14 +116,14 @@ impl BluetoothPanelView {
                     .min_w_0()
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(design::TEXT_BODY))
                             .text_color(rgb(if device.connected { crate::theme::current().accent } else { crate::theme::current().text }))
                             .truncate()
                             .child(device.alias.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(design::TEXT_SMALL))
                             .text_color(rgb(if device.connected { crate::theme::current().text } else { crate::theme::current().text_dim }))
                             .truncate()
                             .child(match device.battery {
@@ -267,7 +268,7 @@ impl Render for BluetoothPanelView {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(design::TEXT_BODY))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(crate::theme::current().text))
                             .child("Devices"),
@@ -287,7 +288,7 @@ impl Render for BluetoothPanelView {
             .when_some(self.sysmon.read(cx).bt_error.clone(), |el, error| {
                 el.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::URGENT))
                         .child(error),
                 )

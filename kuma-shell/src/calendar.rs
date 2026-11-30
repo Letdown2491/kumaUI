@@ -1,3 +1,4 @@
+use kuma_platform::design;
 use chrono::{Datelike, Local, NaiveDate};
 use gpui::{App, Context, Div, Render, SharedString, Window, div, prelude::*, px, rgb};
 
@@ -203,7 +204,7 @@ fn weekday_row(locale: chrono::Locale) -> Div {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child(name)
         }))
@@ -217,7 +218,7 @@ fn day_cell(date: NaiveDate, is_today: bool) -> gpui::Stateful<Div> {
         .flex()
         .items_center()
         .justify_center()
-        .text_size(px(12.))
+        .text_size(px(design::TEXT_BODY))
         .text_color(if is_today {
             rgb(crate::theme::current().accent_text)
         } else {

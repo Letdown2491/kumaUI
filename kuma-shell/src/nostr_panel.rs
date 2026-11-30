@@ -11,6 +11,7 @@
 //! fresh URI. The daemon stays the policy, the CLI stays the
 //! transport, and this file is only the shape the answers wear.
 
+use kuma_platform::design;
 use std::collections::{HashMap, HashSet};
 
 use chrono::Local;
@@ -343,7 +344,7 @@ impl NostrSignerView {
             .justify_center()
             .size(px(size))
             .flex_shrink_0()
-            .rounded_md()
+            .rounded(px(design::RADIUS_CONTROL))
             .bg(rgb(crate::theme::current().inset))
             .overflow_hidden();
         match decoded {
@@ -847,7 +848,7 @@ fn ask_card(
                         .gap_0p5()
                         .child(
                             div()
-                                .text_size(px(12.5))
+                                .text_size(px(design::TEXT_BODY))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(crate::theme::current().text))
                                 .truncate()
@@ -855,7 +856,7 @@ fn ask_card(
                         )
                         .child(
                             div()
-                                .text_size(px(12.))
+                                .text_size(px(design::TEXT_BODY))
                                 .text_color(rgb(crate::theme::current().text_dim))
                                 .child(summary),
                         ),
@@ -867,14 +868,14 @@ fn ask_card(
         .when(prompt.sensitive, |el| {
             el.child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(crate::theme::URGENT))
                     .child("⚠ Sensitive action: review carefully before approving"),
             )
         })
         .children(prompt.kind.map(|kind| {
             div()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child(match &prompt.kind_label {
                     Some(label) => format!("kind: {kind} ({label})"),
@@ -883,13 +884,13 @@ fn ask_card(
         }))
         .children(prompt.content.clone().map(|content| {
             div()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::current().text))
                 .child(content)
         }))
         .children(prompt.detail.clone().map(|detail| {
             div()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child(detail)
         }));
@@ -1006,7 +1007,7 @@ fn app_card(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.5))
+                        .text_size(px(design::TEXT_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(if revoked { crate::theme::current().text_dim } else { crate::theme::current().text }))
                         .truncate()
@@ -1038,7 +1039,7 @@ fn app_card(
         )
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(if revoked { crate::theme::URGENT } else { crate::theme::current().text_dim }))
                 .child(format!(
                     "{}{}",
@@ -1077,7 +1078,7 @@ fn app_detail(
                 .px_1()
                 .py_0p5()
                 .rounded_sm()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(crate::theme::current().accent))
                 .cursor_pointer()
                 .hover(|el| el.bg(rgb(crate::theme::current().surface)))
@@ -1110,7 +1111,7 @@ fn app_detail(
                                 .gap_0p5()
                                 .child(
                                     div()
-                                        .text_size(px(12.5))
+                                        .text_size(px(design::TEXT_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(crate::theme::current().text))
                                         .truncate()
@@ -1118,7 +1119,7 @@ fn app_detail(
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(11.))
+                                        .text_size(px(design::TEXT_SMALL))
                                         .text_color(rgb(crate::theme::current().text_dim))
                                         .truncate()
                                         .child(app.pubkey.clone()),
@@ -1127,7 +1128,7 @@ fn app_detail(
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .child(facts.join(" · ")),
                 ),
@@ -1136,14 +1137,14 @@ fn app_detail(
             kit::card("detail-level")
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(px(design::TEXT_HEADING))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(crate::theme::current().text))
                         .child("Trust level"),
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .child(
                             "ask confirms every act, basic signs the everyday safe list, and \
@@ -1181,7 +1182,7 @@ fn app_detail(
         .children(app.perms.clone().map(|perms| {
             kit::card("detail-perms").child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child(format!("asks for: {perms}")),
             )
@@ -1190,7 +1191,7 @@ fn app_detail(
             kit::card("detail-acts")
                 .child(
                     div()
-                        .text_size(px(13.))
+                        .text_size(px(design::TEXT_HEADING))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(crate::theme::current().text))
                         .child("This app"),
@@ -1248,7 +1249,7 @@ fn app_detail(
                 )
                 .child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .child(if revoked {
                             "a revoked app is refused whatever it carries; delete forgets it outright"
@@ -1308,7 +1309,7 @@ fn log_row(entry: &nostr::LogEntry, apps: &[PairedApp], index: usize) -> gpui::S
                     div()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(12.5))
+                        .text_size(px(design::TEXT_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(crate::theme::current().text))
                         .truncate()
@@ -1316,20 +1317,20 @@ fn log_row(entry: &nostr::LogEntry, apps: &[PairedApp], index: usize) -> gpui::S
                 )
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(px(design::TEXT_LABEL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .child(when),
                 ),
         )
         .child(
             div()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child(entry.summary.clone()),
         )
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(verdict_color))
                 .child(entry.verdict.clone()),
         )
@@ -1356,12 +1357,12 @@ fn pair_pane(
                 .gap_2p5()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(design::TEXT_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(crate::theme::current().text))
                         .child("No identity yet."),
                 )
-                .child(div().text_size(px(12.)).text_color(rgb(crate::theme::current().text_dim)).child(
+                .child(div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
                     "Generate a key or import one on the Vault tab; pairing waits on an \
                              identity.",
                 )),
@@ -1375,12 +1376,12 @@ fn pair_pane(
                 .gap_2p5()
                 .child(
                     div()
-                        .text_size(px(12.5))
+                        .text_size(px(design::TEXT_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(crate::theme::current().text))
                         .child("The bunker is locked."),
                 )
-                .child(div().text_size(px(12.)).text_color(rgb(crate::theme::current().text_dim)).child(
+                .child(div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
                     "Unlock it on the Vault tab. The keyring is open in this session, so \
                              it costs nothing, and the pairing URI comes with the unlock.",
                 )),
@@ -1401,7 +1402,7 @@ fn pair_ready(
     let pane = div().flex().flex_col().gap_2p5();
     let pane = pane.children(offered_uri.clone().map(|uri| offer_card(uri, cx)));
     let pane = pane
-        .child(div().text_size(px(12.)).text_color(rgb(crate::theme::current().text_dim)).child(
+        .child(div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
             "Copy a fresh URI into any NIP-46 app. It pairs one app once; the connect \
                      burns it, so mint another for the next app.",
         ))
@@ -1429,13 +1430,13 @@ fn pair_ready(
                     }),
                 )),
         )
-        .child(div().text_size(px(11.)).text_color(rgb(crate::theme::current().text_dim)).child(
+        .child(div().text_size(px(design::TEXT_SMALL)).text_color(rgb(crate::theme::current().text_dim)).child(
             "Rotation retires every outstanding URI at once; apps holding old copies \
                      need a fresh one.",
         ));
     let pane = pane.children(inactivity.map(|remaining| {
         div()
-            .text_size(px(11.))
+            .text_size(px(design::TEXT_SMALL))
             .text_color(rgb(crate::theme::current().text_dim))
             .child(format!(
                 "the vault locks itself after {remaining}s of no unlock and no keep-alive; \
@@ -1464,7 +1465,7 @@ fn vault_pane(
                 .gap_2p5()
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(design::TEXT_BODY))
                         .text_color(rgb(crate::theme::URGENT))
                         .child(note),
                 )
@@ -1475,7 +1476,7 @@ fn vault_pane(
         // the status has not landed this open; the poll brings it
         return wrap_pane(
             div()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child("Reading the vault's state."),
         );
@@ -1503,13 +1504,13 @@ fn setup_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> 
             .gap_2p5()
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(design::TEXT_BODY))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(crate::theme::current().text))
                     .child("No identity yet."),
             )
             .child(
-                div().text_size(px(12.)).text_color(rgb(crate::theme::current().text_dim)).child(
+                div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
                     "Generate a fresh key, or import one you already hold: an nsec, a hex \
                      key, a recovery phrase, or an ncryptsec file and its passphrase.",
                 ),
@@ -1561,19 +1562,19 @@ fn locked_pane(
             .gap_2p5()
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(design::TEXT_BODY))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(crate::theme::current().text))
                     .child("The vault is locked."),
             )
             .children(vault.pubkey.as_deref().map(|npub| {
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child(format!("identity {}", nostr::short(npub)))
             }))
             .child(
-                div().text_size(px(12.)).text_color(rgb(crate::theme::current().text_dim)).child(
+                div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
                     "Signing, pairing and export all wait on the unlock. The keyring is open \
                      in this session, so it costs nothing.",
                 ),
@@ -1612,21 +1613,21 @@ fn unlocked_pane(
     let identity = kit::card("vault-identity")
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(design::TEXT_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(crate::theme::current().text))
                 .child("Identity"),
         )
         .children(vault.pubkey.as_deref().map(|npub| {
             div()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .truncate()
                 .child(npub.to_string())
         }))
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child(format!(
                     "{} relays configured, {} connected",
@@ -1638,14 +1639,14 @@ fn unlocked_pane(
     let session = kit::card("vault-session")
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(design::TEXT_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(crate::theme::current().text))
                 .child("Session"),
         )
         .children(vault.inactivity.as_ref().map(|switch| {
             div()
-                .text_size(px(12.))
+                .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child(format!(
                     "self-locks in {}s of its {}s window; this panel being here keeps it alive",
@@ -1668,13 +1669,13 @@ fn unlocked_pane(
     let backup = kit::card("vault-backup")
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(design::TEXT_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(crate::theme::current().text))
                 .child("Backup"),
         )
         .child(
-            div().text_size(px(12.)).text_color(rgb(crate::theme::current().text_dim)).child(
+            div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
                 "Wrap the key under a passphrase you choose and write the ncryptsec file. \
                  The file is created private and never overwritten; importing it back is \
                  the import road on any machine.",
@@ -1702,13 +1703,13 @@ fn unlocked_pane(
     let danger = kit::card("vault-danger")
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(design::TEXT_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(crate::theme::URGENT))
                 .child("Danger zone"),
         )
         .child(
-            div().text_size(px(12.)).text_color(rgb(crate::theme::current().text_dim)).child(
+            div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
                 "Delete the vault outright. The key is unrecoverable afterwards; the dry \
                  run names the cost before anything is asked twice.",
             ),
@@ -1753,7 +1754,7 @@ fn import_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
     let mut card = kit::card("vault-import-form")
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(design::TEXT_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(crate::theme::current().text))
                 .child("Import an identity"),
@@ -1776,7 +1777,7 @@ fn import_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
         })
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child("Tab moves between the fields; the secret rides stdin, never a command line."),
         );
@@ -1816,7 +1817,7 @@ fn export_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
     let mut card = kit::card("vault-export-form")
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(design::TEXT_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(crate::theme::current().text))
                 .child("Export a backup"),
@@ -1844,7 +1845,7 @@ fn export_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
         ))
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(crate::theme::current().text_dim))
                 .child("The vault must be unlocked to export; the file is created 0600 and an existing file is never overwritten."),
         );
@@ -1878,19 +1879,19 @@ fn destroy_confirm_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSigner
         kit::card("vault-destroy-confirm")
             .child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(px(design::TEXT_BODY))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(crate::theme::URGENT))
                     .child("Destroy the vault?"),
             )
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(crate::theme::current().text))
                     .child(would),
             )
             .child(
-                div().text_size(px(12.)).text_color(rgb(crate::theme::current().text_dim)).child(
+                div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
                     "The key is unrecoverable after this. Every paired app loses the \
                      signer; nothing brings the identity back except a backup you made.",
                 ),
@@ -1973,7 +1974,7 @@ fn vault_field(
         .w_full()
         .px_3()
         .py_2()
-        .rounded_lg()
+        .rounded(px(design::RADIUS_INNER))
         .bg(rgba(crate::theme::current().panel_bg))
         .border_1()
         .border_color(rgb(if focused {
@@ -1981,7 +1982,7 @@ fn vault_field(
         } else {
             crate::theme::current().divider
         }))
-        .text_size(px(12.5))
+        .text_size(px(design::TEXT_BODY))
         .text_color(rgb(if value.is_empty() {
             crate::theme::current().text_dim
         } else {
@@ -2045,7 +2046,7 @@ fn offer_card(uri: String, cx: &mut Context<NostrSignerView>) -> gpui::Stateful<
     kit::card(format!("offer-{id_key}"))
         .child(
             div()
-                .text_size(px(12.5))
+                .text_size(px(design::TEXT_BODY))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(rgb(crate::theme::current().text))
                 .child(match &name {
@@ -2053,7 +2054,7 @@ fn offer_card(uri: String, cx: &mut Context<NostrSignerView>) -> gpui::Stateful<
                     None => "A client asked to pair".to_string(),
                 }),
         )
-        .child(div().text_size(px(12.)).text_color(rgb(crate::theme::current().text_dim)).child(
+        .child(div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
             "Pairing it signs nothing until you answer its asks. Ignore throws the \
                      invite away.",
         ))
@@ -2120,7 +2121,7 @@ fn level_badge(level: &str) -> gpui::Div {
         .child(gpui::svg().path(icon).size(px(13.)).text_color(rgb(color)))
         .child(
             div()
-                .text_size(px(11.))
+                .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(color))
                 .child(level.to_string()),
         )

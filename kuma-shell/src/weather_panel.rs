@@ -1,3 +1,4 @@
+use kuma_platform::design;
 use gpui::{Context, Entity, Render, Window, div, prelude::*, px, rgb, rgba};
 
 use crate::panel_kit as kit;
@@ -50,7 +51,7 @@ impl WeatherPanelView {
                     )
                     .child(
                         div()
-                            .text_size(px(12.5))
+                            .text_size(px(design::TEXT_BODY))
                             .text_color(rgb(crate::theme::current().text_dim))
                             .child(format!(
                                 "Feels like {} / {}",
@@ -82,7 +83,7 @@ impl WeatherPanelView {
                     .child(kit::card_note("Today"))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(design::TEXT_HEADING))
                             .text_color(rgb(crate::theme::current().text))
                             .child(format!(
                                 "{} / {}",
@@ -101,7 +102,7 @@ impl WeatherPanelView {
                     .child(kit::card_note("Wind"))
                     .child(
                         div()
-                            .text_size(px(13.))
+                            .text_size(px(design::TEXT_HEADING))
                             .text_color(rgb(crate::theme::current().text))
                             .child(format!("{:.0} km/h", current.wind_kph)),
                     ),
@@ -134,30 +135,30 @@ impl WeatherPanelView {
                     .gap_1()
                     .flex_1()
                     .py_1p5()
-                    .rounded_md()
+                    .rounded(px(design::RADIUS_CONTROL))
                     .bg(rgb(crate::theme::current().inset))
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(design::TEXT_SMALL))
                             .text_color(rgb(crate::theme::current().text_dim))
                             .child(name),
                     )
                     .child(gpui::svg().path(icon).size(px(18.)).text_color(rgb(color)))
                     .child(
                         div()
-                            .text_size(px(11.5))
+                            .text_size(px(design::TEXT_SMALL))
                             .text_color(rgb(crate::theme::current().text))
                             .child(WeatherState::format_temp(fahrenheit, day.hi_c)),
                     )
                     .child(
                         div()
-                            .text_size(px(10.5))
+                            .text_size(px(design::TEXT_LABEL))
                             .text_color(rgb(crate::theme::current().text_dim))
                             .child(WeatherState::format_temp(fahrenheit, day.lo_c)),
                     )
                     .child(
                         div()
-                            .text_size(px(10.))
+                            .text_size(px(design::TEXT_LABEL))
                             .text_color(rgb(crate::theme::current().text_dim))
                             .child(format!("{}%", day.rain)),
                     )

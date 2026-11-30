@@ -3,6 +3,7 @@
 //! first), right-click pins/unpins, and the surface syncs with the dock
 //! settings (enable/disable and position) live.
 
+use kuma_platform::design;
 use std::collections::HashMap;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -71,7 +72,7 @@ impl Render for DragGhost {
             .gap_2()
             .px_2()
             .py_1()
-            .rounded_md()
+            .rounded(px(design::RADIUS_CONTROL))
             .bg(rgba(crate::theme::current().panel_bg))
             .border_1()
             .border_color(rgb(crate::theme::current().divider))
@@ -88,7 +89,7 @@ impl Render for DragGhost {
             })
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text))
                     .child(self.label.clone()),
             )
@@ -668,7 +669,7 @@ impl DockMenuView {
                 let settings = self.settings.clone();
                 el.child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(px(design::TEXT_LABEL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .px_2()
                         .py_1()
@@ -707,10 +708,10 @@ fn menu_row(label: &'static str, on_click: impl Fn(&mut App) + 'static) -> gpui:
         .id(SharedString::from(label.replace(' ', "-")))
         .px_2()
         .py_1p5()
-        .rounded_md()
+        .rounded(px(design::RADIUS_CONTROL))
         .cursor_pointer()
         .hover(|el| el.bg(rgb(crate::theme::current().surface)))
-        .text_size(px(12.))
+        .text_size(px(design::TEXT_BODY))
         .text_color(rgb(crate::theme::current().text))
         .on_click(move |_, _, cx| on_click(cx))
         .child(label)

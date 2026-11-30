@@ -1,3 +1,4 @@
+use kuma_platform::design;
 use gpui::{
     Context, Div, Entity, FocusHandle, Render, SharedString, Window, div, prelude::*, px, rgb, rgba,
 };
@@ -154,7 +155,7 @@ impl WifiPanelView {
             .gap_2()
             .px_3()
             .py_2()
-            .rounded_lg()
+            .rounded(px(design::RADIUS_INNER))
             .bg(rgb(if point.active { crate::theme::current().surface } else { crate::theme::current().inset }))
             .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
             .child(
@@ -167,7 +168,7 @@ impl WifiPanelView {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .text_size(px(12.5))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(if point.active { crate::theme::current().accent } else { crate::theme::current().text }))
                     .truncate()
                     .child(ssid.clone()),
@@ -175,7 +176,7 @@ impl WifiPanelView {
         if joining {
             row = row.child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child("joining..."),
             );
@@ -233,26 +234,26 @@ impl WifiPanelView {
             .gap_2()
             .px_3()
             .py_2()
-            .rounded_lg()
+            .rounded(px(design::RADIUS_INNER))
             .bg(rgb(crate::theme::current().inset))
             .border_1()
             .border_color(rgb(crate::theme::current().accent))
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child(format!("Password for {}", edit.ssid)),
             )
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(12.5))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(crate::theme::current().text))
                     .child("•".repeat(edit.text.chars().count())),
             )
             .child(
                 div()
-                    .text_size(px(11.))
+                    .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text_dim))
                     .child("Enter to join, Esc to cancel"),
             )
@@ -348,7 +349,7 @@ impl Render for WifiPanelView {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(12.5))
+                                .text_size(px(design::TEXT_BODY))
                                 .text_color(rgb(crate::theme::current().text))
                                 .truncate()
                                 .child(name.clone()),
@@ -356,7 +357,7 @@ impl Render for WifiPanelView {
                         .when(active, |el| {
                             el.child(
                                 div()
-                                    .text_size(px(11.))
+                                    .text_size(px(design::TEXT_SMALL))
                                     .text_color(rgb(crate::theme::current().text_dim))
                                     .child("connected"),
                             )
@@ -418,14 +419,14 @@ impl Render for WifiPanelView {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(12.5))
+                            .text_size(px(design::TEXT_BODY))
                             .text_color(rgb(crate::theme::current().text))
                             .truncate()
                             .child(ssid.clone()),
                     )
                     .child(
                         div()
-                            .text_size(px(11.))
+                            .text_size(px(design::TEXT_SMALL))
                             .text_color(rgb(crate::theme::current().text_dim))
                             .child("connected"),
                     )
@@ -471,7 +472,7 @@ impl Render for WifiPanelView {
                     .justify_between()
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(px(design::TEXT_BODY))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .text_color(rgb(crate::theme::current().text))
                             .child("Networks"),
@@ -491,7 +492,7 @@ impl Render for WifiPanelView {
             .when_some(self.sysmon.read(cx).wifi_error.clone(), |el, error| {
                 el.child(
                     div()
-                        .text_size(px(11.))
+                        .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::URGENT))
                         .child(error),
                 )

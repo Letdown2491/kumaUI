@@ -1,3 +1,4 @@
+use kuma_platform::design;
 use gpui::{Context, Entity, Render, Window, div, prelude::*, px, rgb};
 
 use crate::panel_kit as kit;
@@ -114,14 +115,14 @@ impl SysPanelView {
                 .gap_0p5()
                 .child(
                     div()
-                        .text_size(px(10.))
+                        .text_size(px(design::TEXT_LABEL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .text_align(align)
                         .child(label.to_string()),
                 )
                 .child(
                     div()
-                        .text_size(px(12.))
+                        .text_size(px(design::TEXT_BODY))
                         .text_color(rgb(crate::theme::current().text))
                         .text_align(align)
                         .child(value),
@@ -284,7 +285,7 @@ impl Render for SysPanelView {
             .flex()
             .items_end()
             .h(px(48.))
-            .rounded_md()
+            .rounded(px(design::RADIUS_CONTROL))
             .bg(rgb(crate::theme::current().inset))
             .px(px(4.))
             .py(px(4.))
@@ -311,7 +312,7 @@ impl Render for SysPanelView {
             .child(spark)
             .children(caption.map(|caption| {
                 div()
-                    .text_size(px(12.))
+                    .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(crate::theme::current().text))
                     .child(caption)
             }))

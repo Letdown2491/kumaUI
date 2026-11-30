@@ -12,6 +12,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Changed
 
+- The other panels, notifications, and tooltips match the new look: slightly larger text in a few set sizes, and rounder corners. Tooltips follow the shell's colors instead of always being near black. The lock screen and password prompts have not changed yet.
 - The bar has more room between widgets and at its ends, and slightly larger text, at the same height. The clock is bolder, and the media widget's button has a background. Less fits on a crowded bar.
 - The media panel is larger, with bigger art, title, and buttons, a thicker progress bar, and rounder corners.
 - The on-screen messages for the volume and the laptop's own brightness are one line: an icon, the level, and the number. The others keep their names, and a monitor's brightness keeps its level on a line below.
@@ -29,6 +30,7 @@ Entries land with the change they describe; the next tag takes this section as i
 
 ### Fixed
 
+- Notifications no longer cut a line of their message in half, and one waiting for an answer shows all five lines it has room for. The height limits assumed a smaller line height than the text had, so the fifth line was hidden.
 - Nostr profile picture downloads no longer follow a redirect away from https. The picture's own address already had to be https.
 - Scrolling on the bar with a touchpad or a high-resolution wheel no longer takes a step for every small movement. One swipe could skip 20 tracks or move the volume or brightness all the way. A swipe on the media widget now skips one track, one on the volume or brightness moves it 5% for about every 30px, and a wheel still takes one step per notch. Sideways scrolling, which counted as down, does nothing.
 - Pairing from the Bluetooth panel says when the device could not be trusted: that step's failure was only logged, or dropped entirely when the command could not run, and the pairing looked complete.
