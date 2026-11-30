@@ -247,14 +247,18 @@ impl Render for WidgetDragGhost {
     }
 }
 
-/// Which field a numeric edit is driving: the idle page's two clocks
-/// and the notifications page's quiet-hours ends.
+/// Which of the idle page's two clocks a numeric edit is driving.
 #[derive(Clone, Copy, PartialEq)]
 enum EditField {
     Lock,
     ScreenOff,
-    QuietFrom,
-    QuietTo,
+}
+
+/// Which end of the quiet hours a list edits.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum QuietEnd {
+    From,
+    To,
 }
 
 /// The open weather location field: the typed text and its focus.
@@ -312,6 +316,8 @@ pub struct SettingsView {
     weather_resolve: Option<WeatherResolve>,
     /// the open night light dropdown, if any
     night_menu: Option<(NightField, NightPart)>,
+    /// the open quiet-hours list, if any
+    quiet_menu: Option<QuietEnd>,
     /// The scheduled window the user left behind on the way to
     /// Always, session-only: flipping back to Scheduled restores it
     /// instead of the default span. The config stays clean (its
@@ -366,6 +372,7 @@ impl SettingsView {
             weather_edit: None,
             weather_resolve: None,
             night_menu: None,
+            quiet_menu: None,
             night_last_window: None,
             displays: Vec::new(),
             displays_error: None,
@@ -445,24 +452,22 @@ impl SettingsView {
     /// page's other toggles, with the quiet-hours schedule revealed
     /// beneath it (the schedule toggle appears when DND is on, the
     /// two end fields and the urgent pass-through when the schedule
-    /// is on; first switch-on seeds 22 to 7). The fields reuse the
-    /// numeric-edit machinery, committed by Enter or a click anywhere.
+    /// is on; first switch-on seeds 22 to 7). Each end is a list of
+    /// hours, shown as the clock setting asks.
     fn dnd_section(&mut self, cx: &mut Context<Self>) -> gpui::Div {
         let notifications = self.settings.read(cx).notifications;
         let dnd = notifications.dnd;
         let enabled =
             notifications.quiet_from.is_some() && notifications.quiet_to.is_some();
         let from_row = self.quiet_time_row(
-            "quiet-from",
             "From",
-            EditField::QuietFrom,
+            QuietEnd::From,
             notifications.quiet_from,
             cx,
         );
         let to_row = self.quiet_time_row(
-            "quiet-to",
             "To",
-            EditField::QuietTo,
+            QuietEnd::To,
             notifications.quiet_to,
             cx,
         );
@@ -524,92 +529,54 @@ impl SettingsView {
                             },
                         )
                     })
-                    .when(self.num_edit.is_some(), |el| {
-                        el.child(
-                            div()
-                                .text_size(px(design::TEXT_SMALL))
-                                .text_color(rgb(crate::theme::current().text_dim))
-                                .child("Enter or click away to apply. Whole hours, 24h."),
-                        )
-                    })
             })
     }
 
-    /// One quiet-hours end: the hour as "22:00", click to edit the
-    /// bare hour number, Enter or click-away commits.
+    /// One quiet-hours end, picked from a list of whole hours.
     fn quiet_time_row(
         &mut self,
-        id: &str,
         name: &str,
-        which: EditField,
+        which: QuietEnd,
         hour: Option<u8>,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let editing = self.num_edit.as_ref().filter(|edit| edit.which == which);
-        let text = editing.map(|edit| edit.text.clone()).unwrap_or_default();
-        div()
-            .id(SharedString::from(id))
-            .flex()
-            .items_center()
-            .gap_2()
-            .px_3p5()
-            .py_2p5()
-            .rounded(px(design::RADIUS_INNER))
-            .bg(rgb(crate::theme::current().surface))
-            .child(
-                div()
-                    .flex_1()
-                    .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(crate::theme::current().text))
-                    .child(name.to_string()),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("{id}-field")))
-                    .when_some(editing.map(|edit| edit.focus.clone()), |el, focus| {
-                        el.track_focus(&focus)
-                            .on_key_down(cx.listener(Self::num_edit_key))
-                    })
-                    .cursor_text()
-                    .on_click(cx.listener(move |this, _, window, cx| {
-                        if this.num_edit.as_ref().is_some_and(|edit| edit.which == which) {
-                            return;
-                        }
-                        let focus = cx.focus_handle();
-                        focus.focus(window, cx);
-                        this.num_edit = Some(NumEdit {
-                            which,
-                            // seeded with the committed hour, so
-                            // backspace edits what is there
-                            text: hour.map(|h| h.to_string()).unwrap_or_default(),
-                            focus,
-                        });
-                        cx.notify();
-                    }))
-                    .w(px(72.))
-                    .px_2()
-                    .py_1()
-                    .rounded(px(design::RADIUS_CONTROL))
-                    .bg(rgb(crate::theme::current().inset))
-                    .border_1()
-                    .border_color(rgb(if editing.is_some() { crate::theme::current().accent } else { crate::theme::current().divider }))
-                    .child(
-                        div()
-                            .text_size(px(design::TEXT_BODY))
-                            .text_color(rgb(if editing.is_some() {
-                                crate::theme::current().text
-                            } else {
-                                crate::theme::current().text_dim
-                            }))
-                            .when(editing.is_some(), |el| el.child(text.clone()))
-                            .when(editing.is_none(), |el| {
-                                el.child(
-                                    hour.map(|h| format!("{h}:00")).unwrap_or_else(|| "Off".into()),
-                                )
-                            }),
-                    ),
-            )
+        let twelve_hour = self.settings.read(cx).clock.twelve_hour;
+        let options: Vec<String> = (0..24)
+            .map(|hour| crate::settings::format_time(hour, 0, twelve_hour))
+            .collect();
+        let current = usize::from(hour.unwrap_or(0)).min(23);
+        let open = self.quiet_menu == Some(which);
+        let picker = kit::dropdown(
+            cx,
+            &format!("quiet-{which:?}"),
+            options[current].clone(),
+            options,
+            current,
+            open,
+            move |this: &mut Self, _, cx| {
+                this.quiet_menu = (this.quiet_menu != Some(which)).then_some(which);
+                cx.notify();
+            },
+            move |index, this: &mut Self, _, cx| {
+                this.quiet_menu = None;
+                this.settings.update(cx, |settings, cx| {
+                    let hour = Some(index as u8);
+                    let s = &settings.notifications;
+                    let (from, to) = match which {
+                        QuietEnd::From => (hour, s.quiet_to),
+                        QuietEnd::To => (s.quiet_from, hour),
+                    };
+                    settings.set_quiet_hours(from, to, cx);
+                });
+            },
+            |this: &mut Self, _, cx| {
+                this.quiet_menu = None;
+                cx.notify();
+            },
+        );
+        kit::setting_row(name, picker)
     }
+
     fn bar_page(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let bar = self.settings.read(cx).bar.clone();
         div()
@@ -809,12 +776,14 @@ impl SettingsView {
     /// settings.rs tests: start == end is the whole day, start > end
     /// spans midnight.
     /// The night light page: the toggle, the temperature, and the
-    /// optional window as dropdown trios (hour, minute, AM/PM). The
+    /// optional window as dropdowns (hour, minute, and AM/PM on a
+    /// 12-hour clock). The
     /// window rules are pinned in settings.rs tests: start == end is
     /// the whole day, start > end spans midnight.
     fn night_light_page(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         const TEMPS: [u32; 6] = [6500, 5000, 4000, 3400, 2700, 2500];
         let config = self.settings.read(cx).night_light.clone();
+        let twelve_hour = self.settings.read(cx).clock.twelve_hour;
         let settings_handle = self.settings.clone();
 
         /// One dropdown of the trio, wired to the view's menu state
@@ -826,8 +795,13 @@ impl SettingsView {
             value: Option<&str>,
             cx: &mut Context<SettingsView>,
         ) -> gpui::Stateful<Div> {
+            let twelve_hour = this.settings.read(cx).clock.twelve_hour;
             let (hour, minute, meridiem) = crate::settings::to_12h(value);
             let (options, current): (Vec<String>, usize) = match part {
+                NightPart::Hour if !twelve_hour => (
+                    (0..24).map(|hour| format!("{hour:02}")).collect(),
+                    hour + 12 * meridiem,
+                ),
                 NightPart::Hour => (
                     crate::settings::HOUR_CHOICES
                         .iter()
@@ -882,6 +856,9 @@ impl SettingsView {
                             },
                         );
                         let (hour, minute, meridiem) = match part {
+                            NightPart::Hour if !twelve_hour => {
+                                (index % 12, minute, index / 12)
+                            }
                             NightPart::Hour => (index, minute, meridiem),
                             NightPart::Minute => (hour, index, meridiem),
                             NightPart::Meridiem => (hour, minute, index),
@@ -921,9 +898,11 @@ impl SettingsView {
             .child(time_dropdown(
                 self, NightField::Start, NightPart::Minute, start.as_deref(), cx,
             ))
-            .child(time_dropdown(
-                self, NightField::Start, NightPart::Meridiem, start.as_deref(), cx,
-            ));
+            .children(twelve_hour.then(|| {
+                time_dropdown(
+                    self, NightField::Start, NightPart::Meridiem, start.as_deref(), cx,
+                )
+            }));
         let end_row = div()
             .flex()
             .items_center()
@@ -940,9 +919,11 @@ impl SettingsView {
             .child(time_dropdown(
                 self, NightField::End, NightPart::Minute, end.as_deref(), cx,
             ))
-            .child(time_dropdown(
-                self, NightField::End, NightPart::Meridiem, end.as_deref(), cx,
-            ));
+            .children(twelve_hour.then(|| {
+                time_dropdown(
+                    self, NightField::End, NightPart::Meridiem, end.as_deref(), cx,
+                )
+            }));
 
         // The window card: one honest switch over the two states the
         // backend always had, with the dropdowns dimmed but visible
@@ -962,22 +943,23 @@ impl SettingsView {
                 })
         };
         let dim_time_chip = |value: &str| {
-            let (hour, minute, meridiem) = crate::settings::to_12h(Some(value));
+            let text = crate::settings::parse_hhmm(value)
+                .map(|(hour, minute)| {
+                    crate::settings::format_time(hour, minute, twelve_hour)
+                })
+                .unwrap_or_default();
             div()
                 .text_size(px(design::TEXT_BODY))
                 .text_color(rgb(crate::theme::current().text_dim))
-                .child(format!(
-                    "{}:{} {}",
-                    crate::settings::HOUR_CHOICES[hour],
-                    crate::settings::MINUTE_CHOICES[minute],
-                    crate::settings::MERIDIEM_CHOICES[meridiem],
-                ))
+                .child(text)
         };
         let window_card = if scheduled {
             kit::card("night-light-window")
-                .child(kit::card_note(
-                    "Scheduled: only tint between these times. 9:00 PM to 7:00 AM spans midnight.",
-                ))
+                .child(kit::card_note(&format!(
+                    "Scheduled: only tint between these times. {} to {} spans midnight.",
+                    crate::settings::format_time(21, 0, twelve_hour),
+                    crate::settings::format_time(7, 0, twelve_hour),
+                )))
                 .child(start_row)
                 .child(end_row)
         } else {
@@ -2044,8 +2026,6 @@ impl SettingsView {
                             let on = match which {
                                 EditField::Lock => settings.idle.lock_timeout == 0,
                                 EditField::ScreenOff => settings.idle.screen_off_timeout == 0,
-                                // the quiet ends never pass through here
-                                _ => unreachable!("quiet fields have no idle toggle"),
                             };
                             let seconds = if on { default_seconds } else { 0 };
                             match which {
@@ -2055,7 +2035,6 @@ impl SettingsView {
                                 EditField::ScreenOff => {
                                     settings.set_idle_screen_off_timeout(seconds, cx)
                                 }
-                                _ => unreachable!("quiet fields have no idle toggle"),
                             }
                         });
                     }),
@@ -2135,24 +2114,6 @@ impl SettingsView {
         self.settings.update(cx, |settings, cx| match which {
             EditField::Lock => settings.set_idle_lock_timeout(seconds, cx),
             EditField::ScreenOff => settings.set_idle_screen_off_timeout(seconds, cx),
-            // the quiet ends are hours of the day; anything past 23
-            // (or empty) reverts
-            EditField::QuietFrom | EditField::QuietTo => {
-                // the quiet ends are hours of the day; anything past
-                // 23 (or empty) reverts
-                let Some(hour) =
-                    edit.text.trim().parse::<u8>().ok().filter(|h| *h <= 23)
-                else {
-                    cx.notify();
-                    return;
-                };
-                let s = &settings.notifications;
-                let (from, to) = match which {
-                    EditField::QuietFrom => (Some(hour), s.quiet_to),
-                    _ => (s.quiet_from, Some(hour)),
-                };
-                settings.set_quiet_hours(from, to, cx);
-            }
         });
     }
 

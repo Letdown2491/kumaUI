@@ -14,7 +14,7 @@
 use kuma_platform::design;
 use std::collections::{HashMap, HashSet};
 
-use chrono::Local;
+use chrono::{Local, Timelike};
 use gpui::{
     AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyDownEvent, ObjectFit, Render, SharedString, Window, div, img, prelude::*, px, rgb, rgba,
@@ -514,7 +514,7 @@ impl Render for NostrSignerView {
         let body = match self.tab {
             Tab::Asks => asks_pane(&prompts, &apps, self, cx),
             Tab::Apps => apps_pane(&apps, self, cx),
-            Tab::Log => log_pane(&log, &apps),
+            Tab::Log => log_pane(&log, &apps, crate::panel::twelve_hour(cx)),
             Tab::Pair => pair_pane(&vault, &offered_uri, cx),
             Tab::Vault => vault_pane(vault.as_ref(), self, cx),
         }
@@ -1261,7 +1261,11 @@ fn app_detail(
     wrap_pane(pane)
 }
 
-fn log_pane(entries: &[nostr::LogEntry], apps: &[PairedApp]) -> gpui::Div {
+fn log_pane(
+    entries: &[nostr::LogEntry],
+    apps: &[PairedApp],
+    twelve_hour: bool,
+) -> gpui::Div {
     if entries.is_empty() {
         return kit::empty_state(
             "icons/history.svg",
@@ -1275,12 +1279,17 @@ fn log_pane(entries: &[nostr::LogEntry], apps: &[PairedApp]) -> gpui::Div {
             .iter()
             .enumerate()
             .rev()
-            .map(|(index, entry)| log_row(entry, apps, index)),
+            .map(|(index, entry)| log_row(entry, apps, index, twelve_hour)),
     );
     wrap_pane(rows)
 }
 
-fn log_row(entry: &nostr::LogEntry, apps: &[PairedApp], index: usize) -> gpui::Stateful<Div> {
+fn log_row(
+    entry: &nostr::LogEntry,
+    apps: &[PairedApp],
+    index: usize,
+    twelve_hour: bool,
+) -> gpui::Stateful<Div> {
     let known = apps.iter().find(|app| app.pubkey == entry.app);
     let who = match known {
         Some(app) => nostr::display_name(app),
@@ -1297,7 +1306,11 @@ fn log_row(entry: &nostr::LogEntry, apps: &[PairedApp], index: usize) -> gpui::S
         crate::theme::current().text_dim
     };
     let when = chrono::DateTime::from_timestamp(entry.at as i64, 0)
-        .map(|t| t.with_timezone(&Local).format("%Y-%m-%d %H:%M").to_string())
+        .map(|t| {
+            let t = t.with_timezone(&Local);
+            let time = crate::settings::format_time(t.hour(), t.minute(), twelve_hour);
+            format!("{} {time}", t.format("%Y-%m-%d"))
+        })
         .unwrap_or_default();
     kit::card(format!("log-{index}-{}", entry.at))
         .child(

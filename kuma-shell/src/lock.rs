@@ -8,7 +8,7 @@ use std::ffi::{CStr, CString};
 use std::sync::Arc;
 use std::time::Duration;
 
-use chrono::Local;
+use chrono::{Local, Timelike};
 use futures_lite::StreamExt;
 use zeroize::Zeroize;
 use gpui::{
@@ -584,7 +584,11 @@ impl Render for LockView {
         let caps_on = window.capslock().on;
 
         let now = Local::now();
-        let time = now.format("%H:%M").to_string();
+        let time = crate::settings::format_time(
+            now.hour(),
+            now.minute(),
+            state.settings.read(cx).clock.twelve_hour,
+        );
         let date = now.format("%A, %B %e").to_string();
 
         let field: SharedString = if busy {

@@ -1330,15 +1330,21 @@ impl ShellBar {
                 // and none of them wears an icon. The date names
                 // follow the system locale like the time follows the
                 // system zone.
+                let twelve_hour = self.settings.read(cx).clock.twelve_hour;
+                let time = crate::settings::parse_hhmm(&self.clock)
+                    .map(|(hour, minute)| {
+                        crate::settings::format_time(hour, minute, twelve_hour)
+                    })
+                    .unwrap_or_default();
                 let text = match widget.mode {
-                    WidgetMode::Time => self.clock.clone(),
+                    WidgetMode::Time => time,
                     WidgetMode::Date => {
                         Local::now().format_localized("%a %b %e", locale).to_string()
                     }
                     _ => format!(
                         "{} · {}",
                         Local::now().format_localized("%a %b %e", locale),
-                        self.clock.clone()
+                        time
                     ),
                 };
                 Some(

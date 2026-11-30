@@ -442,7 +442,7 @@ impl PanelKind {
                 })
                 .into(),
             PanelKind::Calendar => cx
-                .new(|cx| crate::calendar::CalendarView::new(window, cx, geometry))
+                .new(|cx| crate::calendar::CalendarView::new(settings, cx, geometry))
                 .into(),
             PanelKind::Notifications => cx
                 .new(|cx| {
@@ -778,6 +778,11 @@ pub fn toggle_panel(kind: PanelKind, cx: &mut App) {
     };
     cx.global_mut::<PanelHost>().placement = PanelPlacement::Bar;
     open_panel(kind, target, cx);
+}
+
+/// The clock setting, for the panels that do not hold the settings.
+pub fn twelve_hour(cx: &App) -> bool {
+    cx.global::<PanelHost>().settings.read(cx).clock.twelve_hour
 }
 
 /// Swaps the open panel for another on the same output.

@@ -1,25 +1,29 @@
 use kuma_platform::design;
 use chrono::{Datelike, Local, NaiveDate};
-use gpui::{App, Context, Div, Render, SharedString, Window, div, prelude::*, px, rgb};
+use gpui::{App, Context, Div, Entity, Render, SharedString, Window, div, prelude::*, px, rgb};
 
 use crate::panel_kit as kit;
+use crate::settings::Settings;
 
 /// A month view. `month_offset` navigates away from the month containing
 /// today; today's date is highlighted wherever it actually falls. The panel's
 /// height is measured, not fixed: the view refines `geometry.height` from the
 /// laid-out grid (5 vs 6 rows, month header) and resizes the surface.
 pub struct CalendarView {
+    settings: Entity<Settings>,
     geometry: crate::panel::PanelGeometry,
     month_offset: i32,
 }
 
 impl CalendarView {
     pub fn new(
-        _window: &mut Window,
-        _cx: &mut Context<Self>,
+        settings: Entity<Settings>,
+        cx: &mut Context<Self>,
         geometry: crate::panel::PanelGeometry,
     ) -> Self {
+        cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         Self {
+            settings,
             geometry,
             month_offset: 0,
         }
@@ -35,6 +39,45 @@ impl CalendarView {
         let today = Self::today();
         let total = today.year() * 12 + today.month() as i32 - 1 + self.month_offset;
         (total.div_euclid(12), (total.rem_euclid(12) as u32) + 1)
+    }
+
+    /// How the whole shell shows times. It lives here because the
+    /// clock is what people click to change it.
+    fn time_format(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = crate::theme::current();
+        let current = self.settings.read(cx).clock.twelve_hour;
+        kit::setting_row(
+            "Time format",
+            div()
+                .flex()
+                .gap(px(design::SPACE_XS))
+                .p(px(design::SPACE_XS))
+                .rounded(px(design::RADIUS_CONTROL))
+                .bg(rgb(theme.inset))
+                .children([(true, "12-hour"), (false, "24-hour")].map(|(twelve, label)| {
+                    div()
+                        .id(label)
+                        .px(px(design::SPACE_MD))
+                        .py(px(design::SPACE_XS))
+                        .rounded(px(design::RADIUS_CONTROL))
+                        .text_size(px(design::TEXT_BODY))
+                        .cursor_pointer()
+                        .map(|el| {
+                            if twelve == current {
+                                el.bg(rgb(theme.accent)).text_color(rgb(theme.accent_text))
+                            } else {
+                                el.text_color(rgb(theme.text)).hover(|el| {
+                                    el.bg(rgb(crate::theme::current().surface_hover))
+                                })
+                            }
+                        })
+                        .child(label)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.settings
+                                .update(cx, |settings, cx| settings.set_twelve_hour(twelve, cx));
+                        }))
+                })),
+        )
     }
 
     fn step(&mut self, delta: i32, cx: &mut Context<Self>) {
@@ -98,7 +141,8 @@ impl Render for CalendarView {
                         None => div().h(px(36.)).into_any_element(),
                         Some(date) => day_cell(date, date == today).into_any_element(),
                     })),
-            );
+            )
+            .child(self.time_format(cx));
 
         // report the laid-out content height back into this view's
         // geometry; converges when the delta is sub-pixel. The surface

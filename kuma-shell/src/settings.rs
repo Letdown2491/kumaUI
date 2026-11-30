@@ -664,6 +664,15 @@ pub fn parse_hhmm(text: &str) -> Option<(u32, u32)> {
     Some((hour, minute))
 }
 
+/// A time the way the clock setting shows it: "15:05" or "3:05 PM".
+pub fn format_time(hour: u32, minute: u32, twelve_hour: bool) -> String {
+    if !twelve_hour {
+        return format!("{hour:02}:{minute:02}");
+    }
+    let half = MERIDIEM_CHOICES[usize::from(hour >= 12)];
+    format!("{}:{minute:02} {half}", HOUR_CHOICES[(hour % 12) as usize])
+}
+
 /// The dropdown trio's hour choices (12-hour clock).
 pub const HOUR_CHOICES: [&str; 12] = [
     "12", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11",
@@ -839,9 +848,18 @@ pub struct Settings {
     #[serde(default)]
     pub idle: IdleSettings,
     #[serde(default)]
+    pub clock: ClockSettings,
+    #[serde(default)]
     pub sysinfo: SysInfoSettings,
     #[serde(default)]
     pub weather: WeatherConfig,
+}
+
+/// How the shell shows times. They are always stored in 24-hour form.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ClockSettings {
+    pub twelve_hour: bool,
 }
 
 /// The sysinfo widgets' knobs: which mount the disk widget watches.
@@ -1092,6 +1110,7 @@ impl Default for Settings {
             notifications: NotificationSettings::default(),
             dock: DockSettings::default(),
             idle: IdleSettings::default(),
+            clock: ClockSettings::default(),
             sysinfo: SysInfoSettings::default(),
             weather: WeatherConfig::default(),
         }
@@ -1418,6 +1437,11 @@ impl Settings {
 
     pub fn set_offset_top(&mut self, offset: f32, cx: &mut Context<Self>) {
         self.bar.offset_top = offset;
+        self.commit(cx);
+    }
+
+    pub fn set_twelve_hour(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.clock.twelve_hour = on;
         self.commit(cx);
     }
 
@@ -1854,6 +1878,31 @@ mod tests {
         assert_eq!(parse_hhmm("24:00"), None);
         assert_eq!(parse_hhmm("12:60"), None);
         assert_eq!(parse_hhmm("nope"), None);
+    }
+
+    #[test]
+    fn times_show_as_the_clock_setting_asks() {
+        let both = |hour, minute| {
+            (format_time(hour, minute, false), format_time(hour, minute, true))
+        };
+        assert_eq!(both(0, 5), ("00:05".into(), "12:05 AM".into()));
+        assert_eq!(both(9, 0), ("09:00".into(), "9:00 AM".into()));
+        assert_eq!(both(12, 0), ("12:00".into(), "12:00 PM".into()));
+        assert_eq!(both(23, 59), ("23:59".into(), "11:59 PM".into()));
+        // a config from before the setting keeps its 24-hour clock
+        let old: Settings = toml::from_str("").unwrap();
+        assert!(!old.clock.twelve_hour);
+    }
+
+    #[test]
+    fn a_24_hour_choice_is_the_same_time() {
+        // the night light's single hour list stands for two of the trio
+        for hour in 0..24 {
+            let text = format!("{hour:02}:30");
+            let (h, m, pm) = to_12h(Some(&text));
+            assert_eq!(h + 12 * pm, hour);
+            assert_eq!(from_12h(hour % 12, m, hour / 12), text);
+        }
     }
 
     #[test]
