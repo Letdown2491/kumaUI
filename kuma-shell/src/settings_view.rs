@@ -656,6 +656,16 @@ impl SettingsView {
             ))
             .child(kit::setting_row("Rounded corners", self.corner_toggles(cx)))
             .child(crate::controls::toggle_row(
+                "toggle-attach-panels",
+                "icons/link.svg",
+                "Attach panels to bar and dock",
+                bar.attach_panels,
+                cx.listener(|this, _, _, cx| {
+                    this.settings
+                        .update(cx, |settings, cx| settings.toggle_attach_panels(cx));
+                }),
+            ))
+            .child(crate::controls::toggle_row(
                 "toggle-quick-settings",
                 "icons/sliders.svg",
                 "Quick settings button",

@@ -501,6 +501,9 @@ pub struct BarConfig {
     /// Whether the quick settings button ends the bar. Without it,
     /// `kuma-shell msg quick-settings` still opens the panel.
     pub quick_settings: bool,
+    /// Whether panels join the bar, and dock menus the dock. Off, they
+    /// are rounded cards a small gap away.
+    pub attach_panels: bool,
     pub width: BarWidth,
     pub align: BarAlign,
     pub position: BarPosition,
@@ -517,6 +520,7 @@ impl Default for BarConfig {
             height: 36.0,
             offset_top: 0.0,
             quick_settings: true,
+            attach_panels: true,
             width: BarWidth::default(),
             align: BarAlign::default(),
             position: BarPosition::default(),
@@ -1081,6 +1085,7 @@ impl Default for Settings {
                 height: 32.0,
                 offset_top: 0.0,
                 quick_settings: true,
+                attach_panels: true,
                 width: BarWidth::TwoThirds,
                 align: BarAlign::Center,
                 position: BarPosition::Top,
@@ -1442,6 +1447,11 @@ impl Settings {
 
     pub fn set_twelve_hour(&mut self, on: bool, cx: &mut Context<Self>) {
         self.clock.twelve_hour = on;
+        self.commit(cx);
+    }
+
+    pub fn toggle_attach_panels(&mut self, cx: &mut Context<Self>) {
+        self.bar.attach_panels = !self.bar.attach_panels;
         self.commit(cx);
     }
 
@@ -2198,6 +2208,13 @@ kind = \"nostr\"
         assert!(settings.shows_quick_settings());
         settings.bar.quick_settings = false;
         assert!(!settings.shows_quick_settings());
+    }
+
+    #[test]
+    fn panels_stay_attached_until_it_is_turned_off() {
+        let old: BarConfig = toml::from_str("height = 36.0\n").unwrap();
+        assert!(old.attach_panels);
+        assert!(Settings::default().bar.attach_panels);
     }
 
     #[test]

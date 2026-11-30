@@ -736,7 +736,7 @@ pub fn open_dock_menu(
         x,
         y,
         dock,
-        STRIP + 8.,
+        STRIP,
         cx,
     );
 }

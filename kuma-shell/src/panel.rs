@@ -17,6 +17,8 @@ use crate::surfaces::display_key;
 
 pub const COVE: f32 = 16.;
 pub const CORNER_RADIUS: f32 = kuma_platform::design::RADIUS_SURFACE;
+/// A detached panel's distance from its owner and the screen edges.
+const DETACHED_GAP: f32 = kuma_platform::design::SPACE_SM;
 
 /// Which edge the drawer hangs from: the coves flare out toward the
 /// owner surface (bar or dock) on that edge, and the convex rounded
@@ -347,7 +349,8 @@ impl PanelKind {
             // 392 between the curves; measured height refines this
             PanelKind::QuickSettings => (424., 480., KeyboardInteractivity::OnDemand),
             PanelKind::Launcher => (560., 640., KeyboardInteractivity::Exclusive),
-            PanelKind::Calendar => (400., 330., KeyboardInteractivity::OnDemand),
+            // measured height refines this
+            PanelKind::Calendar => (400., 455., KeyboardInteractivity::OnDemand),
             PanelKind::Notifications => (560., 520., KeyboardInteractivity::OnDemand),
             PanelKind::Volume => (360., 150., KeyboardInteractivity::OnDemand),
             PanelKind::Brightness => (360., 150., KeyboardInteractivity::OnDemand),
@@ -812,7 +815,7 @@ pub fn toggle_panel_anchored_on(output: &str, kind: PanelKind, anchor_x: f32, cx
 
 /// Toggle a panel open/closed beside the dock at the pointer: the dock's
 /// context menu placement. `offset` is the distance from the dock's edge
-/// (its strip plus a gap). The menu opens on the dock's own output.
+/// to its outer face (its strip). The menu opens on the dock's own output.
 pub fn toggle_panel_at(
     output: &str,
     kind: PanelKind,
@@ -1113,8 +1116,41 @@ fn drawer_origin(
     }
 }
 
+/// The body inside a drawer's rect: what is left between the coves,
+/// which run along the attachment edge. Width and height in, the
+/// body's inset from the rect's corner and its size out.
+fn drawer_body(width: f32, height: f32, cove: f32, side: CoveSide) -> (f32, f32, f32, f32) {
+    match side {
+        CoveSide::Top | CoveSide::Bottom => (cove, 0., width - 2. * cove, height),
+        CoveSide::Left | CoveSide::Right => (0., cove, width, height - 2. * cove),
+    }
+}
+
+/// `drawer_origin` for a detached panel. The body with the gap around
+/// it is placed like a drawer, which keeps the gap on every side; the
+/// rect around the body comes back, so content lays out the same
+/// attached or not.
+fn detached_origin(
+    placement: PanelPlacement,
+    bar: BarGeometry,
+    viewport: Size<Pixels>,
+    geometry: PanelGeometry,
+) -> (f32, f32) {
+    let side = cove_side_for(placement, bar.position);
+    let (inset_x, inset_y, body_w, body_h) =
+        drawer_body(geometry.width, geometry.height, geometry.cove, side);
+    let (x, y) = drawer_origin(
+        placement,
+        bar,
+        viewport,
+        body_w + 2. * DETACHED_GAP,
+        body_h + 2. * DETACHED_GAP,
+    );
+    (x + DETACHED_GAP - inset_x, y + DETACHED_GAP - inset_y)
+}
+
 /// The host-owned wrapper every Panel wears (ADR-0004): paints the drawer
-/// silhouette, maps the input region to the body rect (cove corners stay
+/// silhouette (or, detached, a rounded card over the body rect), maps the input region to the body rect (cove corners stay
 /// click-through), insets the content by the cove, and dismisses on Esc.
 /// Panel views render content only.
 ///
@@ -1131,12 +1167,17 @@ pub fn chrome(
         height,
         cove,
     } = geometry;
-    let (drawer_left, drawer_top, cove_side) = {
+    let (drawer_left, drawer_top, cove_side, attached) = {
         let host = cx.global::<PanelHost>();
         let bar = host.bar();
-        let (left, top) =
-            drawer_origin(host.placement, bar, window.viewport_size(), width, height);
-        (left, top, cove_side_for(host.placement, bar.position))
+        let attached = host.settings.read(cx).bar.attach_panels;
+        let viewport = window.viewport_size();
+        let (left, top) = if attached {
+            drawer_origin(host.placement, bar, viewport, width, height)
+        } else {
+            detached_origin(host.placement, bar, viewport, geometry)
+        };
+        (left, top, cove_side_for(host.placement, bar.position), attached)
     };
     // map the input region to the body rect: the cove slivers at the
     // attachment edge stay click-through, so the exclusion runs along
@@ -1144,30 +1185,17 @@ pub fn chrome(
     // work the compositor notices; only re-issue it when the rect
     // actually moves (per window: every panel open builds a new
     // surface, and a fresh window must make its own first request).
-    let input_region = match cove_side {
-        CoveSide::Top | CoveSide::Bottom => Bounds {
-            origin: point(px(drawer_left + cove), px(drawer_top)),
-            size: size(px(width - 2. * cove), px(height)),
-        },
-        CoveSide::Left | CoveSide::Right => Bounds {
-            origin: point(px(drawer_left), px(drawer_top + cove)),
-            size: size(px(width), px(height - 2. * cove)),
-        },
+    let (inset_x, inset_y, body_w, body_h) = drawer_body(width, height, cove, cove_side);
+    let body = Bounds {
+        origin: point(px(drawer_left + inset_x), px(drawer_top + inset_y)),
+        size: size(px(body_w), px(body_h)),
     };
-    let region_key = (
-        window.window_handle().window_id().as_u64(),
-        drawer_left,
-        drawer_top,
-        width,
-        height,
-        cove,
-        cove_side,
-    );
+    let region_key = (window.window_handle().window_id().as_u64(), body);
     {
-        static LAST: Mutex<Option<(u64, f32, f32, f32, f32, f32, CoveSide)>> = Mutex::new(None);
+        static LAST: Mutex<Option<(u64, Bounds<Pixels>)>> = Mutex::new(None);
         let mut last = LAST.lock().expect("panel input region key");
         if *last != Some(region_key) {
-            window.set_input_region(Some(&[input_region]));
+            window.set_input_region(Some(&[body]));
             *last = Some(region_key);
         }
     }
@@ -1180,18 +1208,34 @@ pub fn chrome(
                 close_panels(cx);
             }
         })
-        .child(
-            svg()
-                .data(&cached_drawer_silhouette(
-                    width, height, cove, CORNER_RADIUS, cove_side,
-                ))
-                .absolute()
-                .top(px(drawer_top))
-                .left(px(drawer_left))
-                .w(px(width))
-                .h(px(height))
-                .text_color(rgba(crate::theme::current().panel_bg)),
-        )
+        .map(|el| {
+            let color = rgba(crate::theme::current().panel_bg);
+            if attached {
+                el.child(
+                    svg()
+                        .data(&cached_drawer_silhouette(
+                            width, height, cove, CORNER_RADIUS, cove_side,
+                        ))
+                        .absolute()
+                        .top(px(drawer_top))
+                        .left(px(drawer_left))
+                        .w(px(width))
+                        .h(px(height))
+                        .text_color(color),
+                )
+            } else {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(body.origin.y)
+                        .left(body.origin.x)
+                        .w(body.size.width)
+                        .h(body.size.height)
+                        .rounded(px(CORNER_RADIUS))
+                        .bg(color),
+                )
+            }
+        })
         .child(
             div()
                 .absolute()
@@ -1322,6 +1366,51 @@ mod tests {
             origin(PanelPlacement::Bar, bar, (1000., 800.), 400., 300.),
             (300., 40.)
         );
+    }
+
+    /// A detached panel's body: left, top, right, bottom.
+    fn detached_body(placement: PanelPlacement, bar: BarGeometry) -> (f32, f32, f32, f32) {
+        let geometry = PanelGeometry { width: 400., height: 300., cove: COVE };
+        let (x, y) = detached_origin(placement, bar, size(px(1280.), px(720.)), geometry);
+        let side = cove_side_for(placement, bar.position);
+        let (dx, dy, w, h) = drawer_body(400., 300., COVE, side);
+        (x + dx, y + dy, x + dx + w, y + dy + h)
+    }
+
+    #[test]
+    fn a_detached_panel_keeps_its_gap_from_the_bar_and_the_screen() {
+        use crate::settings::BarPosition;
+        let bar = |position| BarGeometry {
+            content_x: 0.,
+            content_width: 1280.,
+            bar_edge: 36.,
+            position,
+        };
+        // centered where the drawer would be, clear of the bar
+        let (left, top, right, _) = detached_body(PanelPlacement::Bar, bar(BarPosition::Top));
+        assert_eq!((left + right, top), (1280., 44.));
+        let (_, _, _, bottom) = detached_body(PanelPlacement::Bar, bar(BarPosition::Bottom));
+        assert_eq!(bottom, 720. - 44.);
+        // a widget at either end of the bar
+        let at = |x| detached_body(PanelPlacement::Widget { x }, bar(BarPosition::Top));
+        assert_eq!(at(0.).0, 8.);
+        assert_eq!(at(1280.).2, 1280. - 8.);
+    }
+
+    #[test]
+    fn a_detached_dock_menu_keeps_its_gap_on_every_side_of_the_screen() {
+        use crate::settings::DockPosition;
+        let body = |dock, x, y| {
+            let placement = PanelPlacement::At { x, y, dock, offset: 64. };
+            detached_body(placement, BarGeometry::default())
+        };
+        assert_eq!(body(DockPosition::Bottom, 640., 10.).3, 720. - 72.);
+        assert_eq!(body(DockPosition::Top, 640., 10.).1, 72.);
+        assert_eq!(body(DockPosition::Left, 10., 360.).0, 72.);
+        assert_eq!(body(DockPosition::Right, 10., 360.).2, 1280. - 72.);
+        // beside the first and last icons of a side dock
+        assert_eq!(body(DockPosition::Left, 10., 0.).1, 8.);
+        assert_eq!(body(DockPosition::Left, 10., 720.).3, 720. - 8.);
     }
 
     #[test]
