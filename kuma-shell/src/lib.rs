@@ -27,6 +27,7 @@ pub mod panel_kit;
 pub mod paste;
 pub mod polkit;
 pub mod power_panel;
+pub mod power_profiles;
 pub mod session;
 pub mod settings;
 pub mod settings_view;

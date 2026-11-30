@@ -55,6 +55,13 @@ functions (unit-tested) separate from the process spawns.
   stops reading a connection while one of its signal queues is full, and a
   discovery burst could then block the reply a read is waiting for. The
   acts stay on `bluetoothctl` and ask for a read as they finish.
+- Update 2026-11-29, the power profile slice: `powerprofilesctl` is gone.
+  `power_profiles.rs` reads power-profiles-daemon's ActiveProfile property
+  on its change signal, and on its name appearing or leaving the bus, and
+  a switch sets that property. There is no gate and no poll to fall back
+  on: when the watch fails, the state is unknown until it reconnects. Only
+  the shell's first read may start the daemon, so reads never restart one
+  that was stopped. A switch still can, as the command did.
 - When the notification daemon and system tray arrive (they need zbus
   anyway), revisit this ADR: the poll readers sit behind an adapter seam
   (`sysmon.rs` readers), so a D-Bus adapter replaces the subprocess adapter

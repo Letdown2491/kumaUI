@@ -141,7 +141,7 @@ pub enum PowerProfile {
 }
 
 impl PowerProfile {
-    /// The string powerprofilesctl speaks.
+    /// The daemon's own name for it.
     pub fn as_str(self) -> &'static str {
         match self {
             PowerProfile::Performance => "performance",
@@ -159,8 +159,8 @@ impl PowerProfile {
         }
     }
 
-    fn parse(text: &str) -> Option<PowerProfile> {
-        match text.trim() {
+    pub(crate) fn parse(text: &str) -> Option<PowerProfile> {
+        match text {
             "performance" => Some(PowerProfile::Performance),
             "balanced" => Some(PowerProfile::Balanced),
             "power-saver" => Some(PowerProfile::PowerSaver),
@@ -308,6 +308,8 @@ pub struct SysMon {
     audio_hints: Option<smol::channel::Sender<()>>,
     /// Asks the BlueZ watcher for a read now.
     bluetooth_refresh: Option<smol::channel::Sender<()>>,
+    /// Asks the power profile watcher for a read.
+    profile_refresh: Option<smol::channel::Sender<()>>,
     /// The serialized av worker's queue, started by the first request.
     av_sender: Option<AvQueue>,
     /// The Wi-Fi panel's last connect/forget failure: the panel shows
@@ -1227,7 +1229,8 @@ impl SysMon {
         .detach();
     }
 
-    /// Switch the power profile. Optimistic write with rollback.
+    /// Switch the power profile. Optimistic write with rollback, then
+    /// a fresh read: the rollback value may be out of date by then.
     pub fn request_power_profile(&mut self, profile: PowerProfile, cx: &mut Context<Self>) {
         let previous = self.power_profile;
         if previous.is_some() {
@@ -1236,12 +1239,15 @@ impl SysMon {
         }
         cx.spawn(async move |this, cx| {
             if let Err(err) = cx
-                .background_spawn(async move { set_power_profile(profile) })
+                .background_spawn(crate::power_profiles::set(profile))
                 .await
             {
                 log::error!("power profile request failed: {err:#}");
                 let _ = this.update(cx, |sysmon, cx| {
-                    sysmon.power_profile = previous; // rollback; the next poll reconciles
+                    sysmon.power_profile = previous;
+                    if let Some(refresh) = &sysmon.profile_refresh {
+                        let _ = refresh.try_send(());
+                    }
                     cx.notify();
                 });
             }
@@ -1294,9 +1300,6 @@ const PANEL_INTERVAL: Duration = Duration::from_secs(2);
 /// times a day, and the three nmcli spawns should act like they
 /// know.
 const NETWORK_IDLE: Duration = Duration::from_secs(10);
-/// The power profile's pace: a keybind or a panel writes the state
-/// directly, so the poll only reconciles outside changes.
-const PROFILE_INTERVAL: Duration = Duration::from_secs(5);
 /// The heartbeat of a pass whose gate is closed: short enough that
 /// an opening panel or a newly placed widget is noticed within a
 /// second, cheap enough (one gate check, no reads) to be free.
@@ -1376,7 +1379,6 @@ pub fn run(state: &Entity<SysMon>, settings: &Entity<Settings>, cx: &mut App) {
     spawn_recording_pass(state.downgrade(), cx);
     spawn_system_pass(state.downgrade(), settings.clone(), cx);
     spawn_media_pass(state.downgrade(), settings.clone(), cx);
-    spawn_profile_pass(state.downgrade(), settings.clone(), cx);
     spawn_network_pass(state.downgrade(), settings.clone(), cx);
     spawn_streams_pass(state.downgrade(), settings.clone(), cx);
     // the network state rides NM's own signals: the pass above keeps
@@ -1388,6 +1390,12 @@ pub fn run(state: &Entity<SysMon>, settings: &Entity<Settings>, cx: &mut App) {
         sysmon.bluetooth_refresh = Some(refresh_tx);
     });
     crate::bluez::spawn(state.downgrade(), refresh_rx, cx);
+    // nor does the power profile
+    let (profile_tx, profile_rx) = smol::channel::bounded(1);
+    state.update(cx, |sysmon, _| {
+        sysmon.profile_refresh = Some(profile_tx);
+    });
+    crate::power_profiles::spawn(state.downgrade(), profile_rx, cx);
 }
 
 /// One subsystem tick's outcome.
@@ -1671,39 +1679,6 @@ fn spawn_media_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>,
     .detach();
 }
 
-/// The power profile's pass: a keybind or a panel writes the state
-/// directly, so the poll only reconciles outside changes, on the
-/// slow clock.
-fn spawn_profile_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        loop {
-            let tick = pass_tick(
-                &state,
-                cx,
-                |app| {
-                    read_gates(&settings, app)
-                        .profile
-                        .then(|| (PROFILE_INTERVAL, ()))
-                },
-                |()| read_power_profile(),
-                |sysmon, profile, cx| {
-                    if sysmon.power_profile != profile {
-                        sysmon.power_profile = profile;
-                        cx.notify();
-                    }
-                },
-            )
-            .await;
-            match tick {
-                Tick::Gone => break,
-                Tick::Idle => cx.background_executor().timer(GATE_TICK).await,
-                Tick::Read(cadence) => cx.background_executor().timer(cadence).await,
-            }
-        }
-    })
-    .detach();
-}
-
 /// The network pass. Two cadences: the Wi-Fi panel's list wants the
 /// AP-and-saved scan every tick while it is open, and everyone else
 /// (the bar's internet widget, the settings applet) wants the
@@ -1793,7 +1768,6 @@ struct PassGates {
     /// cpu, cores, loadavg, uptime, ram, temp, disk, battery
     system: bool,
     media: bool,
-    profile: bool,
     /// the network state, AP scan off
     network: bool,
     /// the Wi-Fi AP-and-saved scan: the panel's list
@@ -1803,10 +1777,9 @@ struct PassGates {
 }
 
 /// The sysmon-relevant panel kinds, the ones a pass's gate reads.
-const GATED_PANELS: [PanelKind; 9] = [
+const GATED_PANELS: [PanelKind; 8] = [
     PanelKind::Settings,
     PanelKind::Volume,
-    PanelKind::PowerProfile,
     PanelKind::Cpu,
     PanelKind::Ram,
     PanelKind::Temp,
@@ -1835,9 +1808,6 @@ fn pass_gates(placed: &[WidgetKind], open: &[PanelKind]) -> PassGates {
         .iter()
         .any(|kind| panel_open(*kind)),
         media: widget_placed(&[WidgetKind::Media]),
-        profile: widget_placed(&[WidgetKind::PowerProfile])
-            || panel_open(PanelKind::PowerProfile)
-            || panel_open(PanelKind::Settings),
         network: widget_placed(&[WidgetKind::Internet, WidgetKind::Vpn])
             || panel_open(PanelKind::Settings)
             || panel_open(PanelKind::Wifi),
@@ -2351,20 +2321,6 @@ pub fn set_wifi_radio(enabled: bool) -> anyhow::Result<()> {
     Ok(())
 }
 
-fn read_power_profile() -> Option<PowerProfile> {
-    let output = timed_output("powerprofilesctl", &["get"], 5).ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    PowerProfile::parse(&String::from_utf8_lossy(&output.stdout))
-}
-
-pub fn set_power_profile(profile: PowerProfile) -> anyhow::Result<()> {
-    let output = timed_output("powerprofilesctl", &["set", profile.as_str()], 10)?;
-    anyhow::ensure!(output.status.success(), "powerprofilesctl set failed");
-    Ok(())
-}
-
 // `nmcli -t` device lines: TYPE:STATE:CONNECTION with short type names
 fn apply_device_status(network: &mut NetworkState, output: &str) {
     // the first connected wifi-or-ethernet device speaks; vpn rows
@@ -2871,7 +2827,6 @@ mod tests {
         let gates = pass_gates(&[], &[]);
         assert!(!gates.system);
         assert!(!gates.media);
-        assert!(!gates.profile);
         assert!(!gates.network);
         assert!(!gates.wifi_scan);
         assert!(!gates.streams);
@@ -2879,7 +2834,7 @@ mod tests {
         // each subsystem's own widget wakes it and nothing else
         let gates = pass_gates(&[WidgetKind::Media], &[]);
         assert!(gates.media);
-        assert!(!gates.system && !gates.profile && !gates.network);
+        assert!(!gates.system && !gates.network);
 
         // the dead-widget gate is dead: with no widget placed at all,
         // the settings applet keeps profile and network state
@@ -2887,7 +2842,7 @@ mod tests {
         // state write, so it needs no gate)
         let opened = [PanelKind::Settings];
         let gates = pass_gates(&[], &opened);
-        assert!(gates.profile && gates.network);
+        assert!(gates.network);
         assert!(!gates.system && !gates.media && !gates.streams);
         assert!(!gates.wifi_scan);
 
@@ -2904,13 +2859,13 @@ mod tests {
         let opened = [PanelKind::Volume];
         let gates = pass_gates(&[], &opened);
         assert!(gates.streams);
-        assert!(!gates.system && !gates.media && !gates.profile && !gates.network);
+        assert!(!gates.system && !gates.media && !gates.network);
 
         // a sysinfo panel stands in for its widget
         let opened = [PanelKind::Cpu];
         let gates = pass_gates(&[], &opened);
         assert!(gates.system);
-        assert!(!gates.media && !gates.streams && !gates.profile);
+        assert!(!gates.media && !gates.streams);
     }
 
     #[test]
@@ -3284,17 +3239,17 @@ mod tests {
     }
 
     #[test]
-    fn power_profile_parses_powerprofilesctl_output() {
+    fn power_profile_parses_the_daemons_names() {
         assert_eq!(
-            PowerProfile::parse("balanced\n"),
+            PowerProfile::parse("balanced"),
             Some(PowerProfile::Balanced)
         );
         assert_eq!(
-            PowerProfile::parse("performance\n"),
+            PowerProfile::parse("performance"),
             Some(PowerProfile::Performance)
         );
         assert_eq!(
-            PowerProfile::parse("power-saver\n"),
+            PowerProfile::parse("power-saver"),
             Some(PowerProfile::PowerSaver)
         );
         assert_eq!(PowerProfile::parse("nonsense"), None);
