@@ -6,6 +6,13 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+## v0.12.0 (2026-11-30)
+
+kuma-shell 0.12.0
+kuma-files 0.9.0
+kuma-term 0.6.1
+kuma-monitor 0.5.0
+
 ### Added
 
 - Scroll over the Workspaces widget to switch workspaces. It stops at the first and last, and a touchpad swipe moves one. A workspace that wants attention has a red dot as well as a red number.
