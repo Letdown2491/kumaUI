@@ -9,6 +9,7 @@ use gpui::{
 use kuma_platform::design;
 use log::error;
 
+use crate::bar_fit::{Room, Side, TITLE_ROOM, fit};
 use crate::scroll::{ScrollSteps, Swipe};
 use crate::calendar::clock_locale;
 use crate::session::{Cast, CastTarget, SessionState};
@@ -337,40 +338,23 @@ impl Render for ShellBar {
             bar.radius,
             bar.corners,
         )
-        // the three sections clip at their track edge like the center
-        // one does: one overflowing widget (a long title, a pile of
+        // each section shortens its own text when it is crowded, and
+        // clips at its track edge: one overflowing widget (a pile of
         // tray icons) costs itself some pixels, never the bar's layout
-        .child(
-            section()
-                .child(self.render_section(Section::Left, cx, tooltips_on)),
-        )
-        .child(
-            section()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(design::SPACE_LG - 2. * BUTTON_ROOM))
-                .children(
-                    bar.center
-                        .iter()
-                        .filter_map(|widget| self.render_widget(widget, cx, tooltips_on)),
-                ),
-        )
-        .child(
-            section()
-                .flex()
-                .items_center()
-                .justify_end()
-                .child(self.render_section(Section::Right, cx, tooltips_on))
-                .when_some(self.sysmon.read(cx).recording.clone(), |el, rec| {
-                    el.child(recording_indicator(&rec, cx, tooltips_on))
-                })
-                .when_some(sharing_state(self, cx), |el, (casts, what)| {
-                    el.child(sharing_indicator(&casts, &what, cx, tooltips_on))
-                })
-                .when(self.settings.read(cx).shows_quick_settings(), |el| {
-                    el.child(quick_settings_button(cx, tooltips_on))
-                }),
+        .children(
+            [
+                (Section::Left, Side::Left),
+                (Section::Center, Side::Center),
+                (Section::Right, Side::Right),
+            ]
+            .map(|(which, side)| {
+                section().child(fit(
+                    side,
+                    cx.processor(move |this: &mut Self, room, _, cx| {
+                        this.render_section(which, room, cx, tooltips_on).into_any_element()
+                    }),
+                ))
+            }),
         );
 
         div()
@@ -517,19 +501,53 @@ fn space_off_bar(pointer: f32, window_height: f32) -> (f32, f32) {
 }
 
 impl ShellBar {
-    fn render_section(&self, section: Section, cx: &Context<Self>, tooltips_on: bool) -> Div {
+    fn render_section(
+        &self,
+        section: Section,
+        room: Room,
+        cx: &Context<Self>,
+        tooltips_on: bool,
+    ) -> Div {
         // the settings' own slice, borrowed: the widgets clone was a
         // per-render copy of a Vec that never changed between frames
         let settings = self.settings.read(cx);
         // it can be narrower than its widgets, so that a long title
         // gives way instead of pushing the others off the bar. What
         // still does not fit is cut off, not drawn over what is next
-        div().h_full().min_w_0().overflow_hidden().flex().flex_row().items_center().children(
-            settings
-                .widgets(section)
-                .iter()
-                .filter_map(|widget| self.render_widget(widget, cx, tooltips_on)),
-        )
+        let widgets = div()
+            .h_full()
+            .min_w_0()
+            .overflow_hidden()
+            .flex()
+            .flex_row()
+            .items_center()
+            .when(section == Section::Center, |el| {
+                el.gap(px(design::SPACE_LG - 2. * BUTTON_ROOM))
+            })
+            .children(
+                settings
+                    .widgets(section)
+                    .iter()
+                    .filter_map(|widget| self.render_widget(widget, room, cx, tooltips_on)),
+            );
+        // the rest is never cut off
+        div()
+            .h_full()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .child(widgets)
+            .when(section == Section::Right, |el| {
+                el.when_some(self.sysmon.read(cx).recording.clone(), |el, rec| {
+                    el.child(recording_indicator(&rec, cx, tooltips_on))
+                })
+                .when_some(sharing_state(self, cx), |el, (casts, what)| {
+                    el.child(sharing_indicator(&casts, &what, cx, tooltips_on))
+                })
+                .when(settings.shows_quick_settings(), |el| {
+                    el.child(quick_settings_button(cx, tooltips_on))
+                })
+            })
     }
 }
 
@@ -537,6 +555,7 @@ impl ShellBar {
     fn render_widget(
         &self,
         widget: &WidgetConfig,
+        room: Room,
         cx: &Context<Self>,
         tooltips_on: bool,
     ) -> Option<AnyElement> {
@@ -549,6 +568,8 @@ impl ShellBar {
             Some(kind) => kind,
             None => return self.render_custom(widget, cx, tooltips_on),
         };
+        let mut widget = widget.clone();
+        widget.mode = room.mode(kind, widget.mode, needs_attention(kind, sysmon));
         match kind {
             WidgetKind::Workspaces => {
                 let workspaces: Vec<WorkspaceItem> = niri
@@ -572,7 +593,11 @@ impl ShellBar {
                     .current_window()
                     .and_then(|window| window.title.clone())
                     .filter(|title| !title.is_empty())?;
-                Some(window_title_widget(&title, tooltips_on).into_any_element())
+                Some(
+                    window_title_widget(&title, tooltips_on)
+                        .when(room.measuring, |el| el.max_w(px(TITLE_ROOM)))
+                        .into_any_element(),
+                )
             }
             WidgetKind::KeyboardLayout => {
                 // the mirror's layout report: a session with no report,
@@ -1131,6 +1156,7 @@ impl ShellBar {
                         },
                         pass,
                     )
+                    .when(room.measuring, |el| el.max_w(px(TITLE_ROOM)))
                 });
                 let enabled = sysmon
                     .media_player()
@@ -2159,6 +2185,22 @@ fn sys_widget(
                     ),
             )
         })
+}
+
+/// Whether a widget's text says something is wrong, so it stays on a
+/// crowded bar. The colors beside the text follow the same limits.
+fn needs_attention(kind: WidgetKind, sysmon: &SysMon) -> bool {
+    match kind {
+        WidgetKind::Temp => sysmon.temp.is_some_and(|temp| temp >= 85),
+        WidgetKind::Disk => sysmon.disk.as_ref().is_some_and(|disk| disk.percent >= 90),
+        WidgetKind::Volume => sysmon.volume.is_some_and(|volume| volume.muted),
+        WidgetKind::Mic => sysmon.mic.is_some_and(|mic| mic.muted),
+        WidgetKind::Internet => sysmon.network.as_ref().is_some_and(|net| !net.online),
+        WidgetKind::Battery => sysmon
+            .battery
+            .is_some_and(|battery| battery.percent <= 15 && !battery.on_ac),
+        _ => false,
+    }
 }
 
 /// The media widget's button, showing what a click does. Its clicks

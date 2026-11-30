@@ -2,6 +2,7 @@ pub mod app_watch;
 pub mod audio_devices;
 pub mod audio_events;
 pub mod bar;
+pub mod bar_fit;
 pub mod battery;
 pub mod bluetooth_panel;
 pub mod bluez;
