@@ -26,6 +26,16 @@ pub const TOAST_HEIGHT: f32 = 88.;
 /// How tall the wrapped body may grow (two lines of 11px text) before it
 /// clips; toasts are taps on the shoulder, not reading panes.
 const BODY_MAX_HEIGHT: f32 = 30.;
+/// A prompt's body shows more (five lines): what is being approved is
+/// the part that must be read.
+const PROMPT_BODY_MAX_HEIGHT: f32 = 75.;
+/// The toast's height bounds. The top one fits a prompt's full body
+/// and two rows of buttons.
+const TOAST_HEIGHT_MIN: f32 = 64.;
+const TOAST_HEIGHT_MAX: f32 = 220.;
+/// How often a toast asks for one height before settling for what the
+/// compositor gives: a refusal must not become a redraw loop.
+const RESIZE_TRIES: u8 = 5;
 
 /// The transient banner for one arriving notification: no scrim, no
 /// keyboard, one surface dismissed by any click or its own clock. The
@@ -35,8 +45,9 @@ pub struct ToastView {
     pub state: Entity<NotificationState>,
     pub notification: Notification,
     /// How long the toast hangs (the same duration the auto-close uses):
-    /// the drain bar divides elapsed by it.
-    pub duration: Duration,
+    /// the drain bar divides elapsed by it. None is a prompt: no
+    /// clock and no drain bar.
+    pub duration: Option<Duration>,
     pub started_at: Instant,
     /// When the pointer entered (the current pause), and the pause time
     /// already banked by earlier hovers.
@@ -44,6 +55,8 @@ pub struct ToastView {
     pub paused_total: Duration,
     /// The live window height: refined by the measured-height flow.
     pub height: f32,
+    /// Resizes asked for at this height (see `RESIZE_TRIES`).
+    pub resize_tries: u8,
 }
 
 impl ToastView {
@@ -57,10 +70,11 @@ impl ToastView {
         elapsed.saturating_sub(self.paused_total)
     }
 
-    /// Fraction of the toast's life remaining, 1 → 0.
-    fn progress(&self) -> f32 {
-        let elapsed = self.elapsed().as_secs_f32();
-        (1.0 - elapsed / self.duration.as_secs_f32()).clamp(0.0, 1.0)
+    /// Fraction of the toast's life remaining, 1 → 0; None never runs
+    /// out.
+    fn progress(&self) -> Option<f32> {
+        let duration = self.duration?.as_secs_f32();
+        Some((1.0 - self.elapsed().as_secs_f32() / duration).clamp(0.0, 1.0))
     }
 
     /// The actions that render as buttons: every one of the client's
@@ -88,7 +102,7 @@ impl ToastView {
                     .await;
                 match this.update(cx, |this, cx| {
                     cx.notify();
-                    if this.progress() <= 0.0 {
+                    if this.progress().is_some_and(|left| left <= 0.0) {
                         expire_toast(this, cx);
                         false
                     } else {
@@ -128,7 +142,7 @@ impl Render for ToastView {
         let id = self.notification.id;
         let notification = self.notification.clone();
         // the body's click fires the client's default action when it
-        // has one (the spec's "default" key), else the plain dismiss
+        // has one (the spec's "default" key), else puts the toast away
         let default_action = notification
             .actions
             .iter()
@@ -137,6 +151,11 @@ impl Render for ToastView {
         let toast_state = state.clone();
         let toast_actions = self.actions();
         let progress = self.progress();
+        let body_max = if progress.is_none() {
+            PROMPT_BODY_MAX_HEIGHT
+        } else {
+            BODY_MAX_HEIGHT
+        };
         let height = self.height;
 
         // a toast is a banner, not a drawer: plain rounded card, no coves;
@@ -163,9 +182,15 @@ impl Render for ToastView {
                 if let Some(paused_at) = this.paused_at.take() {
                     this.paused_total += paused_at.elapsed();
                     cx.notify();
+                    // deferred: the state may close this very view
+                    let state = this.state.clone();
+                    let id = this.notification.id;
+                    cx.defer(move |cx| {
+                        state.update(cx, |state, cx| state.pointer_left(id, cx));
+                    });
                 }
             }))
-            // the body is the click target (default action or dismiss);
+            // the body is the click target (default action or put away);
             // the actions row and the drain bar are siblings of it, so
             // a button click never also dismisses
             .child(
@@ -183,7 +208,7 @@ impl Render for ToastView {
                     .on_click(move |_, _, cx| {
                         toast_state.update(cx, |state, cx| match &default_action {
                             Some(key) => state.invoke(id, key.clone(), cx),
-                            None => state.dismiss(id, 2, cx),
+                            None => state.put_away(id, cx),
                         });
                     })
                     .child(
@@ -214,7 +239,7 @@ impl Render for ToastView {
                             div()
                                 .text_size(px(11.))
                                 .text_color(rgb(crate::theme::current().text_dim))
-                                .max_h(px(BODY_MAX_HEIGHT))
+                                .max_h(px(body_max))
                                 .overflow_hidden()
                                 .child(notification.body.clone()),
                         )
@@ -245,7 +270,7 @@ impl Render for ToastView {
                         })),
                 )
             })
-            .child(
+            .children(progress.map(|progress| {
                 // the closing indication: the drain bar. Inset by the card's
                 // corner radius: gpui's overflow clip is rectangular, so a
                 // full-width bar would paint past the rounded corners.
@@ -257,28 +282,49 @@ impl Render for ToastView {
                         .bg(rgba(crate::theme::current().divider_soft))
                         .overflow_hidden()
                         .child(div().h_full().w(relative(progress)).bg(rgb(crate::theme::current().accent))),
-                ),
-            );
+                )
+            }));
 
         // the measured-height flow: the content's laid-out height refines
         // this view's geometry (the calendar's pattern). The +2 covers the
         // border and drain bar that paint inside the card but outside the
-        // measured child. The surface is never resized: it spans the
-        // output, and the drawer reads the height at render.
+        // measured child. Unlike a drawer's, a toast's surface is only
+        // as big as its card, so it has to grow with it: left at its
+        // first guess, it cut off the buttons under a long body.
         let view = cx.weak_entity();
         let width = 360.;
         let measured =
-            crate::panel::MeasureHeight::new(content, move |content_height, _window, cx| {
+            crate::panel::MeasureHeight::new(content, move |content_height, window, cx| {
                 let Some(view) = view.upgrade() else {
                     return;
                 };
-                view.update(cx, |this, cx| {
-                    let new_height = (content_height + 2.).clamp(64., 140.);
+                // against the surface's real height, not the last one
+                // asked for: gpui draws once before the first configure,
+                // and that configure then puts the old size back
+                let surface = f32::from(window.viewport_size().height);
+                let wanted = view.update(cx, |this, cx| {
+                    let new_height =
+                        (content_height + 2.).clamp(TOAST_HEIGHT_MIN, TOAST_HEIGHT_MAX);
                     if (this.height - new_height).abs() > 0.5 {
                         this.height = new_height;
+                        this.resize_tries = 0;
                         cx.notify();
                     }
+                    // the protocol's sizes are whole pixels: round up,
+                    // so the bottom border is never the part lost
+                    let wanted = this.height.ceil();
+                    if (surface - wanted).abs() <= 0.5 {
+                        this.resize_tries = 0;
+                        return None;
+                    }
+                    (this.resize_tries < RESIZE_TRIES).then(|| {
+                        this.resize_tries += 1;
+                        wanted
+                    })
                 });
+                if let Some(height) = wanted {
+                    window.resize(size(px(width), px(height)));
+                }
             });
 
         div()
