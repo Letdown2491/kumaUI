@@ -39,7 +39,7 @@ Files are in `kuma-shell/src/` unless an entry says otherwise.
 ### System information
 
 - **System monitors** (`sysmon.rs`): the latest readings for the battery, sound, brightness, CPU, network, and so on. A reading with no other use stops when no widget or open panel needs it (`pass_gates`). Slow reads happen in the background.
-  - **Sound:** PulseAudio's socket says when something may have changed (`audio_events.rs`), and `wpctl` then reads it. Without the socket, the shell checks every half second.
+  - **Sound:** PulseAudio's socket says when something may have changed (`audio_events.rs`), and `wpctl` then reads it. Without the socket, the shell checks every half second. While quick settings is open, its device list is read when a device comes or goes or another one is chosen, and every 30 seconds in case an event was missed. Without the socket, it is read every 2 seconds.
   - **Brightness:** read every half second from sysfs. External monitors use DDC (`ddc.rs`), and their changes wait in a separate queue, so a slow monitor cannot delay the volume.
   - **Network** (`nm.rs`): follows NetworkManager's D-Bus signals. If it cannot, the shell uses `nmcli`, which also runs the Wi-Fi panel's scans.
   - **Bluetooth** (`bluez.rs`): reads BlueZ over D-Bus when it changes. `bluetoothctl` makes the changes.

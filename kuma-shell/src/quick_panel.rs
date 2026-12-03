@@ -10,6 +10,7 @@ use gpui::{
 };
 use kuma_platform::design;
 use log::error;
+use smol::channel::{Receiver, Sender};
 
 use crate::keys::{Follow, KeyTarget as _};
 use crate::audio_devices::{self, AudioDevice, Direction};
@@ -26,7 +27,12 @@ use crate::wifi_panel::WifiPanelView;
 
 /// The square buttons, the slider rows, and the profile choices.
 const TARGET: f32 = 44.;
-const DEVICES_EVERY: Duration = Duration::from_secs(2);
+/// A device event often comes with others, and can come before
+/// WirePlumber has settled. So wait a moment, then look again later.
+const DEVICES_SETTLE: Duration = Duration::from_millis(250);
+const DEVICES_AGAIN: Duration = Duration::from_secs(2);
+/// In case an event was missed.
+const DEVICES_CHECK: Duration = Duration::from_secs(30);
 const TILE: f32 = 64.;
 /// Narrow enough to leave "Do not disturb" its room.
 const TILE_ARROW: f32 = 36.;
@@ -141,7 +147,9 @@ pub struct QuickPanelView {
     /// screen.
     choosing: usize,
     chosen: usize,
-    /// Reads the devices every `DEVICES_EVERY` while the panel is open.
+    /// Asks for the devices to be read again.
+    look: Sender<()>,
+    /// Reads the devices as they change, while the panel is open.
     _devices: Task<()>,
 }
 
@@ -157,6 +165,8 @@ impl QuickPanelView {
         cx.observe(&sysmon, |_, _, cx| cx.notify()).detach();
         cx.observe(&notifications, |_, _, cx| cx.notify()).detach();
         cx.set_global(WifiListShown(false));
+        // before the first read, so that no change is missed
+        let (look, hints) = crate::audio_events::watch_devices();
         Self {
             settings,
             sysmon,
@@ -169,27 +179,44 @@ impl QuickPanelView {
             follow: Follow::default(),
             choosing: 0,
             chosen: 0,
-            _devices: Self::watch_devices(cx),
+            look,
+            _devices: Self::watch_devices(hints, cx),
         }
     }
 
-    fn watch_devices(cx: &mut Context<Self>) -> Task<()> {
+    fn watch_devices(hints: Receiver<()>, cx: &mut Context<Self>) -> Task<()> {
         cx.spawn(async move |this, cx| {
+            let mut hinted = false;
             while let Ok(chosen) = this.read_with(cx, |this, _| this.chosen) {
                 let devices = cx.background_spawn(async { audio_devices::list() }).await;
-                let _ = this.update(cx, |this, cx| match devices {
-                    Ok(devices)
-                        if this.choosing == 0
-                            && chosen == this.chosen
-                            && devices != this.devices =>
-                    {
-                        this.devices = devices;
-                        cx.notify();
+                let Ok(used) = this.update(cx, |this, cx| match devices {
+                    Ok(_) if this.choosing > 0 || chosen != this.chosen => false,
+                    Ok(devices) => {
+                        if devices != this.devices {
+                            this.devices = devices;
+                            cx.notify();
+                        }
+                        true
                     }
-                    Ok(_) => {}
-                    Err(err) => log::info!("listing audio devices failed: {err:#}"),
-                });
-                cx.background_executor().timer(DEVICES_EVERY).await;
+                    Err(err) => {
+                        log::info!("listing audio devices failed: {err:#}");
+                        false
+                    }
+                }) else {
+                    break;
+                };
+                let wait = devices_wait(hinted, used, crate::audio_events::live());
+                let timer = cx.background_executor().timer(wait);
+                hinted = smol::future::or(async { hints.recv().await.is_ok() }, async {
+                    timer.await;
+                    false
+                })
+                .await;
+                if hinted {
+                    cx.background_executor().timer(DEVICES_SETTLE).await;
+                    // this read answers any that came while waiting
+                    let _ = hints.try_recv();
+                }
             }
         })
     }
@@ -201,8 +228,9 @@ impl QuickPanelView {
             device.current = device.id == id;
         }
         cx.notify();
+        let choose = audio_devices::choose(id, direction);
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { audio_devices::choose(id) }).await;
+            let result = cx.background_spawn(async move { choose() }).await;
             if let Err(err) = result {
                 error!("choosing an audio device failed: {err:#}");
                 cx.update(|cx| crate::osd::say("That device couldn't be used", cx));
@@ -210,6 +238,8 @@ impl QuickPanelView {
             let _ = this.update(cx, |this, _| {
                 this.choosing -= 1;
                 this.chosen += 1;
+                // reads during it were ignored, and it may have failed
+                let _ = this.look.try_send(());
             });
         })
         .detach();
@@ -1066,9 +1096,28 @@ impl Render for QuickPanelView {
     }
 }
 
+/// How long until the devices are read again, if nothing asks sooner.
+/// `hinted` is whether something asked for the last read, and `used`
+/// whether its list could be used.
+fn devices_wait(hinted: bool, used: bool, live: bool) -> Duration {
+    if hinted || !used || !live {
+        DEVICES_AGAIN
+    } else {
+        DEVICES_CHECK
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn devices_are_read_again_soon_only_when_the_list_may_be_old() {
+        assert_eq!(devices_wait(false, true, true), DEVICES_CHECK);
+        assert_eq!(devices_wait(true, true, true), DEVICES_AGAIN, "just changed");
+        assert_eq!(devices_wait(false, false, true), DEVICES_AGAIN, "failed or ignored");
+        assert_eq!(devices_wait(false, true, false), DEVICES_AGAIN, "no events");
+    }
 
     #[test]
     fn only_what_closes_apps_asks_first() {

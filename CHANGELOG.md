@@ -9,9 +9,11 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 ### Changed
 
 - The apps are about a third smaller, and the shell uses less memory. Building them takes about twice as long, and crash reports name fewer functions.
+- While open, quick settings lists sound devices when they change, not every 2 seconds. It still checks every 30 seconds in case it missed a change.
 
 ### Fixed
 
+- If you choose two sound devices quickly, the first choice can no longer replace the second.
 - The tray keeps working if part of its code fails unexpectedly. Before, one failure could stop it until the shell restarted.
 
 ## v0.12.0 (2026-11-30)

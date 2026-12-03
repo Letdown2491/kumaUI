@@ -7,13 +7,16 @@
 
 use std::io::Cursor;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
 use futures_lite::{AsyncReadExt, AsyncWriteExt};
 use gpui::{App, BackgroundExecutor};
-use pulseaudio::protocol::{self, Command, SubscriptionEventFacility, SubscriptionMask};
-use smol::channel::Sender;
+use pulseaudio::protocol::{
+    self, Command, SubscriptionEventFacility, SubscriptionEventType, SubscriptionMask,
+};
+use smol::channel::{Receiver, Sender};
 use smol::net::unix::UnixStream;
 
 /// A server that accepts and then says nothing must not hold the
@@ -34,6 +37,27 @@ static LIVE: AtomicBool = AtomicBool::new(false);
 /// polls.
 pub fn live() -> bool {
     LIVE.load(Ordering::Relaxed)
+}
+
+/// Who to tell when the devices, or the ones in use, may have changed.
+static DEVICE_WATCHERS: Mutex<Vec<Sender<()>>> = Mutex::new(Vec::new());
+
+/// Device hints, until the receiver is dropped. Like the others, at most
+/// one waits. They also come when hints start or stop arriving. The
+/// sender is for asking for a look.
+pub fn watch_devices() -> (Sender<()>, Receiver<()>) {
+    let (sender, receiver) = smol::channel::bounded(1);
+    let mut watchers = DEVICE_WATCHERS.lock().unwrap_or_else(PoisonError::into_inner);
+    watchers.retain(|watcher| !watcher.is_closed());
+    watchers.push(sender.clone());
+    (sender, receiver)
+}
+
+fn devices_changed() {
+    let watchers = DEVICE_WATCHERS.lock().unwrap_or_else(PoisonError::into_inner);
+    for watcher in watchers.iter() {
+        let _ = watcher.try_send(());
+    }
 }
 
 /// Keep a subscription up for the life of the shell. The channel holds
@@ -64,10 +88,12 @@ async fn run(hints: Sender<()>, executor: BackgroundExecutor) {
                 // anything that moved before the subscription took
                 // hold was never announced
                 let _ = hints.try_send(());
+                devices_changed();
                 let error = pump(stream, version, &hints).await;
                 LIVE.store(false, Ordering::Relaxed);
                 // wake the pass off its slow check and onto the poll
                 let _ = hints.try_send(());
+                devices_changed();
                 error
             }
             Err(error) => error,
@@ -127,7 +153,11 @@ async fn pump(mut stream: UnixStream, version: u16, hints: &Sender<()>) -> anyho
     loop {
         match read_packet(&mut stream).await {
             Ok(packet) => {
-                if is_hint(&packet, version) && hints.try_send(()).is_err() && hints.is_closed() {
+                let hint = hint(&packet, version);
+                if hint == Hint::Devices {
+                    devices_changed();
+                }
+                if hint != Hint::None && hints.try_send(()).is_err() && hints.is_closed() {
                     return anyhow::anyhow!("the audio pass is gone");
                 }
             }
@@ -164,31 +194,53 @@ async fn read_packet(stream: &mut (impl AsyncReadExt + Unpin)) -> anyhow::Result
     Ok(packet)
 }
 
-/// Whether a packet is a reason to look. One that does not parse
-/// counts: its framing was sound, so the stream is still good, and a
-/// spare read is cheaper than a missed change.
-fn is_hint(packet: &[u8], version: u16) -> bool {
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Hint {
+    None,
+    /// Something about a device changed, usually its volume.
+    Levels,
+    /// A device came or went, or another one is in use. The levels may
+    /// have changed too.
+    Devices,
+}
+
+/// What a packet is a reason to look at. One that does not parse is a
+/// reason for both: its framing was sound, so the stream is still good,
+/// and a spare read is cheaper than a missed change.
+fn hint(packet: &[u8], version: u16) -> Hint {
     match protocol::read_command_message(&mut Cursor::new(packet), version) {
-        Ok((_, Command::SubscribeEvent(event))) => matches!(
-            event.event_facility,
-            SubscriptionEventFacility::Sink
-                | SubscriptionEventFacility::Source
-                | SubscriptionEventFacility::Server
-        ),
-        Ok(_) => false,
-        Err(_) => true,
+        Ok((_, Command::SubscribeEvent(event))) => match event.event_facility {
+            SubscriptionEventFacility::Server => Hint::Devices,
+            SubscriptionEventFacility::Sink | SubscriptionEventFacility::Source => {
+                if event.event_type == SubscriptionEventType::Changed {
+                    Hint::Levels
+                } else {
+                    Hint::Devices
+                }
+            }
+            _ => Hint::None,
+        },
+        Ok(_) => Hint::None,
+        Err(_) => Hint::Devices,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use protocol::{SubscriptionEvent, SubscriptionEventType};
+    use protocol::SubscriptionEvent;
 
     fn event(event_facility: SubscriptionEventFacility) -> Vec<u8> {
+        event_of(event_facility, SubscriptionEventType::Changed)
+    }
+
+    fn event_of(
+        event_facility: SubscriptionEventFacility,
+        event_type: SubscriptionEventType,
+    ) -> Vec<u8> {
         let command = Command::SubscribeEvent(SubscriptionEvent {
             event_facility,
-            event_type: SubscriptionEventType::Changed,
+            event_type,
             index: Some(7),
         });
         let mut packet = Vec::new();
@@ -198,24 +250,37 @@ mod tests {
 
     #[test]
     fn sinks_sources_and_defaults_are_hints() {
-        for facility in [
-            SubscriptionEventFacility::Sink,
-            SubscriptionEventFacility::Source,
-            SubscriptionEventFacility::Server,
-        ] {
-            assert!(is_hint(&event(facility), protocol::MAX_VERSION));
+        let hint = |packet: Vec<u8>| hint(&packet, protocol::MAX_VERSION);
+        for facility in [SubscriptionEventFacility::Sink, SubscriptionEventFacility::Source] {
+            // a volume drag sends many of these, and must not list devices
+            assert_eq!(hint(event(facility)), Hint::Levels);
+            for change in [SubscriptionEventType::New, SubscriptionEventType::Removed] {
+                assert_eq!(hint(event_of(facility, change)), Hint::Devices);
+            }
         }
-        assert!(!is_hint(
-            &event(SubscriptionEventFacility::Client),
-            protocol::MAX_VERSION
-        ));
+        assert_eq!(hint(event(SubscriptionEventFacility::Server)), Hint::Devices);
+        assert_eq!(hint(event(SubscriptionEventFacility::Client)), Hint::None);
+    }
+
+    #[test]
+    fn device_watchers_are_told_once_and_forgotten_when_dropped() {
+        let (_sender, first) = watch_devices();
+        let (dropped, second) = watch_devices();
+        drop(second);
+        devices_changed();
+        devices_changed();
+        assert!(first.try_recv().is_ok());
+        assert!(first.try_recv().is_err(), "one hint says it all");
+        let _third = watch_devices();
+        let watchers = DEVICE_WATCHERS.lock().unwrap();
+        assert!(!watchers.iter().any(|watcher| watcher.same_channel(&dropped)));
     }
 
     #[test]
     fn an_unreadable_packet_is_a_hint() {
         let mut packet = event(SubscriptionEventFacility::Sink);
         packet[protocol::DESCRIPTOR_SIZE..].fill(0xff);
-        assert!(is_hint(&packet, protocol::MAX_VERSION));
+        assert_eq!(hint(&packet, protocol::MAX_VERSION), Hint::Devices);
     }
 
     #[test]
