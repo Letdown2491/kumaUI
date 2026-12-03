@@ -12,6 +12,7 @@ use kuma_platform::design;
 use log::error;
 use smol::channel::{Receiver, Sender};
 
+use crate::keep_awake::{self, KeepAwake, Length};
 use crate::keys::{Follow, KeyTarget as _};
 use crate::audio_devices::{self, AudioDevice, Direction};
 use crate::bluetooth_panel::BluetoothPanelView;
@@ -55,6 +56,7 @@ enum Page {
     Bluetooth(Entity<BluetoothPanelView>),
     Dnd(Entity<DndOptions>),
     NightLight(Entity<NightOptions>),
+    KeepAwake(Entity<KeepAwake>),
     Sound(Direction),
     Power,
 }
@@ -164,6 +166,9 @@ impl QuickPanelView {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         cx.observe(&sysmon, |_, _, cx| cx.notify()).detach();
         cx.observe(&notifications, |_, _, cx| cx.notify()).detach();
+        if let Some(awake) = keep_awake::shared(cx) {
+            cx.observe(&awake, |_, _, cx| cx.notify()).detach();
+        }
         cx.set_global(WifiListShown(false));
         // before the first read, so that no change is missed
         let (look, hints) = crate::audio_events::watch_devices();
@@ -573,6 +578,27 @@ impl QuickPanelView {
                 })),
             )),
         ));
+        // last, so it has a row to itself when all the others show
+        if let Some(awake) = keep_awake::shared(cx) {
+            let twelve_hour = self.settings.read(cx).clock.twelve_hour;
+            let state = awake.read(cx);
+            let (on, status) = (state.is_on(), state.status(twelve_hour));
+            let switch = awake.clone();
+            tiles.push(tile(
+                "keep-awake",
+                "icons/cup.svg",
+                "Keep awake",
+                status,
+                on,
+                move |_, _, cx| switch.update(cx, |awake, cx| awake.toggle(cx)),
+                Some((
+                    "Keep awake options",
+                    Box::new(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.go(Page::KeepAwake(awake.clone()), cx);
+                    })),
+                )),
+            ));
+        }
         tiles
     }
 
@@ -725,6 +751,76 @@ impl QuickPanelView {
                 ),
             )
             .child(options)
+    }
+
+    fn keep_awake_page(&self, awake: Entity<KeepAwake>, cx: &mut Context<Self>) -> Div {
+        let theme = crate::theme::current();
+        let state = awake.read(cx);
+        let (on, length) = (state.is_on(), state.length());
+        let status = state.status(self.settings.read(cx).clock.twelve_hour);
+        let rows = Length::ALL.map(|choice| {
+            let current = length == Some(choice);
+            let color = rgb(if current { theme.accent } else { theme.text });
+            let awake = awake.clone();
+            div()
+                .id(SharedString::from(format!("awake-{choice:?}")))
+                .flex()
+                .items_center()
+                .gap(px(design::SPACE_MD))
+                .min_h(px(52.))
+                .px(px(design::SPACE_LG))
+                .py(px(design::SPACE_SM))
+                .rounded(px(design::RADIUS_INNER))
+                .bg(rgb(theme.surface))
+                .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                .cursor_pointer()
+                .text_size(px(design::TEXT_BODY))
+                .text_color(color)
+                .when(current, |el| el.font_weight(FontWeight::SEMIBOLD))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(choice.label())
+                        .when(current && choice != Length::UntilTurnedOff, |el| {
+                            el.child(
+                                kit::card_note(&status).font_weight(FontWeight::NORMAL),
+                            )
+                        }),
+                )
+                .when(current, |el| {
+                    el.child(
+                        svg()
+                            .path("icons/check.svg")
+                            .size(px(18.))
+                            .flex_none()
+                            .text_color(color),
+                    )
+                })
+                .key_stop()
+                .on_click(move |_, _, cx| {
+                    awake.update(cx, |awake, cx| awake.turn_on(choice, cx));
+                })
+        });
+        page()
+            .child(
+                kit::back_header("Keep awake", Self::back(cx)).child(controls::header_switch(
+                    "awake-toggle",
+                    on,
+                    move |_, _, cx| awake.update(cx, |awake, cx| awake.toggle(cx)),
+                )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(design::SPACE_SM))
+                    .children(rows),
+            )
+            .child(kit::card_note(
+                "Stops the screen from locking or turning off when idle. Locking the screen \
+                 turns this off. The computer can still sleep, such as when you close the lid.",
+            ))
     }
 
     fn power_page(&self, cx: &mut Context<Self>) -> Div {
@@ -1058,6 +1154,7 @@ impl Render for QuickPanelView {
             Page::Bluetooth(page) => div().child(page),
             Page::Dnd(options) => self.dnd_page(options, cx),
             Page::NightLight(page) => div().child(page),
+            Page::KeepAwake(awake) => self.keep_awake_page(awake, cx),
             Page::Sound(direction) => self.sound_page(direction, cx),
             Page::Power => self.power_page(cx),
         };

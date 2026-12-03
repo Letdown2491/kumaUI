@@ -18,6 +18,7 @@ pub mod icons;
 pub mod idle;
 pub mod fingerprint;
 pub mod imaging;
+pub mod keep_awake;
 pub mod keyboard;
 pub mod keys;
 pub mod launcher;

@@ -3,7 +3,8 @@
 # bus names held, and bring its surfaces back when an output appears. It
 # also asserts the session mirror end to end: the sway adapter detected at
 # startup, workspace switches and the msg command path reporting back, and
-# a real window (foot) opening and closing in the mirror.
+# a real window (foot) opening and closing in the mirror. Last, Keep awake:
+# a restart and a lock both leave it off.
 #
 # A compositor with no outputs is the condition: kumaOS CI reaches it with
 # qemu (virtio-vga, display none) and niri; this script reaches it with a
@@ -194,5 +195,57 @@ swaymsg '[app_id=foot] kill' >/dev/null 2>&1
 await_log "window" "windows 0 (focused none)" 20 \
 	|| { tail -20 /tmp/kuma-shell.log; fail "the mirror did not see the window close"; }
 pass "window mirror tracks open and close on sway"
+
+# Keep awake is not saved: on before a restart, off after it. A toggle
+# that turns it on is the proof that it was off. The new shell gets a
+# private system bus with a stand-in for logind, so that it can lock.
+echo "--- awake" >>/tmp/kuma-shell.log
+"$SHELL_BIN" msg keep-awake >/dev/null || fail "msg keep-awake failed"
+await_log "awake" "keep awake: on (1 hour)" 10 || fail "msg keep-awake did not turn it on"
+kill -9 "$shell_pid"
+wait "$shell_pid" 2>/dev/null || true
+rm -f "$XDG_RUNTIME_DIR/kuma-shell.sock"
+
+export DBUS_SYSTEM_BUS_ADDRESS="unix:path=/tmp/system-bus"
+dbus-daemon --session --fork --address="$DBUS_SYSTEM_BUS_ADDRESS"
+/work/scripts/fake-logind.py >/tmp/fake-logind.log 2>&1 &
+logind_pid=$!
+for _ in $(seq 10); do
+	busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" status org.freedesktop.login1 >/dev/null 2>&1 && break
+	sleep 1
+done
+busctl --address="$DBUS_SYSTEM_BUS_ADDRESS" status org.freedesktop.login1 >/dev/null 2>&1 \
+	|| { cat /tmp/fake-logind.log; fail "the stand-in for logind did not start"; }
+
+echo "--- restart" >>/tmp/kuma-shell.log
+"$SHELL_BIN" >>/tmp/kuma-shell.log 2>&1 &
+shell_pid=$!
+await_log "restart" "surfaces: bar opened" 20 || fail "no bar after the restart"
+await_log "restart" "lock listener on session" 10 \
+	|| { cat /tmp/fake-logind.log; fail "the shell did not find the stand-in for logind"; }
+[ -S "$XDG_RUNTIME_DIR/kuma-shell.sock" ] || fail "no msg socket after the restart"
+"$SHELL_BIN" msg keep-awake >/dev/null || fail "msg keep-awake failed after the restart"
+await_log "restart" "keep awake: on (1 hour)" 10 || fail "keep awake was not off after the restart"
+pass "keep awake is off after a restart"
+
+# the subscription starts just after the line above, and a signal sent
+# before it is lost, so ask again until it locks
+echo "--- lock" >>/tmp/kuma-shell.log
+for _ in $(seq 10); do
+	kill -USR1 "$logind_pid"
+	await_log "lock" "the compositor locked the session" 1 && break
+done
+await_log "lock" "the compositor locked the session" 5 \
+	|| { tail -20 /tmp/kuma-shell.log; fail "the shell did not lock"; }
+await_log "lock" "keep awake: off" 5 || fail "locking did not turn keep awake off"
+pass "locking turns keep awake off"
+
+echo "--- locked" >>/tmp/kuma-shell.log
+"$SHELL_BIN" msg keep-awake >/dev/null || fail "msg keep-awake failed while locked"
+await_log "locked" "msg: KeepAwake" 10 || fail "msg keep-awake did not arrive while locked"
+sleep 1
+await_log "locked" "keep awake: on" 1 && fail "keep awake turned on while locked"
+kill -0 "$shell_pid" 2>/dev/null || { tail -20 /tmp/kuma-shell.log; fail "shell exited while locked"; }
+pass "keep awake stays off while locked"
 
 echo "displayless smoke: all green"

@@ -92,8 +92,8 @@ building:
     `EventKind::Access` wholesale (else the walker's own readdir
     re-triggers the reload, a self-sustaining loop).
 
-- The displayless smoke runs the whole surface lifecycle plus the session
-  mirror under a headless sway, in a second container image (niri cannot
+- The displayless smoke runs the whole surface lifecycle, the session
+  mirror, and Keep awake (with a stand-in for logind, to lock) under a headless sway, in a second container image (niri cannot
   start in a container; sway stands in). It needs the release binary the
   build step produced, mounted at `/work/target`:
 

@@ -6,6 +6,6 @@
 # the script says so inline.
 FROM localhost/kuma-dev-rust
 RUN dnf -y install sway dbus-daemon jq wayland-utils mesa-libEGL mesa-vulkan-drivers vulkan-loader foot dejavu-sans-fonts \
-    grim \
+    grim python3-dbus-next \
     google-noto-sans-mono-vf-fonts adwaita-mono-fonts liberation-mono-fonts dejavu-sans-mono-fonts \
   && dnf clean all

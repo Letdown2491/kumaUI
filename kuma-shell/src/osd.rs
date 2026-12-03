@@ -219,6 +219,17 @@ fn dnd_content(dnd: bool) -> OsdContent {
     }
 }
 
+fn keep_awake_content(status: String) -> OsdContent {
+    OsdContent {
+        icon: "icons/cup.svg",
+        label: "Keep awake".into(),
+        value: status,
+        percent: None,
+        urgent: false,
+        named: true,
+    }
+}
+
 /// A sentence on its own: what a click could not do.
 fn message_content(text: String) -> OsdContent {
     OsdContent {
@@ -240,10 +251,19 @@ impl gpui::Global for Speaker {}
 /// show during Do Not Disturb, and is not worth keeping. Deferred,
 /// since the caller may be in the middle of any window's update.
 pub fn say(text: impl Into<String>, cx: &mut App) {
+    show(message_content(text.into()), cx);
+}
+
+/// Keep awake was turned on or off by a shortcut, and nothing else on
+/// screen may say so.
+pub fn say_keep_awake(status: String, cx: &mut App) {
+    show(keep_awake_content(status), cx);
+}
+
+fn show(content: OsdContent, cx: &mut App) {
     let Some(osd) = cx.try_global::<Speaker>().map(|speaker| speaker.0.clone()) else {
         return;
     };
-    let content = message_content(text.into());
     cx.defer(move |cx| osd.update(cx, |osd, cx| osd.show(content, cx)));
 }
 

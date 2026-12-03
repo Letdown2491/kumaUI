@@ -89,7 +89,8 @@ fn main() {
             let widgets = kuma_shell::widgets::start(&settings, cx);
             let updates = cx.new(|_| kuma_shell::updates::UpdatesState::default());
             kuma_shell::updates::run(&updates, cx);
-            kuma_shell::idle::run(&settings, &lock, cx);
+            let awake = kuma_shell::keep_awake::start(&lock, cx);
+            kuma_shell::idle::run(&settings, &lock, &awake, cx);
             kuma_shell::polkit::run(&lock, cx);
             cx.set_global(kuma_shell::panel::PanelHost::new(
                 niri.clone(),
@@ -183,6 +184,9 @@ fn main() {
                                 kuma_shell::panel::PanelKind::QuickSettings,
                                 cx,
                             );
+                        }
+                        kuma_shell::msg::Request::KeepAwake => {
+                            kuma_shell::keep_awake::toggle_and_say(cx);
                         }
                         kuma_shell::msg::Request::Settings(Some(page)) => {
                             kuma_shell::settings_view::toggle_page(page, cx);
@@ -344,6 +348,7 @@ fn run_cli(args: &[String]) -> i32 {
         ),
         "launcher-toggle" => kuma_shell::msg::send(&kuma_shell::msg::Request::Launcher),
         "quick-settings" => kuma_shell::msg::send(&kuma_shell::msg::Request::QuickSettings),
+        "keep-awake" => kuma_shell::msg::send(&kuma_shell::msg::Request::KeepAwake),
         "settings" => {
             use kuma_shell::settings_view::Page;
             let page = match iter.next() {
@@ -456,7 +461,7 @@ fn run_cli(args: &[String]) -> i32 {
         other => {
             eprintln!("kuma-shell: unknown command {other:?}");
             eprintln!(
-                "usage: kuma-shell [msg] volume-up | volume-down | volume-mute | mute | mic-mute | launcher-toggle | quick-settings | settings [page] | updates | notifications | notifications-dnd | nostr [uri] | media <play-pause|stop|next|previous> | brightness-up [step] | brightness-down [step] | workspace <n> | layout <next|prev|n>"
+                "usage: kuma-shell [msg] volume-up | volume-down | volume-mute | mute | mic-mute | launcher-toggle | quick-settings | keep-awake | settings [page] | updates | notifications | notifications-dnd | nostr [uri] | media <play-pause|stop|next|previous> | brightness-up [step] | brightness-down [step] | workspace <n> | layout <next|prev|n>"
             );
             return 1;
         }

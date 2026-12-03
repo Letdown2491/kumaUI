@@ -102,6 +102,9 @@ impl ShellBar {
         cx.observe(&weather, |_, _, cx| cx.notify()).detach();
         cx.observe(&widgets, |_, _, cx| cx.notify()).detach();
         cx.observe(&updates, |_, _, cx| cx.notify()).detach();
+        if let Some(awake) = crate::keep_awake::shared(cx) {
+            cx.observe(&awake, |_, _, cx| cx.notify()).detach();
+        }
 
         cx.spawn(async move |this, cx| {
             loop {
@@ -795,6 +798,7 @@ impl ShellBar {
                 });
                 // with nothing to read, it still opens the panel
                 let empty = network.is_none() && volume.is_none() && battery.is_none();
+                let awake = awake_status(cx).is_some().then(|| awake_icon().into_any_element());
                 // the mockup's 28px, on the bars with room for it
                 let height = (self.settings.read(cx).bar.height - 8.).clamp(16., 28.);
                 Some(
@@ -806,14 +810,16 @@ impl ShellBar {
                         .when(tooltips_on, |el| {
                             el.tooltip(live_tooltip(
                                 self.sysmon.clone(),
-                                |sysmon: &SysMon, _| status_tooltip(sysmon).into(),
+                                |sysmon: &SysMon, cx| {
+                                    awake_tooltip(status_tooltip(sysmon), cx).into()
+                                },
                             ))
                         })
                         .child(StatusPill {
                             height,
-                            contents: network
-                                .map(IntoElement::into_any_element)
+                            contents: awake
                                 .into_iter()
+                                .chain(network.map(IntoElement::into_any_element))
                                 .chain(volume.map(IntoElement::into_any_element))
                                 .chain(battery.map(IntoElement::into_any_element))
                                 .chain(empty.then(|| {
@@ -1973,6 +1979,28 @@ fn network_glyph(network: &crate::sysmon::NetworkState) -> (&'static str, u32) {
     }
 }
 
+/// When Keep awake ends, while it is on.
+fn awake_status(cx: &App) -> Option<String> {
+    let awake = crate::keep_awake::shared(cx)?;
+    let awake = awake.read(cx);
+    awake.is_on().then(|| awake.status(crate::panel::twelve_hour(cx)))
+}
+
+fn awake_icon() -> gpui::Svg {
+    svg()
+        .path("icons/cup.svg")
+        .size(px(16.))
+        .flex_none()
+        .text_color(rgb(crate::theme::current().accent))
+}
+
+fn awake_tooltip(text: String, cx: &App) -> String {
+    match awake_status(cx) {
+        Some(status) => format!("{text}\nKeep awake: {status}"),
+        None => text,
+    }
+}
+
 /// What the status button's icons mean, in words, one to a line.
 fn status_tooltip(sysmon: &SysMon) -> String {
     let mut lines = Vec::new();
@@ -2490,12 +2518,15 @@ fn sharing_indicator(
 fn quick_settings_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Stateful<Div> {
     bar_button("quick-settings-button")
         .when(tooltips_on, |el| {
-            el.tooltip(text_tooltip("Quick settings".into()))
+            el.tooltip(text_tooltip(awake_tooltip("Quick settings".into(), cx).into()))
         })
         // centered, as Settings is: one opens the other
         .on_click(cx.listener(|this, _, _, cx| {
             this.toggle_panel(crate::panel::PanelKind::QuickSettings, cx)
         }))
+        .when(awake_status(cx).is_some(), |el| {
+            el.gap(px(design::SPACE_SM)).child(awake_icon())
+        })
         .child(
             svg()
                 .path("icons/sliders.svg")
