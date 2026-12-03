@@ -21,20 +21,12 @@ their copy, installs the widget again, and adds it back to the bar.
 This widget is part of the shell. It appears only if the `kuma` command is
 available.
 
-**Checking:** the shell runs `kuma update --check --json` at startup and
-every 4 hours. This does not need a password and does not change anything.
-The widget shows how many packages have updates, and is highlighted if any
-are security updates. The highlight goes away when the updates are ready.
+**Checking:** at startup and every 4 hours, the shell runs `kuma upgrade --check --json` for kumaOS releases and `kuma update --check --json` for Fedora updates. Neither should need a password, and neither changes anything. The widget shows how many packages have updates, and is highlighted if a new release is out or any updates are for security. When kuma says the computer has no published release to follow (no desktop), the panel shows Fedora updates alone.
 
-**Installing:** Update now in the panel runs
-`pkexec kuma update --yes --json`. The shell's password prompt asks for a
-password, and the panel shows the progress. When the updates are ready, it
-offers Restart now.
+**Installing:** the panel has a button for each. Install runs `pkexec kuma upgrade --yes --json`, and Update runs `pkexec kuma update --yes --json`. The shell's password prompt asks for a password, and the panel shows the progress. On a computer that uses the published image, Update first warns that the build moves the computer off it. The panel offers Restart now only when kuma's closing document says `staged: true`. When kuma fails, the panel shows the `error` from its document.
 
-kumaOS needs to provide two things:
+kumaOS needs to provide three things:
 
-- A polkit rule that lets `kuma update` run as root after asking for a
-  password. pkexec's default rule is enough. A `com.kuma.update` action
-  would also allow a clearer message.
-- `kuma update` has to use the same system settings as root as it does for
-  the check (`source: machine`).
+- A polkit rule that lets `kuma update` and `kuma upgrade` run as root after asking for a password. pkexec's default rule is enough. A `com.kuma.update` action would also allow a clearer message.
+- `kuma update` has to use the same system settings as root as it does for the check (`source: machine`).
+- `kuma upgrade --check` has to work without a password and without a terminal (kumaOS#150). In kumaOS 45.9.0 it runs `sudo bootc status`, which fails on a computer where `sudo` asks for a password, so the panel shows that error instead of the release. With no terminal, a plain `sudo` would also count as a failed login with faillock, so the shell runs both checks with a stand-in `sudo` first on PATH that adds `-n` and never asks. It lives in `$XDG_RUNTIME_DIR/kuma-shell/never-asks/`.

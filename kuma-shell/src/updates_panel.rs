@@ -1,23 +1,41 @@
-//! The system updates panel behind the chip: what moved, package by
-//! package, with the versions each one rides between and the severity
-//! `kuma` reports. Read-only on purpose: staging is `kuma update`'s
-//! job, with its own authentication.
+//! The system updates panel behind the chip, in two sections (#163).
+//! **kumaOS** says whether a newer release is published and installs
+//! it. **Fedora updates** lists what moved, package by package, with
+//! the versions each one rides between and the severity `kuma`
+//! reports, and builds them in. Building Fedora updates moves a
+//! computer off the published image, so on such a computer the panel
+//! asks first. A restart is offered only when something was staged.
 
 use kuma_platform::design;
 use std::time::Instant;
 
-use gpui::{AnyElement, Context, Div, Entity, Render, SharedString, Window, div, prelude::*, px, rgba, rgb};
+use gpui::{
+    AnyElement, Context, Div, Entity, FontWeight, Render, SharedString, WeakEntity, Window, div, prelude::*, px,
+    rgb, rgba,
+};
 
 use crate::panel::PanelGeometry;
 use crate::panel_kit as kit;
-use crate::updates::{ApplyOutcome, PackageUpdate, UpdatesState};
+use crate::updates::{
+    ApplyOutcome, Job, Lane, PackageUpdate, ReleaseCheck, ReleaseStatus, UpdatesState,
+};
 
-/// How tall the list grows before it scrolls.
-const LIST_MAX: f32 = 400.;
+/// One package row's height.
+const ROW_H: f32 = 30.;
+/// The package list's padding, top and bottom.
+const LIST_PAD: f32 = 4.;
+/// How tall the package list grows before it scrolls: a dozen rows,
+/// plus the padding.
+const LIST_MAX: f32 = ROW_H * 12. + LIST_PAD * 2.;
+/// The fade over the bottom of a list that scrolls.
+const FADE: f32 = 44.;
 
 pub struct UpdatesPanelView {
     geometry: PanelGeometry,
     state: Entity<UpdatesState>,
+    /// The warning before Fedora updates move this computer off the
+    /// published image is open.
+    confirming: bool,
 }
 
 impl UpdatesPanelView {
@@ -27,183 +45,55 @@ impl UpdatesPanelView {
         _cx: &mut Context<Self>,
         geometry: PanelGeometry,
     ) -> Self {
-        Self { geometry, state }
+        Self {
+            geometry,
+            state,
+            confirming: false,
+        }
     }
 }
 
 impl Render for UpdatesPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this = cx.weak_entity();
         let state = self.state.read(cx);
-        let updates = state.updates.clone();
-        let security = state.security;
-        let stale = state.stale;
-        let checking = state.checking;
-        let applying = state.applying;
-        let progress = state.progress.clone();
-        let applied = state.applied.clone();
-        let reboot_refused = state.reboot_refused;
         let checked_ago = state.checked_at.map(|at| ago(at, Instant::now()));
-
-        let list = if updates.is_empty() {
-            kit::empty_state(
-                "icons/updates.svg",
-                if checking {
-                    "Checking..."
-                } else if stale {
-                    "The last check failed"
-                } else {
-                    "Everything is current"
-                },
-                "kuma update --check asks the registry what has moved",
-            )
-            .into_any_element()
-        } else {
-            div()
-                .id("update-list")
-                .flex()
-                .flex_col()
-                .gap_1()
-                .max_h(px(LIST_MAX))
-                .overflow_y_scroll()
-                .children(updates.iter().enumerate().flat_map(|(ix, update)| {
-                    // the launcher's section rule: hairlines between the
-                    // rows, never a box around one
-                    let divider = div()
-                        .id(SharedString::from(format!("update-rule-{ix}")))
-                        .h(px(1.))
-                        .flex_none()
-                        .bg(rgba(crate::theme::current().divider_soft))
-                        .into_any_element();
-                    let row = update_row(ix, update).flex_none().into_any_element();
-                    if ix == 0 {
-                        vec![row]
-                    } else {
-                        vec![divider, row]
-                    }
-                }))
-                .into_any_element()
+        let subtitle = match (state.checking, &checked_ago) {
+            (true, _) => "Checking...".to_string(),
+            (false, Some(ago)) => format!("Checked {ago}"),
+            (false, None) => String::new(),
         };
+        let header = div()
+            .flex()
+            .items_baseline()
+            .justify_between()
+            .gap_3()
+            .child(kit::pane_header("Kuma Updates"))
+            .when(!subtitle.is_empty(), |el| el.child(line(subtitle).flex_none()));
 
-        let subtitle = match (checking, stale, &checked_ago) {
-            (true, _, _) => "checking...".to_string(),
-            (false, true, Some(ago)) => format!("last check {ago} ago, it failed"),
-            (false, true, None) => "the last check failed".to_string(),
-            (false, false, Some(ago)) => format!("checked {ago} ago"),
-            (false, false, None) => String::new(),
-        };
+        // an action that is running, or a result that waits for the
+        // restart, takes the other section's button away: one password,
+        // one build, at a time
+        let busy = state.applying.is_some() || state.staged.is_some();
 
-        let header = kit::pane_header("Kuma Updates").child(
-            div()
-                .text_size(px(design::TEXT_SMALL))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child(SharedString::from(subtitle)),
-        );
-
-        let content = div()
+        let mut content = div()
             .flex()
             .flex_col()
-            .pt(px(10.))
-            .px(px(12.))
-            .pb(px(12.))
-            .gap_2()
-            .child(header)
-            .child(list)
-            // the apply button hides while a stage waits on the
-            // reboot: the work is done, and a second button beside
-            // Restart now would offer to rebuild the same stage
-            .when(
-                !updates.is_empty() && !applying && applied.as_ref() != Some(&ApplyOutcome::Staged),
-                |el| {
-                el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(design::TEXT_SMALL))
-                                .text_color(rgb(crate::theme::current().text_dim))
-                                .child(format!(
-                                    "{security} of {} are security updates",
-                                    updates.len()
-                                )),
-                        )
-                        .child(kit::button(
-                            "apply-updates",
-                            "Update now",
-                            Some("icons/updates.svg"),
-                            kit::ButtonVariant::Primary,
-                            {
-                                let state = self.state.clone();
-                                move |_, _, cx| {
-                                    state.update(cx, |state, cx| state.apply(cx));
-                                }
-                            },
-                        )),
-                )
-            })
-            .when(applying, |el| {
-                el.child(
-                    div()
-                        .text_size(px(design::TEXT_SMALL))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .truncate()
-                        .child(
-                            progress.clone().unwrap_or_else(|| {
-                                "Updating: pulling, rebuilding, and staging the image; this can take a while".to_string()
-                            }),
-                        ),
-                )
-            })
-            .when_some(applied, |el, result| match result {
-                ApplyOutcome::Staged => el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_size(px(design::TEXT_SMALL))
-                                .text_color(rgb(crate::theme::current().text_dim))
-                                .child("Staged. It applies at the next reboot."),
-                        )
-                        .child(kit::button(
-                            "restart-now",
-                            "Restart now",
-                            Some("icons/power.svg"),
-                            kit::ButtonVariant::Destructive,
-                            {
-                                let state = self.state.clone();
-                                move |_, _, cx| {
-                                    state.update(cx, |state, cx| state.restart(cx));
-                                }
-                            },
-                        )),
-                ),
-                // the user said no: say it back quietly, not as a failure
-                ApplyOutcome::Cancelled => el.child(
-                    div()
-                        .text_size(px(design::TEXT_SMALL))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .child("Cancelled. Nothing was changed."),
-                ),
-                ApplyOutcome::Failed(err) => el.child(
-                    div()
-                        .text_size(px(design::TEXT_SMALL))
-                        .text_color(rgb(crate::theme::URGENT))
-                        .child(SharedString::from(format!("The update failed: {err}"))),
-                ),
-            })
-            .when(reboot_refused, |el| {
-                el.child(
-                    div()
-                        .text_size(px(design::TEXT_SMALL))
-                        .text_color(rgb(crate::theme::URGENT))
-                        .child("The system refused the reboot. Stage is kept; `systemctl reboot` applies it."),
-                )
-            });
+            .p(px(16.))
+            .gap(px(16.))
+            .child(header);
+        if state.releases_offered {
+            content = content.child(self.release_section(state, busy));
+        }
+        content = content.child(self.fedora_section(state, busy, &this));
+        if state.reboot_refused {
+            content = content.child(
+                div()
+                    .text_size(px(design::TEXT_SMALL))
+                    .text_color(rgb(crate::theme::URGENT))
+                    .child("The system refused to restart. The update still waits, and restarting from the power menu uses it."),
+            );
+        }
 
         let view = cx.weak_entity();
         let measured = crate::panel::MeasureHeight::new(content, move |height, _, cx| {
@@ -218,67 +108,635 @@ impl Render for UpdatesPanelView {
     }
 }
 
-/// One moved package: a naked row on the drawer under a hairline rule,
-/// the name with its severity badge on the first line, the versions it
-/// rides between dim under. The list arrives worst-first from `kuma`,
-/// so the badge colors confirm what the position already says:
-/// critical paints urgent red, important paints the accent (update
-/// today), moderate and low share the quiet chip, and a null severity
-/// (bugfix or enhancement, no security advisory) earns no badge at all.
-fn update_row(ix: usize, update: &PackageUpdate) -> Div {
+impl UpdatesPanelView {
+    /// The kumaOS section: what the release check said, and the one
+    /// action that installs a release.
+    fn release_section(&self, state: &UpdatesState, busy: bool) -> Div {
+        let mut section = section("icons/layers.svg", "kumaOS", None);
+        let release = state.release.as_ref();
+        let running = release.and_then(|r| r.running.clone());
+
+        if let Some(staged) = state.staged.as_ref().filter(|s| s.job == Job::Release) {
+            let name = staged
+                .version
+                .as_ref()
+                .map(|v| format!("kumaOS {v} is ready"))
+                .unwrap_or_else(|| "The new release is ready".to_string());
+            let back = running
+                .map(|v| format!("{v} stays on this computer if you need to go back."))
+                .unwrap_or_else(|| {
+                    "The version you have now stays on this computer if you need to go back."
+                        .to_string()
+                });
+            return section.child(
+                boxed()
+                    .child(status(
+                        Some("icons/circle-check.svg"),
+                        name,
+                        format!("It's used after you restart. {back}"),
+                    ))
+                    .child(action_row(self.restart_button("restart-release"))),
+            );
+        }
+
+        if state.applying == Some(Job::Release) {
+            let name = release
+                .and_then(|r| r.latest.as_ref())
+                .map(|v| format!("Installing kumaOS {v}"))
+                .unwrap_or_else(|| "Installing the latest release".to_string());
+            let fallback = if release.map(|r| r.lane) == Some(Lane::Delta) {
+                "Building the release with your setup. This can take a while."
+            } else {
+                "Downloading the release. This can take a while."
+            };
+            return section.child(
+                boxed()
+                    .child(title(name))
+                    .child(progress_line(state.progress.clone(), fallback)),
+            );
+        }
+
+        match release {
+            Some(release) => {
+                section = section.children(self.release_verdict(release, busy));
+                if let Some(err) = &state.release_error {
+                    section = section.child(line(format!("The last check failed: {err}")));
+                }
+            }
+            None if state.release_error.is_some() => {
+                let err = state.release_error.clone().unwrap_or_default();
+                section = section.child(
+                    boxed()
+                        .child(title("Couldn't check for kumaOS releases"))
+                        .child(error_text(err)),
+                );
+            }
+            None if state.checking => section = section.child(line("Checking for releases...")),
+            None => section = section.child(line("Not checked yet.")),
+        }
+        if let Some((Job::Release, outcome)) = &state.outcome {
+            section = section.child(outcome_view(Job::Release, outcome));
+        }
+        section
+    }
+
+    /// The release check's verdict, with its Install button when there
+    /// is something to install.
+    fn release_verdict(&self, release: &ReleaseCheck, busy: bool) -> Vec<AnyElement> {
+        let running = release.running.as_deref();
+        let latest = release.latest.as_deref();
+        let built_here = release.lane == Lane::Delta;
+        match release.status {
+            ReleaseStatus::Current => {
+                let source = if built_here {
+                    "built on this computer"
+                } else {
+                    "from the published image"
+                };
+                let what = running
+                    .map(|v| format!("kumaOS {v}, {source}."))
+                    .unwrap_or_else(|| format!("kumaOS, {source}."));
+                vec![
+                    boxed()
+                        .child(status(
+                            Some("icons/circle-check.svg"),
+                            "You have the latest release",
+                            what,
+                        ))
+                        .into_any_element(),
+                ]
+            }
+            ReleaseStatus::Behind => {
+                let name = latest
+                    .map(|v| format!("kumaOS {v} is out"))
+                    .unwrap_or_else(|| "A new kumaOS release is out".to_string());
+                let you = running.map(|v| format!("You have {v}. ")).unwrap_or_default();
+                let how = if built_here {
+                    "It's built here with your setup added, and used after you restart."
+                } else {
+                    "It downloads now and is used after you restart."
+                };
+                let label = latest
+                    .map(|v| format!("Install {v}"))
+                    .unwrap_or_else(|| "Install it".to_string());
+                let theme = crate::theme::current();
+                let card = boxed()
+                    .bg(rgba((theme.accent << 8) | 0x1F))
+                    .border_1()
+                    .border_color(rgba((theme.accent << 8) | 0x40))
+                    .child(status(None, name, format!("{you}{how}")))
+                    .when(!busy, |el| el.child(action_row(self.install_button(&label))));
+                vec![card.into_any_element()]
+            }
+            ReleaseStatus::Unknown => {
+                let name = latest
+                    .map(|v| format!("Is {v} new to you?"))
+                    .unwrap_or_else(|| "Is the latest release new to you?".to_string());
+                let card = boxed()
+                    .child(status(
+                        Some("icons/info.svg"),
+                        name,
+                        "This computer was built here and has no record of a release, so kuma \
+                         can't tell. Installing checks first, and changes nothing if you already \
+                         have it. Your own setup is added to the release.",
+                    ))
+                    .when(!busy, |el| {
+                        el.child(action_row(self.install_button("Install the latest")))
+                    });
+                vec![card.into_any_element()]
+            }
+        }
+    }
+
+    /// The Fedora updates section: the package list and its Update
+    /// button, or the warning that comes first on the published image.
+    fn fedora_section(&self, state: &UpdatesState, busy: bool, this: &WeakEntity<Self>) -> Div {
+        let count = state.updates.len();
+        let aside = (count > 0).then(|| match state.security {
+            0 => format!("{count} waiting"),
+            n => format!("{count} waiting, {n} for security"),
+        });
+        let mut section = section("icons/package.svg", "Fedora updates", aside);
+
+        match state.staged.as_ref().map(|s| s.job) {
+            Some(Job::Fedora) => {
+                return section.child(
+                    boxed()
+                        .child(status(
+                            Some("icons/circle-check.svg"),
+                            "Fedora updates are ready",
+                            "They're used after you restart.",
+                        ))
+                        .child(action_row(self.restart_button("restart-fedora"))),
+                );
+            }
+            Some(Job::Release) => {
+                return section.child(line("Checked again after you restart."));
+            }
+            None => {}
+        }
+
+        if state.applying == Some(Job::Fedora) {
+            return section.child(progress_line(
+                state.progress.clone(),
+                "Building the update on this computer. This can take a while.",
+            ));
+        }
+
+        if state.updates.is_empty() {
+            section = match (&state.check_error, state.checked_at) {
+                (Some(err), _) => section.child(
+                    boxed()
+                        .child(title("Couldn't check for Fedora updates"))
+                        .child(error_text(err.clone())),
+                ),
+                (None, None) => section.child(line("Checking...")),
+                (None, Some(_)) => section.child(boxed().child(status(
+                    Some("icons/circle-check.svg"),
+                    "Everything is current",
+                    "No Fedora updates are waiting.",
+                ))),
+            };
+        } else {
+            section = section.child(package_list(&state.updates));
+            if let Some(err) = &state.check_error {
+                section = section.child(line(format!("The last check failed: {err}")));
+            }
+            if !busy {
+                section = if self.confirming {
+                    section.child(self.confirm_box(state, this))
+                } else {
+                    section.child(self.fedora_footer(state, this))
+                };
+            }
+        }
+        if let Some((Job::Fedora, outcome)) = &state.outcome {
+            section = section.child(outcome_view(Job::Fedora, outcome));
+        }
+        section
+    }
+
+    /// The note beside Update: what the build does to this computer.
+    fn fedora_footer(&self, state: &UpdatesState, this: &WeakEntity<Self>) -> Div {
+        let note = match state.lane() {
+            Some(Lane::Fetch) => {
+                "Fedora updates are built on this computer, so it stops using the published \
+                 kumaOS image. Later releases are then built here too, which takes longer."
+            }
+            Some(Lane::Delta) => "Built on this computer, and used after you restart.",
+            None => "",
+        };
+        // the release keeps the published image, so it gets the filled
+        // button when both are on offer
+        let variant = if state.release_behind() {
+            kit::ButtonVariant::Ghost
+        } else {
+            kit::ButtonVariant::Primary
+        };
+        let needs_confirm = state.fedora_needs_confirm();
+        let view = this.clone();
+        let updates = self.state.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .when(!note.is_empty(), |el| el.child(note_line(note)))
+            .child(action_row(kit::button(
+                "apply-updates",
+                "Update",
+                None,
+                variant,
+                move |_, _, cx| {
+                    if needs_confirm {
+                        let _ = view.update(cx, |this, cx| {
+                            this.confirming = true;
+                            cx.notify();
+                        });
+                    } else {
+                        updates.update(cx, |state, cx| state.apply(Job::Fedora, cx));
+                    }
+                },
+            )))
+    }
+
+    /// The warning before Fedora updates move this computer off the
+    /// published image. When kuma has not said where the system comes
+    /// from, it says "if", because the move is the hard one to undo.
+    fn confirm_box(&self, state: &UpdatesState, this: &WeakEntity<Self>) -> Div {
+        let known = state.lane() == Some(Lane::Fetch);
+        let body = if known {
+            "This computer uses the published kumaOS image. To add Fedora updates, kuma builds a \
+             new image here, which can take a while. After that, kumaOS releases are built here too."
+        } else {
+            "If this computer uses the published kumaOS image, adding Fedora updates moves it to \
+             an image built here, which can take a while. After that, kumaOS releases are built \
+             here too."
+        };
+        let stay = match state.release.as_ref() {
+            Some(release) if known && release.status == ReleaseStatus::Behind => Some(
+                release
+                    .latest
+                    .as_ref()
+                    .map(|v| {
+                        format!(
+                            "To stay on the published image, install {v} and wait for the next release instead."
+                        )
+                    })
+                    .unwrap_or_else(|| {
+                        "To stay on the published image, install the new release and wait for the next one instead."
+                            .to_string()
+                    }),
+            ),
+            _ if known => {
+                Some("To stay on the published image, wait for the next release instead.".to_string())
+            }
+            _ => None,
+        };
+        let cancel = {
+            let view = this.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.confirming = false;
+                    cx.notify();
+                });
+            }
+        };
+        let build = {
+            let view = this.clone();
+            let updates = self.state.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.confirming = false;
+                    cx.notify();
+                });
+                updates.update(cx, |state, cx| state.apply(Job::Fedora, cx));
+            }
+        };
+        boxed()
+            .child(title("Build the update on this computer?"))
+            .child(line(body))
+            .when_some(stay, |el, stay| el.child(line(stay)))
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(kit::button(
+                        "confirm-cancel",
+                        "Cancel",
+                        None,
+                        kit::ButtonVariant::Ghost,
+                        cancel,
+                    ))
+                    .child(kit::button(
+                        "confirm-build",
+                        "Build and update",
+                        None,
+                        kit::ButtonVariant::Primary,
+                        build,
+                    )),
+            )
+    }
+
+    fn install_button(&self, label: &str) -> gpui::Stateful<Div> {
+        let state = self.state.clone();
+        kit::button(
+            "install-release",
+            label,
+            Some("icons/updates.svg"),
+            kit::ButtonVariant::Primary,
+            move |_, _, cx| {
+                state.update(cx, |state, cx| state.apply(Job::Release, cx));
+            },
+        )
+    }
+
+    fn restart_button(&self, id: &'static str) -> gpui::Stateful<Div> {
+        let state = self.state.clone();
+        kit::button(
+            id,
+            "Restart now",
+            Some("icons/power.svg"),
+            kit::ButtonVariant::Destructive,
+            move |_, _, cx| {
+                state.update(cx, |state, cx| state.restart(cx));
+            },
+        )
+    }
+}
+
+/// What an action ended with, other than staging: nothing new,
+/// cancelled, or kuma's error.
+fn outcome_view(job: Job, outcome: &ApplyOutcome) -> AnyElement {
+    match outcome {
+        ApplyOutcome::NothingNew => div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(title("Already up to date"))
+            .child(line(
+                "kuma found nothing new to install, so nothing changed and there's nothing to \
+                 restart for.",
+            ))
+            .into_any_element(),
+        ApplyOutcome::Cancelled => line("Cancelled. Nothing was changed.").into_any_element(),
+        ApplyOutcome::Failed(err) => {
+            let heading = match job {
+                Job::Release => "The release didn't install",
+                Job::Fedora => "The update failed",
+            };
+            boxed()
+                .child(
+                    div()
+                        .text_size(px(design::TEXT_HEADING))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(crate::theme::URGENT))
+                        .child(heading),
+                )
+                .child(error_text(err.clone()))
+                .into_any_element()
+        }
+        // a staged result is shown as the section's own state
+        ApplyOutcome::Staged { .. } => div().into_any_element(),
+    }
+}
+
+/// A section: its heading, with a small accent icon and a dim aside on
+/// the right, over the section's content.
+fn section(icon: &'static str, name: &'static str, aside: Option<String>) -> Div {
+    let theme = crate::theme::current();
+    let heading = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            gpui::svg()
+                .path(icon)
+                .size(px(16.))
+                .flex_none()
+                .text_color(rgb(theme.accent)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(design::TEXT_BODY))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.text))
+                .child(name),
+        )
+        .when_some(aside, |el, aside| {
+            el.child(
+                div()
+                    .flex_none()
+                    .text_size(px(design::TEXT_SMALL))
+                    .text_color(rgb(theme.text_dim))
+                    .child(SharedString::from(aside)),
+            )
+        });
+    div().flex().flex_col().gap(px(10.)).child(heading)
+}
+
+/// What a section's state is, in a line and a dim line under it, with
+/// an icon in front when one helps.
+fn status(
+    icon: Option<&'static str>,
+    name: impl Into<SharedString>,
+    detail: impl Into<SharedString>,
+) -> Div {
+    let accent = crate::theme::current().accent;
+    div()
+        .flex()
+        .items_start()
+        .gap(px(10.))
+        .when_some(icon, |el, icon| {
+            el.child(
+                gpui::svg()
+                    .path(icon)
+                    .size(px(16.))
+                    .flex_none()
+                    .mt(px(1.))
+                    .text_color(rgb(accent)),
+            )
+        })
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .child(title(name))
+                .child(line(detail)),
+        )
+}
+
+/// A dim note with an info icon, on its own line above a button.
+fn note_line(text: &'static str) -> Div {
+    let dim = crate::theme::current().text_dim;
+    div()
+        .flex()
+        .items_start()
+        .gap_2()
+        .child(
+            gpui::svg()
+                .path("icons/info.svg")
+                .size(px(14.))
+                .flex_none()
+                .mt(px(1.5))
+                .text_color(rgb(dim)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(design::TEXT_SMALL))
+                .text_color(rgb(dim))
+                .child(text),
+        )
+}
+
+fn title(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(design::TEXT_HEADING))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(crate::theme::current().text))
+        .child(text.into())
+}
+
+fn line(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(design::TEXT_SMALL))
+        .text_color(rgb(crate::theme::current().text_dim))
+        .child(text.into())
+}
+
+/// kuma's own words, in the body color so they read as the message.
+fn error_text(text: String) -> Div {
+    div()
+        .text_size(px(design::TEXT_SMALL))
+        .text_color(rgb(crate::theme::current().text))
+        .child(SharedString::from(text))
+}
+
+/// The newest step line, or what the action is doing in words.
+fn progress_line(progress: Option<String>, fallback: &str) -> Div {
+    line(progress.unwrap_or_else(|| fallback.to_string())).truncate()
+}
+
+fn action_row(button: gpui::Stateful<Div>) -> Div {
+    div().flex().justify_end().child(button)
+}
+
+/// A quiet box for a section's state, a question or a failure.
+fn boxed() -> Div {
     div()
         .flex()
         .flex_col()
-        .gap_0p5()
-        .py_2()
+        .gap(px(10.))
+        .p_3()
+        .rounded(px(10.))
+        .bg(rgb(crate::theme::current().surface))
+}
+
+/// The moved packages, one line each, in a box. A list too long for
+/// the box scrolls, and fades at the bottom so no row looks cut off.
+fn package_list(updates: &[PackageUpdate]) -> AnyElement {
+    let surface = crate::theme::current().surface;
+    let scrolls = updates.len() as f32 * ROW_H + LIST_PAD * 2. > LIST_MAX;
+    let rows = div()
+        .id("update-list")
+        .flex()
+        .flex_col()
+        .max_h(px(LIST_MAX))
+        .overflow_y_scroll()
+        .px(px(8.))
+        .pt(px(LIST_PAD))
+        // room under the last row, so the fade never hides it
+        .pb(px(if scrolls { FADE - ROW_H / 2. } else { LIST_PAD }))
+        .children(
+            updates
+                .iter()
+                .enumerate()
+                .map(|(ix, update)| update_row(ix, update).flex_none()),
+        );
+    let shade = |amount: f32| gpui::Hsla::from(rgb(surface)).opacity(amount);
+    div()
+        .relative()
+        .rounded(px(10.))
+        .bg(rgb(surface))
+        .child(rows)
+        .when(scrolls, |el| {
+            el.child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(FADE))
+                    .rounded_b(px(10.))
+                    .bg(gpui::linear_gradient(
+                        180.,
+                        gpui::linear_color_stop(shade(0.), 0.),
+                        gpui::linear_color_stop(shade(1.), 1.),
+                    )),
+            )
+        })
+        .into_any_element()
+}
+
+/// A Fedora version without its release's `.fc45` and architecture
+/// ending, which is the same on every row: `26.2.8-1.fc45.x86_64`
+/// reads `26.2.8-1`.
+fn short_version(version: &str) -> &str {
+    if let Some(at) = version.rfind(".fc") {
+        let rest = &version[at + 3..];
+        let digits = rest.chars().take_while(char::is_ascii_digit).count();
+        if digits > 0 && (rest.len() == digits || rest[digits..].starts_with('.')) {
+            return &version[..at];
+        }
+    }
+    version
+}
+
+/// One moved package on one line: its severity badge (or the badge's
+/// space, so the names line up), the name, and the versions it moves
+/// between on the right, the new one brighter. The list arrives
+/// worst-first from `kuma`, so the badges confirm what the order says.
+fn update_row(ix: usize, update: &PackageUpdate) -> Div {
+    let theme = crate::theme::current();
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .h(px(ROW_H))
+        .px_1()
+        .child(severity_badge(ix, update.severity.as_deref()))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(design::TEXT_BODY))
+                .text_color(rgb(theme.text))
+                .truncate()
+                .child(update.name.clone()),
+        )
         .child(
             div()
                 .flex()
-                .items_start()
-                .gap_2()
-                // the bullet: a scanning anchor for the eye, one per row
+                .flex_none()
+                .gap_1()
+                .text_size(px(design::TEXT_SMALL))
+                .text_color(rgb(theme.text_dim))
+                .child(SharedString::from(format!(
+                    "{} →",
+                    short_version(&update.from)
+                )))
                 .child(
                     div()
-                        .mt(px(6.))
-                        .w(px(3.5))
-                        .h(px(3.5))
-                        .rounded_full()
-                        .bg(rgb(crate::theme::current().text_dim)),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_0p5()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .min_w_0()
-                                        .text_size(px(design::TEXT_BODY))
-                                        .text_color(rgb(crate::theme::current().text))
-                                        .truncate()
-                                        .child(update.name.clone()),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(design::TEXT_LABEL))
-                                .text_color(rgb(crate::theme::current().text_dim))
-                                .truncate()
-                                .child(SharedString::from(format!(
-                                    "{} → {}",
-                                    update.from, update.to
-                                ))),
-                        ),
-                )
-                .child(severity_badge(ix, update.severity.as_deref())),
+                        .text_color(rgb(theme.text))
+                        .child(SharedString::from(short_version(&update.to).to_string())),
+                ),
         )
 }
 
@@ -304,10 +762,11 @@ fn severity_badge(ix: usize, severity: Option<&str>) -> AnyElement {
         ),
         // low, and any severity a future kuma adds: the quiet class
         Some(_) => ("icons/info.svg", crate::theme::current().text_dim, "low"),
-        None => return div().into_any_element(),
+        None => return div().w(px(14.)).flex_none().into_any_element(),
     };
     div()
         .id(SharedString::from(format!("update-severity-{ix}")))
+        .flex_none()
         .tooltip(kit::text_tooltip(SharedString::from(format!(
             "Security advisory: {word}"
         ))))
@@ -325,8 +784,26 @@ fn ago(then: Instant, now: Instant) -> String {
     let secs = now.duration_since(then).as_secs();
     match secs {
         0..=59 => "just now".to_string(),
-        60..=3599 => format!("{} minutes", secs / 60),
-        3600..=86399 => format!("{} hours", secs / 3600),
-        _ => format!("{} days", secs / 86400),
+        60..=119 => "1 minute ago".to_string(),
+        120..=3599 => format!("{} minutes ago", secs / 60),
+        3600..=7199 => "1 hour ago".to_string(),
+        7200..=86399 => format!("{} hours ago", secs / 3600),
+        86400..=172_799 => "1 day ago".to_string(),
+        _ => format!("{} days ago", secs / 86400),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::short_version;
+
+    #[test]
+    fn a_version_drops_its_fedora_ending() {
+        assert_eq!(short_version("26.2.8-1.fc45.x86_64"), "26.2.8-1");
+        assert_eq!(short_version("20261117-3.fc45.noarch"), "20261117-3");
+        assert_eq!(short_version("1.0-2.fc45"), "1.0-2");
+        // not a Fedora ending: left as it is
+        assert_eq!(short_version("2.0.fcx-1"), "2.0.fcx-1");
+        assert_eq!(short_version("3.1-1.el9"), "3.1-1.el9");
     }
 }

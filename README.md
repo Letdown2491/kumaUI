@@ -69,7 +69,7 @@ You can unlock with your password, or with a fingerprint if your reader is set u
 
 ### Kuma Updates
 
-On kumaOS, this widget shows when system updates are available and highlights security updates. Its panel lists the changes, installs them after asking for your password, and offers a restart when they are ready. The widget does not exist on other systems.
+On kumaOS, this widget shows when a new kumaOS release or Fedora updates are available, and highlights security updates. Its panel shows the two separately, each with its own button, and asks for your password before installing. Installing Fedora updates builds a new system on your computer, so on a computer that uses the published kumaOS image, the panel warns you first. It offers a restart only when something is ready. The widget does not exist on other systems.
 
 ### Keyboard shortcuts
 

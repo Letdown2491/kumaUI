@@ -59,6 +59,9 @@ impl AssetSource for KumaAssets {
             "icons/temp.svg" => Some(include_bytes!("../icons/temp.svg").as_slice()),
             "icons/drive.svg" => Some(include_bytes!("../icons/drive.svg").as_slice()),
             "icons/check.svg" => Some(include_bytes!("../icons/check.svg").as_slice()),
+            "icons/layers.svg" => Some(include_bytes!("../icons/layers.svg").as_slice()),
+            "icons/package.svg" => Some(include_bytes!("../icons/package.svg").as_slice()),
+            "icons/circle-check.svg" => Some(include_bytes!("../icons/circle-check.svg").as_slice()),
             "icons/x.svg" => Some(include_bytes!("../icons/x.svg").as_slice()),
             "icons/chevron-right.svg" => {
                 Some(include_bytes!("../icons/chevron-right.svg").as_slice())

@@ -1655,41 +1655,23 @@ impl ShellBar {
                     return None;
                 }
                 let count = state.updates.len();
-                if count == 0 && !state.stale {
+                let release = state.release_behind();
+                let staged = state.staged.is_some();
+                if count == 0 && !release && !state.stale && !staged {
                     return None;
                 }
-                // once the build has staged them, all that is left is the
+                // once something is staged, all that is left is the
                 // restart, whatever the last check said
-                let staged = matches!(state.applied, Some(crate::updates::ApplyOutcome::Staged));
                 let text = (count > 0 && !staged).then(|| count.to_string());
-                let color = if staged {
+                let color = if staged || release || state.security > 0 {
                     crate::theme::current().accent
                 } else if state.stale {
                     crate::theme::current().text_dim
-                } else if state.security > 0 {
-                    crate::theme::current().accent
                 } else {
                     crate::theme::current().text
                 };
                 let updates = self.updates.clone();
-                let tooltip = move |_: &SysMon, cx: &App| {
-                    let state = updates.read(cx);
-                    let staged =
-                        matches!(state.applied, Some(crate::updates::ApplyOutcome::Staged));
-                    match state.updates.len() {
-                        0 if staged => "Kuma Updates: restart to apply".into(),
-                        0 if state.stale => "Kuma Updates: the last check failed".into(),
-                        0 => "Kuma Updates: everything is current".into(),
-                        n if staged => {
-                            format!("Kuma Updates: {n} staged, restart to apply").into()
-                        }
-                        n => format!(
-                            "Kuma Updates: {} available ({} security)",
-                            n, state.security
-                        )
-                        .into(),
-                    }
-                };
+                let tooltip = move |_: &SysMon, cx: &App| updates_tooltip(updates.read(cx)).into();
                 Some(
                     sys_widget(
                         kind,
@@ -2533,6 +2515,39 @@ fn quick_settings_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Sta
                 .size(px(16.))
                 .text_color(rgb(crate::theme::current().text)),
         )
+}
+
+/// The Kuma Updates widget's tooltip: what waits, release first.
+fn updates_tooltip(state: &crate::updates::UpdatesState) -> String {
+    if let Some(staged) = &state.staged {
+        return match (staged.job, &staged.version) {
+            (crate::updates::Job::Release, Some(v)) => {
+                format!("Kuma Updates: kumaOS {v} is ready, restart to use it")
+            }
+            _ => "Kuma Updates: restart to use the update".to_string(),
+        };
+    }
+    let mut parts = Vec::new();
+    if state.release_behind() {
+        let latest = state.release.as_ref().and_then(|r| r.latest.as_deref());
+        parts.push(match latest {
+            Some(v) => format!("kumaOS {v} is out"),
+            None => "a new kumaOS release is out".to_string(),
+        });
+    }
+    match (state.updates.len(), state.security) {
+        (0, _) => {}
+        (n, 0) => parts.push(format!("{n} Fedora updates")),
+        (n, s) => parts.push(format!("{n} Fedora updates ({s} security)")),
+    }
+    if parts.is_empty() {
+        return if state.stale {
+            "Kuma Updates: the last check failed".to_string()
+        } else {
+            "Kuma Updates: everything is current".to_string()
+        };
+    }
+    format!("Kuma Updates: {}", parts.join(", "))
 }
 
 #[cfg(test)]
