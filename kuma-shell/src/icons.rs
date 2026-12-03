@@ -36,6 +36,7 @@ impl AssetSource for KumaAssets {
             "icons/widgets.svg" => Some(include_bytes!("../icons/widgets.svg").as_slice()),
             "icons/image.svg" => Some(include_bytes!("../icons/image.svg").as_slice()),
             "icons/shield.svg" => Some(include_bytes!("../icons/shield.svg").as_slice()),
+            "icons/cup.svg" => Some(include_bytes!("../icons/cup.svg").as_slice()),
             "icons/moon.svg" => Some(include_bytes!("../icons/moon.svg").as_slice()),
             "icons/shield-lock.svg" => Some(include_bytes!("../icons/shield-lock.svg").as_slice()),
             "icons/shield-check.svg" => {
@@ -58,6 +59,9 @@ impl AssetSource for KumaAssets {
             "icons/temp.svg" => Some(include_bytes!("../icons/temp.svg").as_slice()),
             "icons/drive.svg" => Some(include_bytes!("../icons/drive.svg").as_slice()),
             "icons/check.svg" => Some(include_bytes!("../icons/check.svg").as_slice()),
+            "icons/layers.svg" => Some(include_bytes!("../icons/layers.svg").as_slice()),
+            "icons/package.svg" => Some(include_bytes!("../icons/package.svg").as_slice()),
+            "icons/circle-check.svg" => Some(include_bytes!("../icons/circle-check.svg").as_slice()),
             "icons/x.svg" => Some(include_bytes!("../icons/x.svg").as_slice()),
             "icons/chevron-right.svg" => {
                 Some(include_bytes!("../icons/chevron-right.svg").as_slice())

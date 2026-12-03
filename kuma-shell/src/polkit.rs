@@ -10,8 +10,8 @@
 //! agent's two modes: the socket-activated helper
 //! (`/run/polkit/agent-helper.socket`) when it exists, else the setuid
 //! spawn (`polkit-agent-helper-1`, username as argv, cookie on stdin).
-//! kumaOS ships the setuid bit and leaves the socket unit disabled, so in
-//! practice we spawn. In both modes the HELPER reports success to polkitd
+//! kumaOS 45.9.0 ships the socket unit and no setuid bit, so there it is
+//! the socket. In both modes the HELPER reports success to polkitd
 //! itself and writes `SUCCESS` only after the authority accepted, so a
 //! `SUCCESS` line means done and the method reply goes out at once. The
 //! method is deliberately kept open across failed attempts: a wrong
@@ -37,7 +37,7 @@ use kuma_platform::design::{
     RADIUS_CONTROL, RADIUS_INNER, RADIUS_SURFACE, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XL, SPACE_XS,
     TEXT_BODY, TEXT_HEADING, TEXT_TITLE,
 };
-use smol::channel::{Sender, bounded, unbounded};
+use smol::channel::{Receiver, Sender, bounded, unbounded};
 use zbus::zvariant::{OwnedValue, Value};
 use zeroize::Zeroize;
 
@@ -160,6 +160,11 @@ struct Prompt {
     touch_stopped: bool,
     /// waits for the reader, to start a touch attempt
     touch_wait: Option<Task<()>>,
+    /// the touch attempt reached PAM's password question, which waits
+    /// for what is typed (#184)
+    awaiting: bool,
+    /// where the touch attempt takes that password from
+    password_tx: Option<Sender<String>>,
     /// how to kill the in-flight exchange (socket shutdown, or the
     /// setuid child): a typed password supersedes the listener
     cancel: Option<HelperCancel>,
@@ -279,6 +284,8 @@ impl PolkitState {
             finger_ready: false,
             touch_stopped: false,
             touch_wait: None,
+            awaiting: false,
+            password_tx: None,
             cancel: None,
             cancel_requested: false,
             cancelled: None,
@@ -309,7 +316,9 @@ impl PolkitState {
         let probed = user.clone();
         cx.spawn(async move |this, cx| {
             let ready = cx
-                .background_spawn(async move { fingerprint::available(&probed) })
+                .background_spawn(async move {
+                    fingerprint::available(&probed) && stack_uses_reader(PAM_DIRS)
+                })
                 .await;
             let _ = this.update(cx, |this, cx| {
                 let Some(prompt) = this.prompt.as_mut() else {
@@ -394,8 +403,9 @@ impl PolkitState {
                     prompt.note = None;
                     let typed = !prompt.password.is_empty();
                     // typing supersedes the fingerprint listener: the
-                    // reader stops, the password path takes over
-                    if typed {
+                    // reader stops, the password path takes over. Not
+                    // once PAM waits for this password
+                    if typed && !prompt.awaiting {
                         prompt.touch_wait = None;
                         self.supersede_finger(cx);
                     }
@@ -449,6 +459,12 @@ impl PolkitState {
             return;
         };
         let empty = prompt.password.is_empty();
+        if prompt.awaiting {
+            if !empty {
+                self.answer_waiting(cx);
+            }
+            return;
+        }
         if !prompt.can_attempt() {
             // no reader, or touch is over: this would only send an empty
             // password
@@ -468,6 +484,25 @@ impl PolkitState {
         } else {
             self.start_exchange(fingerprint::ReaderUse::start(), cx);
         }
+    }
+
+    /// Hand the typed password to the touch attempt waiting for it. From
+    /// here it is a password check, and fails like one.
+    fn answer_waiting(&mut self, cx: &mut Context<Self>) {
+        let Some(prompt) = self.prompt.as_mut() else {
+            return;
+        };
+        let password = std::mem::take(&mut prompt.password);
+        prompt.awaiting = false;
+        prompt.finger = false;
+        prompt.note = None;
+        if let Some(tx) = prompt.password_tx.take() {
+            if let Err(err) = tx.try_send(password) {
+                // the exchange is gone; its end says so
+                err.into_inner().zeroize();
+            }
+        }
+        cx.notify();
     }
 
     /// Start a touch attempt, once the reader is free. Started while it
@@ -528,6 +563,8 @@ impl PolkitState {
             cancel.cancel();
         }
         prompt.busy = false;
+        prompt.awaiting = false;
+        prompt.password_tx = None;
         prompt.cancelled = Some(prompt.generation);
         prompt.note = None;
         cx.notify();
@@ -546,6 +583,15 @@ impl PolkitState {
         let candidate = prompt.candidates[prompt.chosen].clone();
         let password = std::mem::take(&mut prompt.password);
         let finger = password.is_empty();
+        // a touch attempt takes a password typed later, if PAM asks
+        let (password_tx, later) = if finger {
+            let (tx, rx) = bounded::<String>(1);
+            (Some(tx), Some(rx))
+        } else {
+            (None, None)
+        };
+        prompt.password_tx = password_tx;
+        prompt.awaiting = false;
         prompt.busy = true;
         prompt.finger = finger;
         prompt.note = None;
@@ -597,7 +643,7 @@ impl PolkitState {
                     let mut password = password;
                     let started = Instant::now();
                     let (end, asked) =
-                        run_pump(&cookie, &candidate.name, &password, &note_tx, &cancel_tx);
+                        run_pump(&cookie, &candidate.name, &password, later.as_ref(), &note_tx, &cancel_tx);
                     password.zeroize();
                     match cut_off_at(&end, asked, started) {
                         Some(last_used) => reader.cut_off(last_used),
@@ -617,6 +663,14 @@ impl PolkitState {
             return;
         };
         if prompt.generation == generation && prompt.finished != Some(generation) {
+            if note.wants_password {
+                log::info!("polkit: PAM wants the password: waiting for it");
+                prompt.awaiting = true;
+                prompt.touch_wait = None;
+                prompt.note = Some(AuthNote::Status(TYPE_PASSWORD.into()));
+                cx.notify();
+                return;
+            }
             let is_error = note.is_error;
             if prompt.finger && !is_error && fingerprint::waiting(&note.text) {
                 // the card says this itself
@@ -650,6 +704,8 @@ impl PolkitState {
         if prompt.generation != generation {
             return;
         }
+        prompt.awaiting = false;
+        prompt.password_tx = None;
         let next = after_touch(&end, asked, prompt.cancelled == Some(generation));
         if prompt.finger && next == AfterTouch::Stop {
             log::info!("polkit: no more touch attempts for this request ({asked:?})");
@@ -834,7 +890,8 @@ impl Render for PromptView {
             let typed = prompt.password.chars().count();
             let checking = prompt.checking();
             let ready = typed > 0 && !checking;
-            let reader_waiting = prompt.finger_ready && prompt.busy && prompt.finger;
+            let reader_waiting =
+                prompt.finger_ready && prompt.busy && prompt.finger && !prompt.awaiting;
             // red means the exchange failed: status text from the
             // fingerprint reader never wears it
             let failed = matches!(prompt.note, Some(AuthNote::Failure(_)));
@@ -1183,6 +1240,18 @@ fn agent_locale() -> String {
 struct PumpNote {
     text: String,
     is_error: bool,
+    /// PAM is waiting for the password, in a touch attempt
+    wants_password: bool,
+}
+
+impl PumpNote {
+    fn new(text: String, is_error: bool) -> Self {
+        Self { text, is_error, wants_password: false }
+    }
+
+    fn wants_password() -> Self {
+        Self { text: String::new(), is_error: false, wants_password: true }
+    }
 }
 
 fn note_text(note: PumpNote) -> SharedString {
@@ -1248,6 +1317,67 @@ fn cut_off_at(end: &PumpEnd, asked: Asked, started: Instant) -> Option<Instant> 
         }
         _ => None,
     }
+}
+
+/// What the card says when PAM is waiting for the password.
+const TYPE_PASSWORD: &str = "Type your password to continue.";
+
+/// Where PAM's service files are, in the order PAM looks.
+const PAM_DIRS: &[&str] = &["/etc/pam.d", "/usr/lib/pam.d"];
+
+/// Whether the admin prompt's PAM stack uses the fingerprint reader.
+/// Without pam_fprintd there, a touch attempt could only reach the
+/// password question, so the card does not start one (#184).
+fn stack_uses_reader(dirs: &[&str]) -> bool {
+    uses_module(dirs, "polkit-1", "pam_fprintd", 0)
+}
+
+/// Whether a service's `auth` lines name a module, following `include`,
+/// `substack`, and `@include`. Unreadable files name nothing.
+fn uses_module(dirs: &[&str], service: &str, module: &str, depth: u8) -> bool {
+    if depth > 8 || service.contains('/') && !service.starts_with('/') {
+        return false;
+    }
+    let text = if service.starts_with('/') {
+        std::fs::read_to_string(service).ok()
+    } else {
+        dirs.iter().find_map(|dir| std::fs::read_to_string(format!("{dir}/{service}")).ok())
+    };
+    let Some(text) = text else {
+        return false;
+    };
+    text.lines().any(|line| {
+        let line = line.split('#').next().unwrap_or_default();
+        let mut words = line.split_whitespace();
+        let Some(kind) = words.next() else {
+            return false;
+        };
+        if kind == "@include" {
+            return words.next().is_some_and(|next| uses_module(dirs, next, module, depth + 1));
+        }
+        if kind.trim_start_matches('-') != "auth" {
+            return false;
+        }
+        // a [value=action ...] control can hold spaces
+        let mut control = words.next().unwrap_or_default().to_string();
+        if control.starts_with('[') {
+            while !control.ends_with(']') {
+                let Some(word) = words.next() else {
+                    return false;
+                };
+                control.push(' ');
+                control.push_str(word);
+            }
+        }
+        let Some(target) = words.next() else {
+            return false;
+        };
+        if control == "include" || control == "substack" {
+            return uses_module(dirs, target, module, depth + 1);
+        }
+        let name = target.rsplit('/').next().unwrap_or(target);
+        name.strip_suffix(".so").unwrap_or(name) == module
+    })
 }
 
 /// What the card says while it waits to use the reader.
@@ -1400,6 +1530,7 @@ fn run_pump(
     cookie: &str,
     user: &str,
     password: &str,
+    later: Option<&Receiver<String>>,
     notes: &Sender<PumpNote>,
     cancel_tx: &Sender<HelperCancel>,
 ) -> (PumpEnd, Asked) {
@@ -1415,6 +1546,7 @@ fn run_pump(
         &mut session.writer,
         &identify,
         password,
+        later,
         notes,
     );
     if password.is_empty() && end != PumpEnd::Success {
@@ -1429,16 +1561,19 @@ fn run_pump(
 
 /// The line protocol over an established helper connection: write the
 /// identify lines, then answer prompt lines with the pre-typed password.
-/// An empty one makes it a touch attempt. Also reports what PAM asked for.
+/// An empty one makes it a touch attempt, and `later` is where the
+/// password comes from if PAM asks for one. Also reports what PAM asked
+/// for.
 fn pump_conversation<R: std::io::Read, W: std::io::Write>(
     mut reader: BufReader<R>,
     writer: &mut W,
     identify: &[&str],
     password: &str,
+    later: Option<&Receiver<String>>,
     notes: &Sender<PumpNote>,
 ) -> (PumpEnd, Asked) {
     let mut asked = Asked::default();
-    let end = pump_lines(&mut reader, writer, identify, password, notes, &mut asked);
+    let end = pump_lines(&mut reader, writer, identify, password, later, notes, &mut asked);
     (end, asked)
 }
 
@@ -1447,6 +1582,7 @@ fn pump_lines<R: std::io::Read, W: std::io::Write>(
     writer: &mut W,
     identify: &[&str],
     password: &str,
+    later: Option<&Receiver<String>>,
     notes: &Sender<PumpNote>,
     asked: &mut Asked,
 ) -> PumpEnd {
@@ -1464,11 +1600,14 @@ fn pump_lines<R: std::io::Read, W: std::io::Write>(
     // plain-text (echo) prompt have no pre-typed answer: an empty line
     // goes out and PAM fails honestly.
     //
-    // A touch attempt gives one empty answer, before any finger prompt:
-    // a stack that asks for the password first takes that as choosing
-    // touch. Anything else it is asked ends it, unanswered, as another
-    // empty password could count toward a lockout.
-    let touch = password.is_empty();
+    // A touch attempt never answers a password question with nothing,
+    // and never leaves one unanswered: PAM counts both as a wrong
+    // password (#184). It asks the card instead, and the password typed
+    // there answers in this same exchange. Without `later` there is no
+    // one to ask, and the attempt ends. A plain-text (echo) question
+    // ends it too: there is nothing to answer it with.
+    let mut touch = password.is_empty();
+    let mut typed: Option<zeroize::Zeroizing<String>> = None;
     let mut answered = false;
     loop {
         let mut line = String::new();
@@ -1488,14 +1627,19 @@ fn pump_lines<R: std::io::Read, W: std::io::Write>(
                 } else if asked.finger {
                     asked.other_after_finger = true;
                 }
-                if touch && !finger && (asked.finger || answered || echo) {
-                    return PumpEnd::Failure;
+                if touch && !finger {
+                    let Some(later) = later.filter(|_| !echo && !answered) else {
+                        return PumpEnd::Failure;
+                    };
+                    let _ = notes.try_send(PumpNote::wants_password());
+                    match later.recv_blocking() {
+                        Ok(password) => typed = Some(zeroize::Zeroizing::new(password)),
+                        Err(_) => return PumpEnd::Broke("the card closed".into()),
+                    }
+                    touch = false;
                 }
                 let answer: &str = if finger {
-                    let _ = notes.try_send(PumpNote {
-                        text: text.clone(),
-                        is_error: false,
-                    });
+                    let _ = notes.try_send(PumpNote::new(text.clone(), false));
                     ""
                 } else if echo {
                     ""
@@ -1503,20 +1647,21 @@ fn pump_lines<R: std::io::Read, W: std::io::Write>(
                     ""
                 } else {
                     answered = true;
-                    password
+                    typed.as_deref().map_or(password, String::as_str)
                 };
                 if let Err(err) = write_line(writer, answer) {
                     return PumpEnd::Broke(err.to_string());
                 }
             }
+            // pam_fprintd 1.94 asks for a finger with these, not with a
+            // question
             HelperLine::Info(text) => {
-                let _ = notes.try_send(PumpNote {
-                    text,
-                    is_error: false,
-                });
+                note_finger(&text, asked);
+                let _ = notes.try_send(PumpNote::new(text, false));
             }
             HelperLine::Error(text) => {
-                let _ = notes.try_send(PumpNote { text, is_error: true });
+                note_finger(&text, asked);
+                let _ = notes.try_send(PumpNote::new(text, true));
             }
             HelperLine::Success => return PumpEnd::Success,
             HelperLine::Failure => return PumpEnd::Failure,
@@ -1524,6 +1669,14 @@ fn pump_lines<R: std::io::Read, W: std::io::Write>(
                 return PumpEnd::Broke(format!("unknown line from the helper: {line:?}"))
             }
         }
+    }
+}
+
+/// A finger prompt sent as a message: the reader is in use.
+fn note_finger(text: &str, asked: &mut Asked) {
+    if fingerprint::finger_prompt(text) {
+        asked.finger = true;
+        asked.finger_at = Some(Instant::now());
     }
 }
 
@@ -1865,6 +2018,7 @@ mod tests {
             &mut writer,
             &["martin", "cookie-1"],
             "opensesame",
+            None,
             &notes_tx,
         );
         assert_eq!(end, PumpEnd::Success);
@@ -1883,6 +2037,17 @@ mod tests {
     /// in front shows what is typed) and then fails. Returns the answers
     /// it got, and what follows.
     fn touch(prompts: &[&str]) -> (Vec<String>, AfterTouch) {
+        let (answers, end, asked) = touch_with(prompts, None);
+        (answers, after_touch(&end, asked, false))
+    }
+
+    /// The same, with `later` as where a typed password comes from. A
+    /// `!` in front of a prompt sends it as an info line, as pam_fprintd
+    /// 1.94 does, and it gets no answer.
+    fn touch_with(
+        prompts: &[&str],
+        later: Option<&Receiver<String>>,
+    ) -> (Vec<String>, PumpEnd, Asked) {
         let (ours, theirs) = UnixStream::pair().unwrap();
         let prompts: Vec<String> = prompts.iter().map(|prompt| prompt.to_string()).collect();
         let helper = std::thread::spawn(move || {
@@ -1892,6 +2057,10 @@ mod tests {
             reader.read_line(&mut line).unwrap();
             let mut answers = Vec::new();
             for prompt in prompts {
+                if let Some(text) = prompt.strip_prefix('!') {
+                    writeln!(writer, "PAM_TEXT_INFO {text}").unwrap();
+                    continue;
+                }
                 let sent = match prompt.strip_prefix('?') {
                     Some(text) => writeln!(writer, "PAM_PROMPT_ECHO_ON {text}"),
                     None => writeln!(writer, "PAM_PROMPT_ECHO_OFF {prompt}"),
@@ -1908,26 +2077,103 @@ mod tests {
         let (notes, _notes_rx) = unbounded();
         let mut writer = ours.try_clone().unwrap();
         let (end, asked) =
-            pump_conversation(BufReader::new(ours), &mut writer, &["cookie-1"], "", &notes);
+            pump_conversation(BufReader::new(ours), &mut writer, &["cookie-1"], "", later, &notes);
         drop(writer);
-        (helper.join().unwrap(), after_touch(&end, asked, false))
+        (helper.join().unwrap(), end, asked)
     }
 
     #[test]
     fn touch_is_retried_only_after_the_reader_alone() {
         use AfterTouch::{Retry, Stop};
         let empty = |n: usize| vec!["\n".to_string(); n];
-        assert_eq!(touch(&["Password: "]), (empty(1), Stop));
+        // with nowhere to get a password, a password question ends it
+        // unanswered: never with an empty password (#184)
+        assert_eq!(touch(&["Password: "]), (empty(0), Stop));
         assert_eq!(touch(&[FINGER]), (empty(1), Retry));
         assert_eq!(touch(&[FINGER, "Verification timed out"]), (empty(2), Retry));
-        assert_eq!(touch(&["Password: ", FINGER]), (empty(2), Retry));
-        // the password prompt is left unanswered
         assert_eq!(touch(&[FINGER, "Password: "]), (empty(1), Stop));
-        assert_eq!(touch(&["Password: ", FINGER, "Password: "]), (empty(2), Stop));
-        assert_eq!(touch(&["Password: ", "Code: "]), (empty(1), Stop));
+        // pam_fprintd 1.94's info lines count as finger prompts
+        let info = format!("!{FINGER}");
+        assert_eq!(touch(&[&info]), (empty(0), Retry));
+        assert_eq!(touch(&[&info, "Password: "]), (empty(0), Stop));
         assert_eq!(touch(&["?Code: "]), (empty(0), Stop));
         assert_eq!(touch(&[FINGER, "?Code: "]), (empty(1), Stop));
         assert_eq!(touch(&[]), (empty(0), Stop));
+    }
+
+    #[test]
+    fn a_touch_waits_for_the_typed_password_instead_of_answering_empty() {
+        // kumaOS's default stack (no pam_fprintd), and pam_fprintd 1.94
+        // giving up on the reader: either way PAM asks for the password,
+        // and only the typed one may answer it (#184)
+        let info = format!("!{FINGER}");
+        for prompts in [vec!["Password: "], vec![info.as_str(), "Password: "]] {
+            let (tx, rx) = bounded::<String>(1);
+            tx.try_send("opensesame".into()).unwrap();
+            let (answers, end, asked) = touch_with(&prompts, Some(&rx));
+            assert_eq!(answers, ["opensesame\n"], "{prompts:?}");
+            assert_eq!(end, PumpEnd::Failure);
+            assert_eq!(asked.finger, prompts.len() == 2);
+        }
+        // a second question after it still gets nothing typed
+        let (tx, rx) = bounded::<String>(1);
+        tx.try_send("opensesame".into()).unwrap();
+        let (answers, _, _) = touch_with(&["Password: ", "Code: "], Some(&rx));
+        assert_eq!(answers, ["opensesame\n", "\n"]);
+    }
+
+    #[test]
+    fn a_closed_card_answers_nothing() {
+        let (tx, rx) = bounded::<String>(1);
+        drop(tx);
+        let (answers, end, _) = touch_with(&["Password: "], Some(&rx));
+        assert!(answers.is_empty());
+        assert!(matches!(end, PumpEnd::Broke(_)));
+        // and a plain-text question has nothing to answer it with
+        let (_tx, rx) = bounded::<String>(1);
+        let (answers, end, _) = touch_with(&["?Code: "], Some(&rx));
+        assert!(answers.is_empty());
+        assert_eq!(end, PumpEnd::Failure);
+    }
+
+    #[test]
+    fn touch_needs_pam_fprintd_in_the_admin_stack() {
+        let dir = std::env::temp_dir().join(format!("kuma-pam-{}", std::process::id()));
+        let etc = dir.join("etc");
+        let lib = dir.join("lib");
+        std::fs::create_dir_all(&etc).unwrap();
+        std::fs::create_dir_all(&lib).unwrap();
+        let write = |path: &std::path::Path, text: &str| std::fs::write(path, text).unwrap();
+        let dirs = [etc.to_str().unwrap(), lib.to_str().unwrap()];
+        let dirs = dirs.as_slice();
+        // no file at all
+        assert!(!stack_uses_reader(dirs));
+        // Fedora's shape: polkit-1 includes system-auth
+        write(&lib.join("polkit-1"), "#%PAM-1.0\nauth       include      system-auth\n");
+        write(
+            &etc.join("system-auth"),
+            "auth required pam_faillock.so preauth silent\n\
+             auth sufficient pam_unix.so nullok\n\
+             account required pam_unix.so\n\
+             # auth sufficient pam_fprintd.so\n",
+        );
+        assert!(!stack_uses_reader(dirs), "kumaOS's default: faillock, no reader");
+        write(
+            &etc.join("system-auth"),
+            "auth        [success=done default=ignore]   /usr/lib64/security/pam_fprintd.so\n\
+             auth sufficient pam_unix.so\n",
+        );
+        assert!(stack_uses_reader(dirs), "with-fingerprint");
+        // only auth lines count, and /etc wins over /usr/lib
+        write(&etc.join("polkit-1"), "session optional pam_fprintd.so\n@include common-auth\n");
+        assert!(!stack_uses_reader(dirs));
+        write(&etc.join("common-auth"), "-auth substack fingerprint\n");
+        write(&etc.join("fingerprint"), "auth sufficient pam_fprintd.so\n");
+        assert!(stack_uses_reader(dirs), "Debian's @include and substack");
+        // a loop ends
+        write(&etc.join("fingerprint"), "auth include common-auth\n");
+        assert!(!stack_uses_reader(dirs));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -1976,6 +2222,8 @@ mod tests {
             finger_ready: false,
             touch_stopped: false,
             touch_wait: None,
+            awaiting: false,
+            password_tx: None,
             cancel: None,
             cancel_requested: false,
             cancelled: None,
@@ -2084,6 +2332,7 @@ mod tests {
             &mut writer,
             &["martin", "cookie-1"],
             "opensesame",
+            None,
             &notes_tx,
         );
         assert_eq!(end, PumpEnd::Success);
@@ -2112,6 +2361,7 @@ mod tests {
             &mut writer,
             &["martin", "cookie-1"],
             "opensesame",
+            None,
             &notes_tx,
         );
         assert_eq!(end, PumpEnd::Failure);
@@ -2136,7 +2386,7 @@ mod tests {
         let mut writer = child.stdin.take().unwrap();
         let reader = BufReader::new(child.stdout.take().unwrap());
         let (notes_tx, _notes_rx) = unbounded();
-        let (end, _) = pump_conversation(reader, &mut writer, &["cookie-1"], "opensesame", &notes_tx);
+        let (end, _) = pump_conversation(reader, &mut writer, &["cookie-1"], "opensesame", None, &notes_tx);
         drop(writer);
         assert_eq!(end, PumpEnd::Success);
         child.wait().unwrap();
@@ -2154,6 +2404,7 @@ mod tests {
             &mut writer,
             &["martin", "cookie-1"],
             "opensesame",
+            None,
             &notes_tx,
         );
         assert!(matches!(end, PumpEnd::Broke(_)));

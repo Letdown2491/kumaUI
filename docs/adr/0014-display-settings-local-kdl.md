@@ -78,6 +78,44 @@ supported image carries the baked rule, the shim can retire: the shell wrote
 the rule, so it understands it, and a rewrite that stops emitting it drops
 the copy on the next pin.
 
+## Addendum (2026-11-30): some changes must be confirmed
+
+Saving a change as soon as niri accepted it meant that a mode that left the
+screen black was still there after a restart (#179). A change to the mode,
+scale, rotation, or VRR, or turning a display off, is now applied but saved
+only if the user keeps it within 15 seconds. Otherwise, or if the screen
+locks, it is undone. Choosing the mode or scale already in use does not ask.
+Positions, turning a display on, and changes to a disconnected display are
+still saved right away. Reset is not covered yet (#181).
+
+This is based on reading niri 26.04's code:
+
+- **Reloading the config does not undo a change.** niri keeps temporary
+  changes unless the output settings in its config files have changed since
+  it last loaded them. So the shell sets the old value again.
+- **Only the changed setting is put back.** niri works out automatic scales
+  and positions again from its settings. Setting those to the values it had
+  worked out would stop them being automatic.
+- **The saved choice is tried first, or niri's default if there is none.**
+  niri does not report that a scale is automatic or that VRR is on demand,
+  and the rotation it reports can include the panel's own. If the displays
+  are not as they were, the reported value is used. The mode is different:
+  the exact one that was in use is known to work. A custom mode or modeline
+  cannot be put back this way. If VRR is on demand but that was not saved
+  in `local.kdl`, going back cannot bring that back.
+- **niri answers "Applied" before it makes the change**, so the answer proves
+  nothing. The shell reads the displays again, both after a change and after
+  going back, and says so if they are not as they were.
+- **A change that is no longer in use is never saved.** If something else
+  replaced it, such as a config reload, the newer setting is left alone.
+- **niri remembers temporary changes to a disconnected display**, so going
+  back works there too. It cannot be checked until the display returns.
+
+The Decision says the user's lines win because the include is last. That is
+not true for `output` blocks: niri 26.04 uses the first one that matches a
+display. The image has no `output` blocks, so `local.kdl` still wins there.
+A matching block earlier in the config would win over it after a reload.
+
 ## Consequences
 
 - Display choices survive reboot because niri reads them as its own config,

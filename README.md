@@ -51,13 +51,13 @@ Settings also has its position, size, auto-hide, screens, and the order of its p
 ### Panels
 
 - **Launcher:** search for an app as you type. The apps you use most come first.
-- **Quick settings:** sound, brightness, Wi-Fi, Bluetooth, night light, Do Not Disturb, the power profile, and the power options. Use the arrows to choose a speaker, join a network, or set the night light's schedule.
+- **Quick settings:** sound, brightness, Wi-Fi, Bluetooth, night light, Do Not Disturb, Keep awake, the power profile, and the power options. Use the arrows to choose a speaker, join a network, set the night light's schedule, or choose how long to keep the screen awake.
 - **Settings:** choices for the whole shell, such as the bar, dock, displays, idle times, and wallpapers. Other options are where you use them: weather is in the weather panel, for example.
 - **Others:** notifications, the calendar, media, weather, and the rest open from their widgets.
 
 Quick settings and Settings also work from the keyboard. Use Tab and the arrow keys to move, Enter or Space to choose, and Left and Right to move a slider.
 
-A short message appears under the bar when the volume, microphone, brightness, power profile, or Do Not Disturb changes, whatever changed it.
+A short message appears under the bar when the volume, microphone, brightness, power profile, or Do Not Disturb changes, whatever changed it. One also appears when a shortcut turns Keep awake on or off.
 
 ### Lock screen and passwords
 
@@ -69,7 +69,7 @@ You can unlock with your password, or with a fingerprint if your reader is set u
 
 ### Kuma Updates
 
-On kumaOS, this widget shows when system updates are available and highlights security updates. Its panel lists the changes, installs them after asking for your password, and offers a restart when they are ready. The widget does not exist on other systems.
+On kumaOS, this widget shows when a new kumaOS release or Fedora updates are available, and highlights security updates. Its panel shows the two separately, each with its own button, and asks for your password before installing. Installing Fedora updates builds a new system on your computer, so on a computer that uses the published kumaOS image, the panel warns you first. It offers a restart only when something is ready. The widget does not exist on other systems.
 
 ### Keyboard shortcuts
 
@@ -79,6 +79,7 @@ On kumaOS, this widget shows when system updates are available and highlights se
 |---|---|
 | `launcher-toggle` | Open or close the launcher |
 | `quick-settings` | Open or close quick settings |
+| `keep-awake` | Turn Keep awake on for 1 hour, or off |
 | `settings [page]` | Open Settings, on a page if you name one: `bar`, `widgets`, `dock`, `displays`, `idle`, `wallpapers`, or `about` |
 | `notifications` | Open or close the notifications panel |
 | `notifications-dnd` | Turn Do Not Disturb on or off |

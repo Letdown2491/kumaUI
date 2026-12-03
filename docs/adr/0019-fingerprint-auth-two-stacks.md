@@ -139,6 +139,16 @@ last finger prompt. A check cut off before it asked is counted from its
 start. Other programs' uses cannot be seen, so a touch attempt can still
 find the reader busy. The rules above then apply.
 
+## Correction: no empty answers (2026-12-02)
+
+Rule 4 above was not enough (#184). Tested in kumaOS 45.9.0's image with `with-faillock`, pam_unix counts an empty answer as a wrong password, and so does a conversation that ends while it waits for one. pam_fprintd 1.94.5 also asks for a finger with info and error messages, not with a question, so rule 3 never saw them, and the password question after a failed touch got the empty answer. On the image's own settings there is no pam_fprintd in `polkit-1` at all, so every admin prompt on a machine with prints spent one count as it opened.
+
+1. **The card starts a touch attempt only if `polkit-1`'s auth rules use pam_fprintd**, following `include`, `substack` and `@include`, with a file in `/etc/pam.d` hiding one in `/usr/lib/pam.d`. Otherwise it opens on the password field, as it does without a reader.
+2. **A touch attempt never answers a password question with nothing, and never ends at one.** It waits, the card asks for the password, and what is typed answers in the same exchange. Closing the card then still counts one, like closing any prompt that PAM is waiting on.
+3. **Info and error lines that `finger_prompt` matches count as finger prompts**, for rule 3's retries and for `ReaderUse`.
+
+Run through the real `polkit-1` helper in a container of that image, the password typed after a timeout, three bad touches or a reader error counted 0, and so did a good touch. Before, the last two counted 1. Typing over a touch still cuts it off, and that exchange may count one when PAM reaches the password, as rule 4 said. That was not tested.
+
 ## Consequences
 
 - Enrolled machines unlock by touch at all three surfaces; machines

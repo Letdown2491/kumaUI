@@ -9,7 +9,7 @@ use std::sync::atomic::AtomicU32;
 
 use futures_lite::StreamExt;
 use std::hash::{Hash, Hasher};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use gpui::{App, AppContext, Entity};
@@ -390,6 +390,13 @@ impl TrayItem {
 
 /// The watcher dbus object. Registration updates the shared destination
 /// registry and wakes the poll loop; everything visible happens there.
+/// Lock the tray's shared data, even after a panic elsewhere while it was
+/// locked. Each lock guards one read or one change that is whole by
+/// itself, so a panic cannot leave the data half changed.
+fn lock<T>(data: &Mutex<T>) -> MutexGuard<'_, T> {
+    data.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 struct TrayWatcher {
     items: Arc<Mutex<Vec<String>>>,
     input: Sender<TrayInput>,
@@ -413,7 +420,7 @@ impl TrayWatcher {
             service.to_string()
         };
         let newly_registered = {
-            let mut items = self.items.lock().expect("tray registry poisoned");
+            let mut items = lock(&self.items);
             if items.contains(&destination) {
                 false
             } else {
@@ -437,7 +444,7 @@ impl TrayWatcher {
 
     #[zbus(property)]
     fn registered_status_notifier_items(&self) -> Vec<String> {
-        self.items.lock().expect("tray registry poisoned").clone()
+        lock(&self.items).clone()
     }
 
     #[zbus(property)]
@@ -759,9 +766,7 @@ async fn run_tray(
                     .await;
             }
             Some(TrayInput::Expired(service)) => {
-                let registered = registry
-                    .lock()
-                    .expect("tray registry poisoned")
+                let registered = lock(&registry)
                     .iter()
                     .any(|row| row == &service);
                 if registered {
@@ -782,11 +787,9 @@ fn reconcile(
     watched: &Arc<Mutex<HashSet<String>>>,
     updates: &Sender<TrayUpdate>,
 ) {
-    let services = registry.lock().expect("tray registry poisoned").clone();
+    let services = lock(registry).clone();
     for service in services {
-        let fresh = watched
-            .lock()
-            .expect("tray watched poisoned")
+        let fresh = lock(watched)
             .insert(service.clone());
         if fresh {
                 let task = watch_item(
@@ -849,7 +852,7 @@ async fn watch_item(
     }
     // the signal stream ended without a verdict: retire the watcher
     // and let the heartbeat re-poll until the item proves itself
-    watched.lock().expect("tray watched poisoned").remove(&service);
+    lock(&watched).remove(&service);
 }
 
 /// The untyped signal source for one item: caching off, the same seam
@@ -873,16 +876,14 @@ async fn repoll(
     registry: &Arc<Mutex<Vec<String>>>,
     updates: &Sender<TrayUpdate>,
 ) -> bool {
-    let previous = items
-        .lock()
-        .expect("tray items poisoned")
+    let previous = lock(items)
         .get(service)
         .cloned();
     let Some(item) = poll_item(connection, service, previous.as_ref()).await else {
         return false;
     };
     let moved = {
-        let mut all = items.lock().expect("tray items poisoned");
+        let mut all = lock(items);
         match all.get(service) {
             Some(last) if last.same_snapshot(&item) => false,
             _ => {
@@ -906,14 +907,10 @@ fn forget_item(
     watched: &Arc<Mutex<HashSet<String>>>,
     updates: &Sender<TrayUpdate>,
 ) {
-    items.lock().expect("tray items poisoned").remove(service);
-    registry
-        .lock()
-        .expect("tray registry poisoned")
+    lock(items).remove(service);
+    lock(registry)
         .retain(|row| row != service);
-    watched
-        .lock()
-        .expect("tray watched poisoned")
+    lock(watched)
         .remove(service);
     publish(registry, items, updates);
 }
@@ -927,7 +924,7 @@ async fn poll_all(
     watched: &Arc<Mutex<HashSet<String>>>,
     updates: &Sender<TrayUpdate>,
 ) {
-    let services = registry.lock().expect("tray registry poisoned").clone();
+    let services = lock(registry).clone();
     for service in services {
         if !repoll(connection, &service, items, registry, updates).await {
             forget_item(&service, items, registry, watched, updates);
@@ -941,8 +938,8 @@ fn publish(
     items: &Arc<Mutex<HashMap<String, TrayItem>>>,
     updates: &Sender<TrayUpdate>,
 ) {
-    let snapshots = items.lock().expect("tray items poisoned");
-    let rows = registry.lock().expect("tray registry poisoned").clone();
+    let snapshots = lock(items);
+    let rows = lock(registry).clone();
     let published: Vec<TrayItem> = rows
         .iter()
         .filter_map(|service| snapshots.get(service).cloned())
@@ -966,9 +963,7 @@ async fn handle_request(
             activate_item(connection, &service, x, y, true).await
         }
         TrayRequest::OpenMenu { service, session } => {
-            let menu_path = items
-                .lock()
-                .expect("tray items poisoned")
+            let menu_path = lock(items)
                 .get(&service)
                 .and_then(|item| item.menu_path.clone());
             // every open retires the previous watcher, including a
@@ -1006,9 +1001,7 @@ async fn handle_request(
             connection.executor().spawn(task, "tray menu").detach();
         }
         TrayRequest::MenuEvent { service, id } => {
-            let Some(menu_path) = items
-                .lock()
-                .expect("tray items poisoned")
+            let Some(menu_path) = lock(items)
                 .get(&service)
                 .and_then(|item| item.menu_path.clone())
             else {
@@ -1352,6 +1345,32 @@ pub fn start(cx: &mut App) -> Entity<TrayState> {
 mod tests {
     use super::*;
     use zbus::zvariant::{Array, Dict, Signature, StructureBuilder, Value};
+
+    #[test]
+    fn the_tray_keeps_working_after_a_panic_under_each_lock() {
+        fn poison<T: Send + 'static>(data: &Arc<Mutex<T>>) {
+            let held = data.clone();
+            let panicked = std::thread::spawn(move || {
+                let _guard = held.lock().unwrap();
+                panic!("on purpose, for this test");
+            })
+            .join();
+            assert!(panicked.is_err() && data.is_poisoned());
+        }
+        let names = || ["first".to_string(), "second".to_string()];
+        let registry = Arc::new(Mutex::new(names().to_vec()));
+        let items = Arc::new(Mutex::new(HashMap::new()));
+        let watched = Arc::new(Mutex::new(HashSet::from(names())));
+        poison(&registry);
+        poison(&items);
+        poison(&watched);
+
+        let (updates, published) = unbounded();
+        forget_item("first", &items, &registry, &watched, &updates);
+        assert_eq!(*lock(&registry), ["second"]);
+        assert_eq!(*lock(&watched), HashSet::from(["second".to_string()]));
+        assert!(matches!(published.try_recv(), Ok(TrayUpdate::Items(items)) if items.is_empty()));
+    }
 
     #[test]
     fn status_strings_map_to_tray_status() {

@@ -59,7 +59,35 @@ const PLAIN_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_REPLY: u64 = 1024 * 1024;
 
 fn exchange(request: &Value, timeout: Option<Duration>) -> Result<Value> {
-    let timeout = timeout.unwrap_or(PLAIN_TIMEOUT);
+    let mut reader = send(request, timeout.unwrap_or(PLAIN_TIMEOUT))?;
+    let reply = read_capped_reply(&mut reader)?;
+    unwrap_envelope(&reply)
+}
+
+/// Send a request that makes niri quit. It can close the connection
+/// before it answers, so once the request is sent, that is success.
+pub fn request_quit(request: &Value) -> Result<()> {
+    quit_reply(send(request, PLAIN_TIMEOUT)?)
+}
+
+fn quit_reply<R: BufRead>(reader: R) -> Result<()> {
+    match read_capped_reply(reader) {
+        Ok(reply) if reply.is_empty() => Ok(()),
+        Ok(reply) => unwrap_envelope(&reply).map(drop),
+        Err(err) if closed(&err) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
+/// Whether reading failed because the other side closed the connection.
+pub fn closed(err: &anyhow::Error) -> bool {
+    use std::io::ErrorKind::{ConnectionReset, UnexpectedEof};
+    err.downcast_ref::<std::io::Error>()
+        .is_some_and(|err| matches!(err.kind(), ConnectionReset | UnexpectedEof))
+}
+
+/// Connect and send one request line. The reply is left to read.
+fn send(request: &Value, timeout: Duration) -> Result<BufReader<UnixStream>> {
     let path = socket_path()?;
     let stream = UnixStream::connect(&path).context("failed to connect to niri IPC socket")?;
     stream.set_read_timeout(Some(timeout))?;
@@ -69,9 +97,7 @@ fn exchange(request: &Value, timeout: Option<Duration>) -> Result<Value> {
     writer.write_all(request.to_string().as_bytes())?;
     writer.write_all(b"\n")?;
 
-    let mut reader = BufReader::new(stream);
-    let reply = read_capped_reply(&mut reader)?;
-    unwrap_envelope(&reply)
+    Ok(BufReader::new(stream))
 }
 
 /// One reply line, capped: `take` bounds the read at cap+1, so an
@@ -148,6 +174,29 @@ mod tests {
         assert!(err.to_string().contains("some mistake"), "{err:#}");
         assert!(unwrap_envelope("not json at all").is_err());
         assert!(unwrap_envelope("").is_err());
+    }
+
+    #[test]
+    fn quitting_may_close_the_connection_but_not_refuse() {
+        let reply = |text: &str| quit_reply(std::io::Cursor::new(text.as_bytes().to_vec()));
+        reply("").expect("closed before it answered");
+        reply("{\"Ok\":\"Handled\"}\n").expect("answered, then quit");
+        let err = reply("{\"Err\":\"no\"}\n").unwrap_err();
+        assert!(err.to_string().contains("no"), "{err:#}");
+    }
+
+    #[test]
+    fn quitting_with_the_request_unread_still_counts_but_silence_does_not() {
+        use std::io::Write as _;
+        // closing with unread data resets the connection
+        let (mut ours, theirs) = UnixStream::pair().unwrap();
+        ours.write_all(b"request\n").unwrap();
+        drop(theirs);
+        quit_reply(BufReader::new(ours)).expect("the connection was reset");
+
+        let (ours, _theirs) = UnixStream::pair().unwrap();
+        ours.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
+        assert!(quit_reply(BufReader::new(ours)).is_err(), "still open, with no answer");
     }
 
     #[test]

@@ -148,6 +148,10 @@ impl Ipc {
 
 fn run_command(ipc: &mut Ipc, command: &str) -> Result<()> {
     let reply = ipc.request(RUN_COMMAND, command.as_bytes())?;
+    check_command(&reply, command)
+}
+
+fn check_command(reply: &Value, command: &str) -> Result<()> {
     let replies = reply.as_array().context("sway run command reply was not a list")?;
     if replies
         .iter()
@@ -433,6 +437,23 @@ pub fn power_off_monitors() -> Result<()> {
     run_command(&mut ipc, "output * power off")
 }
 
+/// End the session.
+pub fn log_out() -> Result<()> {
+    let mut ipc = Ipc::connect()?;
+    ipc.write_message(RUN_COMMAND, b"exit")?;
+    exit_reply(ipc.read_message())
+}
+
+/// Sway can close the connection before it answers, so once the command
+/// is sent, that is success.
+fn exit_reply(reply: Result<(u32, Value)>) -> Result<()> {
+    match reply {
+        Ok((_, reply)) => check_command(&reply, "exit"),
+        Err(err) if kuma_platform::niri::closed(&err) => Ok(()),
+        Err(err) => Err(err),
+    }
+}
+
 /// Switch the keyboard layout: sway's own next/prev/index spelling.
 pub fn switch_layout(target: crate::session::LayoutTarget) -> Result<()> {
     let mut ipc = Ipc::connect()?;
@@ -451,6 +472,20 @@ pub fn switch_layout(target: crate::session::LayoutTarget) -> Result<()> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn exiting_may_close_the_connection_but_not_refuse() {
+        exit_reply(Ok((RUN_COMMAND, json!([{"success": true}])))).expect("answered, then exited");
+        assert!(exit_reply(Ok((RUN_COMMAND, json!([{"success": false}])))).is_err());
+        assert!(exit_reply(Err(anyhow::anyhow!("bad sway IPC magic"))).is_err());
+
+        let (writer, theirs) = UnixStream::pair().unwrap();
+        let reader = BufReader::new(writer.try_clone().unwrap());
+        let mut ipc = Ipc { writer, reader, stashed: VecDeque::new() };
+        ipc.write_message(RUN_COMMAND, b"exit").unwrap();
+        drop(theirs);
+        exit_reply(ipc.read_message()).expect("closed before it answered");
+    }
 
     #[test]
     fn workspace_maps_visible_and_focused() {

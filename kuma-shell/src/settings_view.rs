@@ -340,6 +340,15 @@ impl SettingsView {
     ) -> Self {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         cx.observe(&widgets, |_, _, cx| cx.notify()).detach();
+        if let Some(prompt) = crate::display_prompt::shared(cx) {
+            cx.observe(&prompt, |this, prompt, cx| {
+                if this.page == Page::Displays && !prompt.read(cx).busy() {
+                    this.probe_soon(cx);
+                }
+                cx.notify();
+            })
+            .detach();
+        }
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
         cx.observe_global::<LastPage>(|this, cx| this.page_chosen(cx)).detach();
@@ -982,7 +991,14 @@ impl SettingsView {
         .detach();
     }
 
-    /// Apply one display setting live, then persist the delta. The
+    /// Whether a display change is waiting for an answer.
+    fn display_busy(cx: &gpui::App) -> bool {
+        crate::display_prompt::shared(cx).is_some_and(|prompt| prompt.read(cx).busy())
+    }
+
+    /// Apply one display setting live, then persist the delta. One that
+    /// could hide a screen is saved only once it is kept, and nothing
+    /// else can change until then. The
     /// live apply is what the eyes see; the store write is what a
     /// reboot reads. Parse failures pause persistence only: the file
     /// is never rewritten over content the shell cannot parse. A
@@ -994,7 +1010,21 @@ impl SettingsView {
         pin: crate::displays::Pin,
         cx: &mut Context<Self>,
     ) {
+        if Self::display_busy(cx) {
+            return;
+        }
         self.displays_note = None;
+        if pin.asks() {
+            // without the prompt there would be no way back
+            if let Some(prompt) = crate::display_prompt::shared(cx) {
+                self.displays_error = None;
+                self.store_error = None;
+                self.displays_arm = None;
+                // it tells this view, which is being updated
+                cx.defer(move |cx| crate::display_prompt::begin(&prompt, output, pin, cx));
+            }
+            return;
+        }
         match crate::displays::apply(&output, &pin) {
             // the live apply failed: nothing changed, so the store
             // keeps its old pins; persisting here would queue a
@@ -1025,6 +1055,9 @@ impl SettingsView {
     /// Forget one output's stored delta: niri's include watch reloads,
     /// the reload drops the temporary overrides, defaults flow again.
     fn reset_display(&mut self, output: String, cx: &mut Context<Self>) {
+        if Self::display_busy(cx) {
+            return;
+        }
         match crate::displays::reset(&output) {
             Ok(()) => self.store_error = None,
             Err(err) => self.store_error = Some(format!("{err:#}")),
@@ -1068,6 +1101,14 @@ impl SettingsView {
         if let Some(note) = &self.displays_note {
             page = page.child(error_line(note));
         }
+        let prompt = crate::display_prompt::shared(cx);
+        if let Some(message) = prompt.as_ref().and_then(|prompt| prompt.read(cx).message()) {
+            page = page.child(error_line(message));
+        }
+        let busy = Self::display_busy(cx);
+        if busy {
+            page = page.child(kit::card_note("Waiting for the last change."));
+        }
         if outputs.is_empty() && self.displays_error.is_none() {
             if self.displays_probed {
                 page = page.child(kit::empty_state(
@@ -1080,7 +1121,7 @@ impl SettingsView {
             }
         }
         page.children(outputs.iter().map(|output| {
-            self.display_card(output, cx)
+            self.display_card(output, cx).when(busy, |card| card.opacity(0.5))
         }))
     }
 

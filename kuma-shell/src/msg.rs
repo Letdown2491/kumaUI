@@ -34,6 +34,8 @@ pub enum Request {
     NostrPanel,
     /// Toggle the quick settings panel, as the bar's button does.
     QuickSettings,
+    /// Turn Keep awake on or off, as its switch does.
+    KeepAwake,
     /// The settings keybind's road: toggle the
     /// settings panel. The road out of the KUMA_DEBUG_OPEN_SETTINGS
     /// scaffolding the panel was built behind. With a page, it opens
@@ -82,6 +84,7 @@ impl Request {
             Request::Nostr(_) => "Nostr",
             Request::NostrPanel => "NostrPanel",
             Request::QuickSettings => "QuickSettings",
+            Request::KeepAwake => "KeepAwake",
             Request::Settings(_) => "Settings",
             Request::Updates => "Updates",
             Request::Notify { .. } => "Notify",
@@ -100,6 +103,7 @@ impl Request {
             Request::Nostr(uri) => uri.clone(),
             Request::NostrPanel => "Open".into(),
             Request::QuickSettings => "Toggle".into(),
+            Request::KeepAwake => "Toggle".into(),
             Request::Settings(page) => page.map_or("Toggle", Page::name).into(),
             Request::Updates => "Toggle".into(),
             // the object payload path in to_line handles Notify;
@@ -186,6 +190,7 @@ pub fn parse(line: &str) -> Option<Request> {
                 "nostr" => Some(Request::Nostr(value.to_string())),
                 "nostrpanel" => Some(Request::NostrPanel),
                 "quicksettings" => Some(Request::QuickSettings),
+                "keepawake" if value.eq_ignore_ascii_case("toggle") => Some(Request::KeepAwake),
                 "settings" if value.eq_ignore_ascii_case("toggle") => Some(Request::Settings(None)),
                 "settings" => Page::named(value).map(|page| Request::Settings(Some(page))),
                 "updates" => Some(Request::Updates),
@@ -420,6 +425,13 @@ mod tests {
             Some(Request::QuickSettings)
         );
         assert_eq!(to_line(&Request::Settings(None)), "{\"Settings\":\"Toggle\"}");
+    }
+
+    #[test]
+    fn keep_awake_round_trips_and_only_toggles() {
+        assert_eq!(to_line(&Request::KeepAwake), "{\"KeepAwake\":\"Toggle\"}");
+        assert_eq!(parse(&to_line(&Request::KeepAwake)), Some(Request::KeepAwake));
+        assert_eq!(parse("{\"KeepAwake\":\"Forever\"}"), None);
     }
 
     #[test]

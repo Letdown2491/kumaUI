@@ -65,9 +65,11 @@ EOF
 cat > /tmp/fake-bin/kuma <<'EOF'
 #!/bin/sh
 # the check's shape is kuma's own contract: moved rows with the
-# severity scale, a security count, and the machine source
+# severity scale, a security count, and the machine source; the
+# release check's lane and verdict
 case "$1 $2" in
   "update --check") printf '%s' '{"ok": true, "updates": {"moved": [{"name": "kernel", "from": "7.2.11", "to": "7.2.12", "severity": "important"}, {"name": "fish", "from": "4.0", "to": "4.1", "severity": "low"}, {"name": "git", "from": "2.51", "to": "2.52", "severity": null}], "security": 1, "source": "machine"}}';;
+  "upgrade --check") printf '%s' '{"ok": true, "check": true, "lane": "fetch", "status": "behind", "current": false, "running": {"version": "45.9.0", "digest": "sha256:1"}, "release": {"version": "45.10.0", "digest": "sha256:2"}, "actions": []}';;
   *) echo "kuma-probe";;
 esac
 EOF

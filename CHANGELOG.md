@@ -6,6 +6,25 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Added
+
+- Keep awake, in quick settings, stops the screen from locking or turning off when idle. Choose 1 hour, 2 hours, or until you turn it off. Locking the screen also turns it off. While it is on, a cup shows on the quick settings button or the Status widget. To use a keyboard shortcut, set it to run `kuma-shell msg keep-awake`, which turns it on for 1 hour, or off.
+- A display change that could leave you unable to see the screen is undone after 15 seconds unless you keep it. This covers the mode, scale, rotation, and variable refresh rate, and turning a display off.
+- The Kuma Updates panel can install new kumaOS releases. It shows releases and Fedora updates separately, each with its own button. On a computer that uses the published kumaOS image, it warns you before Fedora updates are built on the computer, since that moves it off the published image. It offers a restart only when something is waiting for one, and when something fails it shows kuma's own message.
+
+### Changed
+
+- The apps are about a third smaller, and the shell uses less memory. Building them takes about twice as long, and crash reports name fewer functions.
+- While open, quick settings lists sound devices when they change, not every 2 seconds. It still checks every 30 seconds in case it missed a change.
+
+### Fixed
+
+- The password prompt for admin tasks no longer counts as a wrong password when you use a fingerprint, or when it opens on a computer with fingerprints set up. If the fingerprint doesn't work, type your password and it is checked straight away.
+- If you choose two sound devices quickly, the first choice can no longer replace the second.
+- Log out works on sway. On niri, a logout that worked no longer logs an error.
+- The tray keeps working if part of its code fails unexpectedly. Before, one failure could stop it until the shell restarted.
+- With more than one display, each bar's Workspaces widget shows that display's own workspaces. Before, every bar showed the focused display's, so clicking or scrolling on another display's bar switched the focused one and moved the pointer there. A display's current workspace without the focus now shows in a quieter color.
+
 ## v0.12.0 (2026-11-30)
 
 kuma-shell 0.12.0

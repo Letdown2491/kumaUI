@@ -44,6 +44,13 @@ functions (unit-tested) separate from the process spawns.
   source has no reading). Without the socket the 500ms poll takes over.
   Brightness (sysfs, no process) keeps 500ms in a pass of its own, and the
   recorder scan runs every 2s, or every 1s while one is recording.
+- Update 2026-11-30, the sound devices: while quick settings is open, it no
+  longer lists them every 2s (#166). The same socket says when a device
+  comes or goes or the default changes, but a volume change does not count.
+  `wpctl` reads the list 250ms after such a hint and once more 2s after that.
+  It also reads the list on opening, after each choice, 2s after a read that
+  failed or could not be used, and on a 30s check. Without the socket, the 2s
+  poll takes over.
 - Update 2026-11-29, the battery notifier: its `udevadm monitor` is gone.
   `uevent.rs` listens to the kernel's uevents on a netlink socket.
 - Update 2026-11-29, the Bluetooth slice: it no longer polls, and the

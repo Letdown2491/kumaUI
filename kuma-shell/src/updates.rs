@@ -1,10 +1,19 @@
-//! The system updates chip's state: what `kuma update --check` reports
-//! about the locked base's movement, checked at boot and then on a
-//! long cadence (a check is one round-trip to the registry, or to
-//! Fedora's repos for a composed base's kernel; no pull, no build),
-//! plus the parse into per-package rows the panel lists.
+//! The system updates chip's state. Two questions, asked of `kuma` at
+//! boot and then on a long cadence, each with its own answer and its
+//! own action (#163):
+//!
+//! - **kumaOS releases:** `kuma upgrade --check --json` compares this
+//!   computer with the published release, and `kuma upgrade --yes`
+//!   installs it.
+//! - **Fedora updates:** `kuma update --check --json` lists the moved
+//!   packages, and `kuma update --yes` builds them into a new image on
+//!   this computer. On a computer that runs the published image, that
+//!   build moves it off the published image, so the panel asks first.
+//!
+//! Neither check pulls or builds anything. Both actions run under
+//! `pkexec`, so the shell's polkit agent asks for the password.
 
-use std::io::{BufRead, BufReader};
+use std::io::{BufRead, BufReader, Read};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -18,8 +27,17 @@ use serde::Deserialize;
 /// Check at boot, then every four hours: the check costs a network
 /// round-trip, and packages do not move faster than that.
 const POLL: Duration = Duration::from_secs(4 * 60 * 60);
-/// A check's budget: a slow registry counts as a failure, not a hang.
+/// The Fedora check's budget: a slow registry counts as a failure, not
+/// a hang.
 const CHECK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// The release check reads one manifest (kuma bounds that read at 60
+/// seconds); the rest is local.
+const RELEASE_TIMEOUT: Duration = Duration::from_secs(3 * 60);
+/// An action pulls, and for Fedora updates also builds: generous by
+/// design.
+const APPLY_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// How much of an action's stdout is kept for its closing document.
+const STDOUT_CAP: usize = 1 << 20;
 
 /// One moved package, as `kuma update --check --json` reports it.
 #[derive(Clone, Debug, PartialEq)]
@@ -30,82 +48,235 @@ pub struct PackageUpdate {
     pub severity: Option<String>,
 }
 
-/// One check's result: the list is empty when the base is current.
+/// One Fedora check's result: the list is empty when nothing moved.
 #[derive(Debug, PartialEq)]
 pub struct CheckResult {
     pub updates: Vec<PackageUpdate>,
     pub security: u32,
 }
 
-#[derive(Default)]
+/// Which of the panel's two actions.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Job {
+    Release,
+    Fedora,
+}
+
+impl Job {
+    fn name(self) -> &'static str {
+        match self {
+            Job::Release => "release",
+            Job::Fedora => "fedora",
+        }
+    }
+
+    fn args(self) -> [&'static str; 3] {
+        match self {
+            Job::Release => ["kuma", "upgrade", "--yes"],
+            Job::Fedora => ["kuma", "update", "--yes"],
+        }
+    }
+}
+
+/// Where this computer's system comes from, as kuma's release check
+/// names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Lane {
+    /// The published image: a release is a download.
+    Fetch,
+    /// Built on this computer: a release is built here, with this
+    /// computer's own setup added.
+    Delta,
+}
+
+/// kuma's verdict on the release.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReleaseStatus {
+    Current,
+    Behind,
+    /// Built here with no record of a release: kuma cannot compare.
+    Unknown,
+}
+
+/// What `kuma upgrade --check --json` said.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ReleaseCheck {
+    pub lane: Lane,
+    pub status: ReleaseStatus,
+    /// The version this computer runs, when its image carries one.
+    pub running: Option<String>,
+    /// The published release's version, when its image carries one.
+    pub latest: Option<String>,
+}
+
+/// The release check's answer, including "there is nothing to check":
+/// a computer with no desktop, or a desktop with no published image.
+#[derive(Debug, PartialEq)]
+enum ReleaseAnswer {
+    Checked(ReleaseCheck),
+    NotOffered,
+}
+
+/// How an action ended. Cancellation is its own outcome because a
+/// dismissed or denied polkit dialog never ran anything: the system is
+/// untouched, and "the update failed" would be a lie. Nothing new is
+/// its own outcome too: kuma succeeded, staged nothing, and a restart
+/// would do nothing.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ApplyOutcome {
+    Staged { version: Option<String> },
+    NothingNew,
+    Cancelled,
+    Failed(String),
+}
+
+/// Something is installed and waits for the restart.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Staged {
+    pub job: Job,
+    pub version: Option<String>,
+}
+
 pub struct UpdatesState {
-    /// What moved at the last successful check, empty until it lands.
+    /// What moved at the last successful Fedora check, empty until it
+    /// lands.
     pub updates: Vec<PackageUpdate>,
     /// How many of them carry a security flag, for the chip's tint.
     pub security: u32,
-    /// The last check failed: the old list stays on the bar, dimmed.
+    /// The last Fedora check failed: the old list stays, dimmed.
     pub stale: bool,
+    /// The last Fedora check's error, in kuma's words.
+    pub check_error: Option<String>,
+    /// The last release check's answer, kept when a later one fails.
+    pub release: Option<ReleaseCheck>,
+    /// The last release check's error, in kuma's words.
+    pub release_error: Option<String>,
+    /// False once kuma says this computer has no published release to
+    /// follow: the panel then shows Fedora updates alone.
+    pub releases_offered: bool,
     pub checked_at: Option<Instant>,
     pub checking: bool,
-    /// An apply is running: the panel's button is down.
-    pub applying: bool,
-    /// The apply's live position: the newest step line the build has
-    /// printed, a poll behind the pipe. The panel prefers it over the
-    /// generic wording, so a slow build says which step it is on.
+    /// The action that is running, if any. Only one runs at a time.
+    pub applying: Option<Job>,
+    /// The action's live position: the newest step line it printed, a
+    /// poll behind the pipe.
     pub progress: Option<String>,
-    /// The system refused the staged reboot.
+    /// The system refused the restart.
     pub reboot_refused: bool,
     /// Whether `kuma` was found on this system. False until the boot
     /// probe lands; the chip, its checks, and its panel are kumaOS
     /// machinery, and on a stock distro there is nothing to drive.
     pub available: bool,
-    /// The last apply's outcome, kept until the next one starts. Staged
-    /// means the result is waiting for the next reboot.
-    pub applied: Option<ApplyOutcome>,
+    /// What waits for the restart. It survives a shell restart (see the
+    /// state file below) and ends with the reboot.
+    pub staged: Option<Staged>,
+    /// The last action's other outcomes (nothing new, cancelled,
+    /// failed), kept until the next action starts.
+    pub outcome: Option<(Job, ApplyOutcome)>,
 }
 
-/// How an apply ended. Cancellation is its own outcome because a
-/// dismissed or denied polkit dialog never ran anything: the base is
-/// untouched, and "the update failed" would be a lie.
-#[derive(Clone, Debug, PartialEq)]
-pub enum ApplyOutcome {
-    Staged,
-    Cancelled,
-    Failed(String),
+impl Default for UpdatesState {
+    fn default() -> Self {
+        Self {
+            updates: Vec::new(),
+            security: 0,
+            stale: false,
+            check_error: None,
+            release: None,
+            release_error: None,
+            releases_offered: true,
+            checked_at: None,
+            checking: false,
+            applying: None,
+            progress: None,
+            reboot_refused: false,
+            available: false,
+            staged: None,
+            outcome: None,
+        }
+    }
 }
 
 impl UpdatesState {
-    /// One check: a bounded run of `kuma update --check --json` off the
-    /// foreground, the JSON parsed into rows. A failure keeps the last
-    /// list and marks it stale; the chip dims instead of vanishing.
+    /// A newer kumaOS release is published.
+    pub fn release_behind(&self) -> bool {
+        self.releases_offered
+            && self
+                .release
+                .as_ref()
+                .is_some_and(|release| release.status == ReleaseStatus::Behind)
+    }
+
+    /// Where this computer's system comes from, if the release check
+    /// has said.
+    pub fn lane(&self) -> Option<Lane> {
+        self.release.as_ref().map(|release| release.lane)
+    }
+
+    /// Whether installing Fedora updates needs a warning first: it does
+    /// unless kuma said this computer is already built here, or that no
+    /// published image exists for it. Unknown asks too, because the
+    /// move off the published image is the one that is hard to undo.
+    pub fn fedora_needs_confirm(&self) -> bool {
+        self.releases_offered && self.lane() != Some(Lane::Delta)
+    }
+
+    /// Both checks, one after the other, off the foreground: each
+    /// bounded, each keeping its last answer when it fails.
     fn check(&mut self, cx: &mut Context<Self>) {
         if self.checking || !self.available {
             return;
         }
         self.checking = true;
         cx.notify();
+        let ask_release = self.releases_offered;
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { check_updates() }).await;
+            let (fedora, release) = cx
+                .background_spawn(async move {
+                    let fedora = check_updates();
+                    let release = ask_release.then(check_release);
+                    (fedora, release)
+                })
+                .await;
             let _ = this.update(cx, |state, cx| {
                 state.checking = false;
-                match result {
+                state.checked_at = Some(Instant::now());
+                match fedora {
                     Ok(fresh) => {
                         state.updates = fresh.updates;
                         state.security = fresh.security;
                         state.stale = false;
-                        state.checked_at = Some(Instant::now());
-                        // a current base retires the staged flag: the
-                        // staged result was either applied by the
-                        // reboot or superseded, and either way there
-                        // is nothing waiting on the user anymore
-                        if state.updates.is_empty() {
-                            state.applied = None;
+                        state.check_error = None;
+                        // nothing moved retires a staged Fedora update:
+                        // the check compares the running system, so an
+                        // empty list means the restart already applied it
+                        if state.updates.is_empty()
+                            && state.staged.as_ref().is_some_and(|s| s.job == Job::Fedora)
+                        {
+                            state.staged = None;
                             clear_staged();
                         }
                     }
                     Err(err) => {
                         warn!("updates check failed: {err}");
                         state.stale = true;
+                        state.check_error = Some(err);
+                    }
+                }
+                match release {
+                    None => {}
+                    Some(Ok(ReleaseAnswer::Checked(release))) => {
+                        state.release = Some(release);
+                        state.release_error = None;
+                    }
+                    Some(Ok(ReleaseAnswer::NotOffered)) => {
+                        state.releases_offered = false;
+                        state.release = None;
+                        state.release_error = None;
+                    }
+                    Some(Err(err)) => {
+                        warn!("release check failed: {err}");
+                        state.release_error = Some(err);
                     }
                 }
                 cx.notify();
@@ -114,16 +285,15 @@ impl UpdatesState {
         .detach();
     }
 
-    /// Stage the update, then re-check so the panel reflects the moved
-    /// lock. The button is down while it builds; the polkit agent
-    /// (this shell's lock dialog) carries the password prompt, and the
-    /// build's own step lines stream into the panel while it works.
-    pub fn apply(&mut self, cx: &mut Context<Self>) {
-        if self.applying {
+    /// Run one action, then check again so the panel shows where things
+    /// stand. Its step lines stream into the panel while it works; the
+    /// polkit agent (this shell's password card) asks for the password.
+    pub fn apply(&mut self, job: Job, cx: &mut Context<Self>) {
+        if self.applying.is_some() || self.staged.is_some() {
             return;
         }
-        self.applying = true;
-        self.applied = None;
+        self.applying = Some(job);
+        self.outcome = None;
         self.progress = None;
         self.reboot_refused = false;
         cx.notify();
@@ -132,10 +302,10 @@ impl UpdatesState {
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
         cx.spawn(async move |this, cx| {
-            let handle = cx.background_spawn(async move { apply_updates(watch, flag) });
-            // the build's position rides a shared line and a small
-            // poll: the entity only moves on the foreground executor,
-            // and a seven-tenths cadence is cheap next to a build
+            let handle = cx.background_spawn(async move { run_action(job, watch, flag) });
+            // the position rides a shared line and a small poll: the
+            // entity only moves on the foreground executor, and a
+            // seven-tenths cadence is cheap next to a build
             loop {
                 cx.background_executor().timer(Duration::from_millis(700)).await;
                 if done.load(Ordering::Relaxed) {
@@ -151,16 +321,15 @@ impl UpdatesState {
             }
             let result = handle.await;
             let _ = this.update(cx, |state, cx| {
-                state.applying = false;
+                state.applying = None;
                 state.progress = None;
-                state.applied = Some(result.clone());
-                if result == ApplyOutcome::Staged {
-                    persist_staged();
-                } else if read_staged().is_some_and(|id| id == boot_id()) {
-                    // a failed retry does not unstage the last good
-                    // result: the file still vouches for it, so the
-                    // panel keeps saying staged
-                    state.applied = Some(ApplyOutcome::Staged);
+                match result {
+                    ApplyOutcome::Staged { version } => {
+                        let staged = Staged { job, version };
+                        persist_staged(&staged);
+                        state.staged = Some(staged);
+                    }
+                    other => state.outcome = Some((job, other)),
                 }
                 state.check(cx);
                 cx.notify();
@@ -169,9 +338,8 @@ impl UpdatesState {
         .detach();
     }
 
-    /// Apply what is staged: one click, one reboot. The staging is
-    /// done, so this is not an update step; if the system refuses it,
-    /// the panel says so and the staged result still stands.
+    /// Use what is staged: one click, one reboot. If the system refuses
+    /// it, the panel says so and the staged result still stands.
     pub fn restart(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let ok = cx
@@ -194,103 +362,136 @@ impl UpdatesState {
     }
 }
 
-/// Run the check to completion. Blocking by design: the caller runs it
-/// inside `background_spawn`, and `timeout` bounds the wait.
-fn check_updates() -> Result<CheckResult, String> {
+/// Run a kuma check to completion and return its document. Blocking by
+/// design: the caller runs it inside `background_spawn`, and `timeout`
+/// bounds the wait. kuma prints one JSON document even when it fails
+/// (`{"ok":false,"error":...}`), so its own words reach the panel.
+fn run_check(args: &[&str], limit: Duration) -> Result<serde_json::Value, String> {
+    // a check must never reach a password question: see never_asks
+    let path = never_asks()?;
     let output = Command::new("timeout")
-        .args([
-            &format!("{}", CHECK_TIMEOUT.as_secs()),
-            "kuma",
-            "update",
-            "--check",
-            "--json",
-        ])
-        .stderr(std::process::Stdio::null())
-        .output()
-        .map_err(|err| format!("spawn failed: {err}"))?;
-    if !output.status.success() {
-        return Err(format!("exited {}", output.status));
-    }
-    let text = String::from_utf8_lossy(&output.stdout);
-    parse_check(&text)
-}
-
-/// Stage the update: `pkexec` hands the password prompt to the polkit
-/// agent (this shell's lock dialog), and `kuma update --yes` pulls,
-/// rebuilds, and stages for the next reboot. An image build is not a
-/// bounded wait: the timeout is generous by design.
-/// Run the apply: `pkexec kuma update` under the generous timeout,
-/// with the build's step lines sipped off its stderr by a reader
-/// thread (podman numbers its steps, `COMMIT` closes the build, and
-/// the post-build staging speaks in dashes). A seven-tenths poll on
-/// the far side lifts the newest line into the panel.
-fn apply_updates(watch: Arc<Mutex<Option<String>>>, done: Arc<AtomicBool>) -> ApplyOutcome {
-    let mut child = match Command::new("timeout")
-        .args(["3600", "pkexec", "kuma", "update", "--yes", "--json"])
-        .stdout(Stdio::piped())
+        .arg(limit.as_secs().to_string())
+        .args(args)
+        .env("PATH", path)
+        .stdin(Stdio::null())
         .stderr(Stdio::piped())
-        .spawn()
-    {
-        Ok(child) => child,
-        Err(err) => {
-            done.store(true, Ordering::Relaxed);
-            return ApplyOutcome::Failed(format!("spawn failed: {err}"));
-        }
-    };
-    // kuma's stdout carries the JSON report at the end; the pipe must
-    // drain or the writer blocks, so a quiet thread swallows it
-    if let Some(stdout) = child.stdout.take() {
-        std::thread::spawn(move || {
-            let _ = BufReader::new(stdout).lines().count();
-        });
-    }
-    if let Some(stderr) = child.stderr.take() {
-        std::thread::spawn(move || {
-            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
-                let line = line.trim_end();
-                let keep = line.starts_with("STEP ")
-                    || line.starts_with("COMMIT")
-                    || line.starts_with("--> ")
-                    || line.starts_with("Staging")
-                    || line.starts_with("Queued ");
-                if keep {
-                    // the reader caps the line so a \\r-refreshing
-                    // progress bar cannot pile the whole stream into
-                    // one shared string
-                    let capped: String = line.chars().take(160).collect();
-                    if let Ok(mut guard) = watch.lock() {
-                        *guard = Some(capped);
-                    }
-                }
-            }
-        });
-    }
-    let outcome = match child.wait() {
-        Ok(status) => match status.code() {
-            Some(0) => ApplyOutcome::Staged,
-            // pkexec's own code for a dismissed auth dialog (126) and
-            // for an authorization it could not obtain (127): the
-            // update never started, so there is nothing failed to report
-            Some(126) | Some(127) => ApplyOutcome::Cancelled,
-            code => ApplyOutcome::Failed(format!(
-                "kuma update exited {}",
-                code.map(|c| c.to_string())
-                    .unwrap_or_else(|| "from a signal".into())
-            )),
-        },
-        Err(err) => ApplyOutcome::Failed(format!("spawn failed: {err}")),
-    };
-    done.store(true, Ordering::Relaxed);
-    outcome
+        .output()
+        .map_err(|err| format!("could not run kuma: {err}"))?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    document(output.status.code(), &stdout, &stderr)
 }
 
-/// The check's JSON into rows. `ok: false` or a missing `updates`
-/// object reads as a failure; an empty `moved` list is a current base.
-fn parse_check(text: &str) -> Result<CheckResult, String> {
+/// The real `sudo`, which the stand-in below runs.
+const SUDO: &str = "/usr/bin/sudo";
+
+/// A PATH for the checks whose first entry is a `sudo` that never asks
+/// for a password. kuma's release check runs `sudo` for things it only
+/// reads (kumaOS#150), and with no terminal, `sudo` still asks PAM for a
+/// password and fails: faillock counts every such check as a failed
+/// login. `sudo -n` fails before asking, and counts nothing. Where sudo
+/// needs no password, the check still works; once kuma stops using sudo
+/// for checks, the stand-in goes unused. The actions run through pkexec
+/// as root and never see it.
+fn never_asks() -> Result<std::ffi::OsString, String> {
+    static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
+    let dir = DIR
+        .get_or_init(|| {
+            let runtime = std::env::var_os("XDG_RUNTIME_DIR")
+                .filter(|dir| !dir.is_empty())
+                .ok_or_else(|| "XDG_RUNTIME_DIR is not set, so kuma could not be checked safely".to_string())?;
+            let dir = PathBuf::from(runtime).join("kuma-shell").join("never-asks");
+            write_stand_in(&dir, SUDO).map_err(|err| format!("could not prepare the check: {err}"))?;
+            Ok(dir)
+        })
+        .clone()?;
+    let mut path = dir.into_os_string();
+    if let Some(rest) = std::env::var_os("PATH").filter(|rest| !rest.is_empty()) {
+        path.push(":");
+        path.push(rest);
+    }
+    Ok(path)
+}
+
+/// The stand-in `sudo`: the real one, told never to ask.
+fn stand_in(real: &str) -> String {
+    format!("#!/bin/sh\n# kuma-shell's checks must never ask for a password\nexec {real} -n \"$@\"\n")
+}
+
+fn write_stand_in(dir: &std::path::Path, real: &str) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    let file = dir.join("sudo");
+    kuma_platform::files::write_atomic(&file, stand_in(real).as_bytes())?;
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700))
+}
+
+/// A finished kuma run's document, or the best words for why there is
+/// none.
+fn document(code: Option<i32>, stdout: &str, stderr: &str) -> Result<serde_json::Value, String> {
+    if let Ok(doc) = serde_json::from_str::<serde_json::Value>(stdout.trim()) {
+        if doc.get("ok").and_then(|ok| ok.as_bool()) == Some(false) {
+            let error = doc
+                .get("error")
+                .and_then(|error| error.as_str())
+                .unwrap_or("kuma reported a failure without saying why");
+            return Err(clip(error));
+        }
+        if code == Some(0) {
+            return Ok(doc);
+        }
+    }
+    Err(match code {
+        Some(124) => "kuma took too long and was stopped".to_string(),
+        _ => last_line(stderr).map(clip).unwrap_or_else(|| match code {
+            Some(code) => format!("kuma exited {code}"),
+            None => "kuma was stopped by a signal".to_string(),
+        }),
+    })
+}
+
+/// The last line with words on it: where tools put the reason.
+fn last_line(text: &str) -> Option<&str> {
+    text.lines().map(str::trim).rfind(|line| !line.is_empty())
+}
+
+/// Errors land in a small panel: keep them to a few lines.
+fn clip(text: &str) -> String {
+    const MAX: usize = 400;
+    let text = text.trim();
+    if text.chars().count() <= MAX {
+        return text.to_string();
+    }
+    let mut short: String = text.chars().take(MAX).collect();
+    short.push_str("...");
+    short
+}
+
+fn check_updates() -> Result<CheckResult, String> {
+    let doc = run_check(&["kuma", "update", "--check", "--json"], CHECK_TIMEOUT)?;
+    parse_check(&doc)
+}
+
+fn check_release() -> Result<ReleaseAnswer, String> {
+    match run_check(&["kuma", "upgrade", "--check", "--json"], RELEASE_TIMEOUT) {
+        Ok(doc) => parse_release(&doc).map(ReleaseAnswer::Checked),
+        Err(err) if no_release_for_this_computer(&err) => Ok(ReleaseAnswer::NotOffered),
+        Err(err) => Err(err),
+    }
+}
+
+/// kuma refuses the release check when no published image exists for
+/// this computer (no desktop, or a desktop without a published tier).
+/// That is not a failure to show: it means the panel has one section.
+fn no_release_for_this_computer(error: &str) -> bool {
+    error.contains("no release to upgrade to")
+}
+
+/// The Fedora check's document into rows. A missing `updates` object
+/// reads as a failure; an empty `moved` list means nothing moved.
+fn parse_check(doc: &serde_json::Value) -> Result<CheckResult, String> {
     #[derive(Deserialize)]
     struct CheckJson {
-        #[serde(default)]
-        ok: bool,
         updates: Option<UpdatesJson>,
     }
     #[derive(Deserialize)]
@@ -310,12 +511,10 @@ fn parse_check(text: &str) -> Result<CheckResult, String> {
         severity: Option<String>,
     }
 
-    let json: CheckJson =
-        serde_json::from_str(text).map_err(|err| format!("unparseable json: {err}"))?;
-    let updates = match json.updates {
-        Some(updates) if json.ok => updates,
-        _ => return Err("the check did not succeed".to_string()),
-    };
+    let json = CheckJson::deserialize(doc).map_err(|err| format!("kuma's answer did not parse: {err}"))?;
+    let updates = json
+        .updates
+        .ok_or_else(|| "kuma's answer had no updates in it".to_string())?;
     Ok(CheckResult {
         updates: updates
             .moved
@@ -331,6 +530,151 @@ fn parse_check(text: &str) -> Result<CheckResult, String> {
     })
 }
 
+/// The release check's document. `status` tells "behind" from "can't
+/// tell", which `current: false` alone does not.
+fn parse_release(doc: &serde_json::Value) -> Result<ReleaseCheck, String> {
+    #[derive(Deserialize)]
+    struct ReleaseJson {
+        lane: String,
+        status: String,
+        #[serde(default)]
+        running: Versioned,
+        #[serde(default)]
+        release: Versioned,
+    }
+    #[derive(Deserialize, Default)]
+    struct Versioned {
+        version: Option<String>,
+    }
+
+    let json =
+        ReleaseJson::deserialize(doc).map_err(|err| format!("kuma's answer did not parse: {err}"))?;
+    let lane = match json.lane.as_str() {
+        "fetch" => Lane::Fetch,
+        "delta" => Lane::Delta,
+        other => return Err(format!("kuma named a lane this shell does not know: {other}")),
+    };
+    let status = match json.status.as_str() {
+        "current" => ReleaseStatus::Current,
+        "behind" => ReleaseStatus::Behind,
+        // anything newer kuma adds is a reason to say "can't tell", the
+        // one verdict that claims nothing
+        _ => ReleaseStatus::Unknown,
+    };
+    Ok(ReleaseCheck {
+        lane,
+        status,
+        running: json.running.version,
+        latest: json.release.version,
+    })
+}
+
+/// Run one action under `pkexec` and the generous timeout. Its step
+/// lines are sipped off stderr by a reader thread (podman numbers its
+/// steps, `COMMIT` closes the build, bootc says what it fetches, and
+/// kuma's own staging speaks in dashes); stdout carries the closing
+/// document that says whether anything was staged.
+fn run_action(job: Job, watch: Arc<Mutex<Option<String>>>, done: Arc<AtomicBool>) -> ApplyOutcome {
+    let mut child = match Command::new("timeout")
+        .arg(APPLY_TIMEOUT.as_secs().to_string())
+        .arg("pkexec")
+        .args(job.args())
+        .arg("--json")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(err) => {
+            done.store(true, Ordering::Relaxed);
+            return ApplyOutcome::Failed(format!("could not run kuma: {err}"));
+        }
+    };
+    // stdout must drain or the writer blocks; the document is at its end
+    let stdout = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            let mut kept = Vec::new();
+            let mut stdout = stdout;
+            let _ = (&mut stdout).take(STDOUT_CAP as u64).read_to_end(&mut kept);
+            // past the cap, keep draining so kuma never blocks on a full pipe
+            let _ = std::io::copy(&mut stdout, &mut std::io::sink());
+            String::from_utf8_lossy(&kept).into_owned()
+        })
+    });
+    let last_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+    let stderr = child.stderr.take().map(|stderr| {
+        let last_err = last_err.clone();
+        std::thread::spawn(move || {
+            for line in BufReader::new(stderr).lines().map_while(Result::ok) {
+                let line = line.trim_end();
+                if line.trim().is_empty() {
+                    continue;
+                }
+                // the reader caps each line so a \r-refreshing progress
+                // bar cannot pile the whole stream into one string
+                let capped: String = line.chars().take(400).collect();
+                if is_step(line) {
+                    if let Ok(mut guard) = watch.lock() {
+                        *guard = Some(capped.chars().take(160).collect());
+                    }
+                }
+                if let Ok(mut guard) = last_err.lock() {
+                    *guard = Some(capped);
+                }
+            }
+        })
+    });
+    let code = match child.wait() {
+        Ok(status) => status.code(),
+        Err(err) => {
+            done.store(true, Ordering::Relaxed);
+            return ApplyOutcome::Failed(format!("could not wait for kuma: {err}"));
+        }
+    };
+    let stdout = stdout.and_then(|reader| reader.join().ok()).unwrap_or_default();
+    if let Some(reader) = stderr {
+        let _ = reader.join();
+    }
+    let last_err = last_err.lock().ok().and_then(|guard| guard.clone()).unwrap_or_default();
+    done.store(true, Ordering::Relaxed);
+    action_outcome(code, &stdout, &last_err)
+}
+
+/// The step lines worth showing while an action runs.
+fn is_step(line: &str) -> bool {
+    line.starts_with("STEP ")
+        || line.starts_with("COMMIT")
+        || line.starts_with("--> ")
+        || line.starts_with("Staging")
+        || line.starts_with("Queued ")
+        || line.starts_with("Fetching")
+}
+
+/// What a finished action means. pkexec's own codes for a dismissed
+/// dialog (126) and an authorization it could not get (127) mean the
+/// action never started. Otherwise kuma's document decides: staged,
+/// nothing new, or its error.
+fn action_outcome(code: Option<i32>, stdout: &str, stderr: &str) -> ApplyOutcome {
+    if matches!(code, Some(126) | Some(127)) {
+        return ApplyOutcome::Cancelled;
+    }
+    match document(code, stdout, stderr) {
+        Ok(doc) => {
+            if doc.get("staged").and_then(|staged| staged.as_bool()) == Some(true) {
+                let version = doc
+                    .get("version")
+                    .and_then(|version| version.as_str())
+                    .map(str::to_string);
+                ApplyOutcome::Staged { version }
+            } else {
+                ApplyOutcome::NothingNew
+            }
+        }
+        Err(err) => ApplyOutcome::Failed(err),
+    }
+}
+
 /// Whether this system has `kuma` at all: the widget is built for
 /// kumaOS, and a stock distro has nothing for it to drive. Set once by
 /// the boot probe; everything that renders the widget asks here, since
@@ -342,7 +686,7 @@ pub fn kuma_available() -> bool {
 }
 
 /// The capability test: does `kuma` exist on PATH? The checks and the
-/// apply both invoke it bare, so its presence under the same
+/// actions both invoke it bare, so its presence under the same
 /// environment is the whole test; there is no deeper "am I on kumaOS"
 /// mark worth chasing.
 fn detect_kuma() -> bool {
@@ -354,14 +698,12 @@ fn detect_kuma() -> bool {
 }
 
 // the staged flag: one small state file beside config.toml, because a
-// shell restart must not lie about a staged result. The chip and the
-// panel read `applied`, and that lived only in the old process's
-// memory: after a crash or a `systemctl --user restart kuma-shell`,
-// the panel went back to offering Update now on a base that was
-// already staged, and the user would run the whole build again. The
-// file carries the boot id of the apply; a reboot is precisely the
-// event that retires the flag, so a different boot id on load means
-// the stage is over and the check's own verdict takes over.
+// shell restart must not lie about a staged result. Without it, after a
+// crash or a `systemctl --user restart kuma-shell`, the panel went back
+// to offering the action that was already staged, and the user would
+// run it again. The file carries the boot id of the action; a reboot is
+// precisely the event that retires the flag, so a different boot id on
+// load means the stage is over and the checks speak for themselves.
 
 /// The state file's path: beside config.toml, same resolution.
 fn state_path() -> PathBuf {
@@ -379,34 +721,65 @@ fn boot_id() -> String {
         .unwrap_or_default()
 }
 
-/// The stored flag's boot id, if a staged result is on file.
-fn read_staged() -> Option<String> {
-    read_staged_at(&state_path())
-}
-
-fn read_staged_at(path: &PathBuf) -> Option<String> {
+/// The stored flag's boot id and what was staged, if a staged result is
+/// on file. A file from before #163 has no job: it was a Fedora update,
+/// the only action there was.
+fn read_staged_at(path: &PathBuf) -> Option<(String, Staged)> {
     #[derive(serde::Deserialize)]
     struct StagedState {
         staged: bool,
         #[serde(default)]
         boot_id: String,
+        #[serde(default)]
+        job: Option<String>,
+        #[serde(default)]
+        version: Option<String>,
     }
     let text = std::fs::read_to_string(path).ok()?;
     let state: StagedState = toml::from_str(&text).ok()?;
-    state.staged.then_some(state.boot_id)
+    let job = match state.job.as_deref() {
+        Some("release") => Job::Release,
+        _ => Job::Fedora,
+    };
+    state.staged.then_some((
+        state.boot_id,
+        Staged {
+            job,
+            version: state.version,
+        },
+    ))
 }
 
-/// Record that this boot's apply staged. Best effort: a failure to
-/// write costs the flag on the next restart, never the staging
+/// Record that this boot's action staged. Best effort: a failure to
+/// write costs the flag on the next shell restart, never the staging
 /// itself, so a warning is the whole complaint.
-fn persist_staged() {
-    persist_staged_at(&state_path(), &boot_id())
+fn persist_staged(staged: &Staged) {
+    persist_staged_at(&state_path(), &boot_id(), staged)
 }
 
-fn persist_staged_at(path: &PathBuf, boot: &str) {
-    let body = format!("staged = true\nboot_id = \"{boot}\"\n");
+fn persist_staged_at(path: &PathBuf, boot: &str, staged: &Staged) {
+    #[derive(serde::Serialize)]
+    struct StagedState<'a> {
+        staged: bool,
+        boot_id: &'a str,
+        job: &'a str,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        version: Option<&'a str>,
+    }
+    let body = match toml::to_string(&StagedState {
+        staged: true,
+        boot_id: boot,
+        job: staged.job.name(),
+        version: staged.version.as_deref(),
+    }) {
+        Ok(body) => body,
+        Err(err) => {
+            warn!("updates: could not write the staged flag: {err}");
+            return;
+        }
+    };
     // one atomic rename: a torn state file reads as no state, which
-    // would ask the user for a second build of the same stage
+    // would offer the same action a second time
     if let Err(err) = kuma_platform::files::write_atomic(path, body.as_bytes()) {
         warn!("updates: could not persist the staged flag: {err}");
     }
@@ -426,35 +799,33 @@ fn clear_staged_at(path: &PathBuf) {
 
 /// What a stored flag means for this boot: the same boot keeps the
 /// stage alive, any other answer (no file, other boot) restores
-/// nothing and lets the check's own verdict speak. An unknown current
-/// boot id (no /proc) never matches, so the flag retires instead of
-/// sticking forever.
-fn restore_decision(stored: Option<String>, current: &str) -> Option<ApplyOutcome> {
+/// nothing and lets the checks speak. An unknown current boot id (no
+/// /proc) never matches, so the flag retires instead of sticking
+/// forever.
+fn restore_decision(stored: Option<(String, Staged)>, current: &str) -> Option<Staged> {
     if current.is_empty() {
         return None;
     }
     stored
-        .filter(|id| id == current)
-        .map(|_| ApplyOutcome::Staged)
+        .filter(|(id, _)| id == current)
+        .map(|(_, staged)| staged)
 }
 
-/// Wire the poller up: probe for `kuma`, and only on a hit run a check
-/// at boot and one per cadence. On a system without `kuma` the widget
-/// stays out of the bar and out of the scheduler entirely.
+/// Wire the poller up: probe for `kuma`, and only on a hit run the
+/// checks at boot and once per cadence. On a system without `kuma` the
+/// widget stays out of the bar and out of the scheduler entirely.
 pub fn run(state: &Entity<UpdatesState>, cx: &mut App) {
-    // restore a staged result from before the last process restart:
-    // same boot means the stage still stands (a crash, a reinstall,
-    // a service restart mid-session must not turn "staged, restart
-    // to apply" back into "Update now"), and a different boot means
-    // the machine did reboot, which is exactly the event that
-    // retires the flag
+    // restore a staged result from before the last shell restart: the
+    // same boot means it still waits for the restart, and a different
+    // boot means the computer did restart, which retires the flag
     state.update(cx, |state, cx| {
-        let stored = read_staged();
-        state.applied = restore_decision(stored.clone(), &boot_id());
-        if stored.is_some() && state.applied.is_none() {
+        let stored = read_staged_at(&state_path());
+        let had = stored.is_some();
+        state.staged = restore_decision(stored, &boot_id());
+        if had && state.staged.is_none() {
             clear_staged();
         }
-        if state.applied.is_some() {
+        if state.staged.is_some() {
             cx.notify();
         }
     });
@@ -489,6 +860,10 @@ pub fn run(state: &Entity<UpdatesState>, cx: &mut App) {
 mod tests {
     use super::*;
 
+    fn doc(text: &str) -> serde_json::Value {
+        serde_json::from_str(text).unwrap()
+    }
+
     #[test]
     fn the_real_check_json_parses() {
         // lifted from a live `kuma update --check --json`, trimmed
@@ -501,7 +876,7 @@ mod tests {
                 {"from":"1.16.13-1.fc44.x86_64","name":"bootc","severity":null,"to":"1.17.1-1.fc44.x86_64"}
               ],
               "security":1,"source":"machine"}}"#;
-        let result = parse_check(json).unwrap();
+        let result = parse_check(&doc(json)).unwrap();
         assert_eq!(result.updates.len(), 2);
         assert_eq!(result.security, 1);
         assert_eq!(result.updates[0].name, "libaom");
@@ -512,18 +887,168 @@ mod tests {
     #[test]
     fn a_current_base_moves_nothing() {
         let json = r#"{"ok":true,"updates":{"checked":true,"moved":[],"security":0}}"#;
-        let result = parse_check(json).unwrap();
+        let result = parse_check(&doc(json)).unwrap();
         assert!(result.updates.is_empty());
         assert_eq!(result.security, 0);
     }
 
     #[test]
     fn an_unsuccessful_check_is_an_error_not_an_empty_list() {
-        // an empty list means "up to date"; a failed check means
+        // an empty list means "nothing moved"; a failed check means
         // nothing, and conflating them would hide a real batch
-        assert!(parse_check(r#"{"ok":false,"updates":{"moved":[],"security":0}}"#).is_err());
-        assert!(parse_check(r#"{"ok":true}"#).is_err());
-        assert!(parse_check("not json").is_err());
+        assert!(parse_check(&doc(r#"{"ok":true}"#)).is_err());
+        assert!(document(Some(1), r#"{"ok":false,"updates":{"moved":[],"security":0}}"#, "").is_err());
+        assert!(document(Some(0), "not json", "").is_err());
+    }
+
+    #[test]
+    fn a_failure_carries_kumas_own_words() {
+        // the document's error wins over the exit code
+        let out = r#"{"ok":false,"error":"podman pull quay.io/fedora/fedora-bootc:45: no such host"}"#;
+        assert_eq!(
+            document(Some(1), out, "Error: something").unwrap_err(),
+            "podman pull quay.io/fedora/fedora-bootc:45: no such host"
+        );
+        // no document: the last line of stderr, then the exit code
+        assert_eq!(
+            document(Some(1), "", "working...\nsudo: a terminal is required\n\n").unwrap_err(),
+            "sudo: a terminal is required"
+        );
+        assert_eq!(document(Some(3), "", "").unwrap_err(), "kuma exited 3");
+        assert_eq!(
+            document(Some(124), "", "half a build").unwrap_err(),
+            "kuma took too long and was stopped"
+        );
+        // a long error is clipped, not dropped
+        let long = format!(r#"{{"ok":false,"error":"{}"}}"#, "x".repeat(2000));
+        assert!(document(Some(1), &long, "").unwrap_err().len() < 500);
+    }
+
+    #[test]
+    fn the_stand_in_sudo_never_asks() {
+        // the stand-in passes -n and every argument through, unchanged;
+        // a script that prints its arguments plays the real sudo
+        let dir = std::env::temp_dir().join(format!("kuma-never-asks-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let real = dir.join("real-sudo");
+        std::fs::write(&real, "#!/bin/sh\nprintf '[%s]' \"$@\"\n").unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let real = real.to_str().unwrap();
+        let stand_in_dir = dir.join("never-asks");
+        write_stand_in(&stand_in_dir, real).unwrap();
+        // a program written a moment ago can be briefly "busy" while a
+        // parallel test starts a process, so try a few times
+        let run = || {
+            Command::new(stand_in_dir.join("sudo"))
+                .args(["bootc", "status", "--format", "json", "a b"])
+                .output()
+        };
+        let mut out = run();
+        for _ in 0..20 {
+            match &out {
+                Err(err) if err.raw_os_error() == Some(libc::ETXTBSY) => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                    out = run();
+                }
+                _ => break,
+            }
+        }
+        let out = out.unwrap();
+        assert_eq!(String::from_utf8_lossy(&out.stdout), "[-n][bootc][status][--format][json][a b]");
+        // written again on the next start, over the old one
+        write_stand_in(&stand_in_dir, real).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!(stand_in(SUDO).contains("exec /usr/bin/sudo -n \"$@\""));
+    }
+
+    #[test]
+    fn the_release_check_parses_each_lane_and_verdict() {
+        // lifted from a live `kuma upgrade --check --json` on a computer
+        // built here, then varied
+        let delta = r#"{"actions":[],"check":true,"current":true,"lane":"delta","ok":true,
+            "origin":"ghcr.io/letdown2491/kuma:niri",
+            "release":{"digest":"sha256:daab","version":"45.9.0"},
+            "running":{"digest":"sha256:7fc2","version":"45.9.0"},"status":"current"}"#;
+        assert_eq!(
+            parse_release(&doc(delta)).unwrap(),
+            ReleaseCheck {
+                lane: Lane::Delta,
+                status: ReleaseStatus::Current,
+                running: Some("45.9.0".into()),
+                latest: Some("45.9.0".into()),
+            }
+        );
+        let fetch = r#"{"check":true,"current":false,"lane":"fetch","ok":true,
+            "release":{"digest":"sha256:1","version":"45.10.0"},
+            "running":{"digest":"sha256:2","version":"45.9.0"},"status":"behind"}"#;
+        let fetch = parse_release(&doc(fetch)).unwrap();
+        assert_eq!((fetch.lane, fetch.status), (Lane::Fetch, ReleaseStatus::Behind));
+        assert_eq!(fetch.latest.as_deref(), Some("45.10.0"));
+        let unknown = r#"{"lane":"delta","status":"unknown","release":{"version":null},"running":{}}"#;
+        let unknown = parse_release(&doc(unknown)).unwrap();
+        assert_eq!(unknown.status, ReleaseStatus::Unknown);
+        assert_eq!(unknown.latest, None);
+        // a verdict this shell does not know claims nothing
+        let newer = r#"{"lane":"fetch","status":"sideways"}"#;
+        assert_eq!(parse_release(&doc(newer)).unwrap().status, ReleaseStatus::Unknown);
+        assert!(parse_release(&doc(r#"{"lane":"teleport","status":"current"}"#)).is_err());
+    }
+
+    #[test]
+    fn a_computer_without_a_published_release_is_not_an_error() {
+        // kuma's exact words for a computer with no desktop
+        let err = "a headless machine has no release to upgrade to: no published image tier \
+                   exists for it. `kuma update` rebuilds from the declaration.";
+        assert!(no_release_for_this_computer(err));
+        assert!(!no_release_for_this_computer("skopeo inspect exited with 1: timeout"));
+    }
+
+    #[test]
+    fn an_action_says_whether_a_restart_would_do_anything() {
+        // `kuma upgrade --yes --json` with something staged
+        let staged = r#"{"ok":true,"staged":true,"version":"45.10.0","digest":"sha256:1","actions":[]}"#;
+        assert_eq!(
+            action_outcome(Some(0), staged, ""),
+            ApplyOutcome::Staged { version: Some("45.10.0".into()) }
+        );
+        // `kuma update --yes --json` that built the same image
+        let same = r#"{"ok":true,"staged":false,"up_to_date":true,"tag":"latest","actions":[]}"#;
+        assert_eq!(action_outcome(Some(0), same, ""), ApplyOutcome::NothingNew);
+        // `kuma upgrade --yes --json` with nothing newer
+        let current = r#"{"ok":true,"staged":false,"current":true,"origin":"x","actions":[]}"#;
+        assert_eq!(action_outcome(Some(0), current, ""), ApplyOutcome::NothingNew);
+        // a dismissed password card never ran anything
+        assert_eq!(action_outcome(Some(126), "", ""), ApplyOutcome::Cancelled);
+        assert_eq!(action_outcome(Some(127), "", ""), ApplyOutcome::Cancelled);
+        // a failure carries kuma's words
+        let failed = r#"{"ok":false,"error":"bootc upgrade exited with 1: signature rejected"}"#;
+        assert_eq!(
+            action_outcome(Some(1), failed, "Error: bootc upgrade"),
+            ApplyOutcome::Failed("bootc upgrade exited with 1: signature rejected".into())
+        );
+    }
+
+    #[test]
+    fn only_a_computer_built_here_skips_the_warning() {
+        let mut state = UpdatesState::default();
+        // not known yet: ask, since the move is hard to undo
+        assert!(state.fedora_needs_confirm());
+        let check = |lane| ReleaseCheck {
+            lane,
+            status: ReleaseStatus::Current,
+            running: None,
+            latest: None,
+        };
+        state.release = Some(check(Lane::Fetch));
+        assert!(state.fedora_needs_confirm());
+        state.release = Some(check(Lane::Delta));
+        assert!(!state.fedora_needs_confirm());
+        // no published image for this computer: nothing to move off
+        state.release = None;
+        state.releases_offered = false;
+        assert!(!state.fedora_needs_confirm());
     }
 
     #[test]
@@ -531,21 +1056,31 @@ mod tests {
         // no tempfile dependency, so the tests build their own path
         let path = std::env::temp_dir().join(format!("kuma-updates-flag-{}", std::process::id()));
         let _ = std::fs::remove_file(&path);
+        let release = Staged {
+            job: Job::Release,
+            version: Some("45.10.0".into()),
+        };
 
         // no file: nothing to restore
         assert_eq!(read_staged_at(&path), None);
         assert_eq!(restore_decision(read_staged_at(&path), "boot-a"), None);
 
-        // a staged result survives a process restart on the same boot
-        persist_staged_at(&path, "boot-a");
-        assert_eq!(read_staged_at(&path).as_deref(), Some("boot-a"));
+        // a staged result survives a shell restart on the same boot
+        persist_staged_at(&path, "boot-a", &release);
+        assert_eq!(restore_decision(read_staged_at(&path), "boot-a"), Some(release.clone()));
+
+        // a restart is the event that retires it
+        assert_eq!(restore_decision(read_staged_at(&path), "boot-b"), None);
+
+        // a file from before #163 was a Fedora update
+        std::fs::write(&path, "staged = true\nboot_id = \"boot-a\"\n").unwrap();
         assert_eq!(
             restore_decision(read_staged_at(&path), "boot-a"),
-            Some(ApplyOutcome::Staged)
+            Some(Staged {
+                job: Job::Fedora,
+                version: None
+            })
         );
-
-        // a reboot is the event that retires it
-        assert_eq!(restore_decision(read_staged_at(&path), "boot-b"), None);
 
         // junk in the file restores nothing and does not panic
         std::fs::write(&path, "staged = false\nboot_id = \"boot-a\"\n").unwrap();
@@ -564,7 +1099,11 @@ mod tests {
     fn an_unknown_boot_never_restores_the_flag() {
         // a stored flag plus no way to know this boot: the flag
         // retires, it does not stick forever
-        assert_eq!(restore_decision(Some(String::new()), ""), None);
-        assert_eq!(restore_decision(Some("boot-a".into()), ""), None);
+        let staged = Staged {
+            job: Job::Fedora,
+            version: None,
+        };
+        assert_eq!(restore_decision(Some((String::new(), staged.clone())), ""), None);
+        assert_eq!(restore_decision(Some(("boot-a".into(), staged)), ""), None);
     }
 }

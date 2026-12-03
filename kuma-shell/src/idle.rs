@@ -9,6 +9,8 @@
 //! playing, a download bar) counts as activity, which a screen-blanker
 //! polling input cannot see and exactly why the protocol exists.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
@@ -26,6 +28,7 @@ use wayland_protocols::ext::idle_notify::v1::client::{
     ext_idle_notifier_v1::ExtIdleNotifierV1,
 };
 
+use crate::keep_awake::KeepAwake;
 use crate::lock;
 use crate::settings::{IdleSettings, Settings};
 
@@ -44,42 +47,93 @@ pub enum IdleEvent {
     ScreenOff,
 }
 
-/// The watcher's version tag. A settings change bumps the counter and
-/// spawns a fresh watcher with the new timeouts; every watcher carries
-/// the value it was minted with and exits when the counter moves.
+/// The watcher's version tag. New timeouts bump the counter and spawn a
+/// fresh watcher, if any are on. Every watcher carries the value it was
+/// minted with and exits when the counter moves. So do its events: one
+/// still waiting by then is ignored.
 type Generation = Arc<AtomicU64>;
 
-/// Start the idle watcher against the current settings, and keep it on
-/// the settings' timeouts across changes. The Wayland connection lives
-/// on a plain thread (it touches no GUI state); what fires comes back
-/// through a channel to the main loop.
-pub fn run(settings: &Entity<Settings>, lock: &Entity<lock::LockState>, cx: &mut App) {
-    let (tx, rx) = unbounded::<IdleEvent>();
-    let generation: Generation = Arc::new(AtomicU64::new(0));
+/// In seconds. 0 is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Timeouts {
+    lock: u64,
+    screen_off: u64,
+}
 
-    spawn_watcher_with(0, settings.read(cx).idle, generation.clone(), tx.clone());
-
-    // A settings change re-mints the watcher. Comparing against the
-    // last applied value keeps an unrelated notification (the bar's
-    // volume, the wallpaper) from spawning threads for nothing.
-    cx.observe(settings, {
-        let generation = generation.clone();
-        let tx = tx.clone();
-        let applied = std::cell::Cell::new(settings.read(cx).idle);
-        move |settings: Entity<Settings>, cx: &mut App| {
-            let idle = settings.read(cx).idle;
-            if idle != applied.get() {
-                applied.set(idle);
-                let stamp = generation.fetch_add(1, Ordering::Relaxed) + 1;
-                spawn_watcher_with(stamp, idle, generation.clone(), tx.clone());
-            }
+impl Timeouts {
+    /// Keep awake turns both off, and leaves the settings alone.
+    fn new(idle: IdleSettings, awake: bool) -> Self {
+        if awake {
+            return Self::default();
         }
-    })
-    .detach();
+        Self { lock: idle.lock_timeout, screen_off: idle.screen_off_timeout }
+    }
+}
+
+/// The timeouts in use, and the watcher they belong to.
+#[derive(Default)]
+struct Clocks {
+    timeouts: Timeouts,
+    generation: Generation,
+}
+
+impl Clocks {
+    /// Retire the old watcher if the timeouts changed. The new one's
+    /// stamp, if it has anything to watch.
+    fn change(&mut self, timeouts: Timeouts) -> Option<u64> {
+        if timeouts == self.timeouts {
+            return None;
+        }
+        self.timeouts = timeouts;
+        let stamp = self.generation.fetch_add(1, Ordering::Relaxed) + 1;
+        (timeouts != Timeouts::default()).then_some(stamp)
+    }
+
+    fn is_current(&self, stamp: u64) -> bool {
+        self.generation.load(Ordering::Relaxed) == stamp
+    }
+}
+
+/// Start the idle watcher against the current settings, and keep it on
+/// the settings' timeouts across changes. Keep awake pauses it: a new
+/// watcher starts both clocks from zero when that ends, even if nobody
+/// is there, since the compositor counts from when it is asked.
+///
+/// The Wayland connection lives on a plain thread (it touches no GUI
+/// state); what fires comes back through a channel to the main loop.
+pub fn run(
+    settings: &Entity<Settings>,
+    lock: &Entity<lock::LockState>,
+    awake: &Entity<KeepAwake>,
+    cx: &mut App,
+) {
+    let (tx, rx) = unbounded::<(u64, IdleEvent)>();
+    let clocks = Rc::new(RefCell::new(Clocks::default()));
+
+    // Only a change to the timeouts in use starts a new watcher, so an
+    // unrelated setting, or an idle time changed during Keep awake, does
+    // not restart the clocks.
+    let update = {
+        let (settings, awake, clocks) = (settings.clone(), awake.clone(), clocks.clone());
+        Rc::new(move |cx: &App| {
+            let timeouts = Timeouts::new(settings.read(cx).idle, awake.read(cx).is_on());
+            let mut clocks = clocks.borrow_mut();
+            if let Some(stamp) = clocks.change(timeouts) {
+                spawn_watcher_with(stamp, timeouts, clocks.generation.clone(), tx.clone());
+            }
+        })
+    };
+    update(cx);
+    let on_settings = update.clone();
+    cx.observe(settings, move |_, cx: &mut App| on_settings(cx)).detach();
+    cx.observe(awake, move |_, cx: &mut App| update(cx)).detach();
 
     let lock = lock.clone();
     cx.spawn(async move |cx| {
-        while let Ok(event) = rx.recv().await {
+        while let Ok((stamp, event)) = rx.recv().await {
+            if !clocks.borrow().is_current(stamp) {
+                continue;
+            }
             cx.update(|cx| match event {
                 IdleEvent::Lock => lock::engage(&lock, cx),
                 IdleEvent::ScreenOff => cx
@@ -106,14 +160,14 @@ pub fn run(settings: &Entity<Settings>, lock: &Entity<lock::LockState>, cx: &mut
 
 fn spawn_watcher_with(
     stamp: u64,
-    idle: IdleSettings,
+    timeouts: Timeouts,
     generation: Generation,
-    tx: Sender<IdleEvent>,
+    tx: Sender<(u64, IdleEvent)>,
 ) {
     std::thread::Builder::new()
         .name("kuma-idle".into())
         .spawn(move || {
-            if let Err(err) = watch(idle, generation, stamp, tx) {
+            if let Err(err) = watch(timeouts, generation, stamp, tx) {
                 log::error!("idle watcher stopped: {err:#}");
             }
         })
@@ -121,10 +175,10 @@ fn spawn_watcher_with(
 }
 
 fn watch(
-    idle: IdleSettings,
+    timeouts: Timeouts,
     generation: Generation,
     stamp: u64,
-    tx: Sender<IdleEvent>,
+    tx: Sender<(u64, IdleEvent)>,
 ) -> anyhow::Result<()> {
     let connection = Connection::connect_to_env()?;
     let (globals, mut queue) = registry_queue_init::<IdleApp>(&connection)?;
@@ -142,24 +196,24 @@ fn watch(
     // One notification object per clause; the data slot tells the
     // dispatch which clock fired. A timeout of 0 means the clause is
     // off and gets no object at all.
-    if idle.lock_timeout > 0 {
+    if timeouts.lock > 0 {
         manager.get_idle_notification(
-            (idle.lock_timeout.min(u32::MAX as u64 / 1000) * 1000) as u32,
+            (timeouts.lock.min(u32::MAX as u64 / 1000) * 1000) as u32,
             &seat,
             &qh,
             IdleKind::Lock,
         );
     }
-    if idle.screen_off_timeout > 0 {
+    if timeouts.screen_off > 0 {
         manager.get_idle_notification(
-            (idle.screen_off_timeout.min(u32::MAX as u64 / 1000) * 1000) as u32,
+            (timeouts.screen_off.min(u32::MAX as u64 / 1000) * 1000) as u32,
             &seat,
             &qh,
             IdleKind::ScreenOff,
         );
     }
 
-    let mut watch = IdleApp { tx };
+    let mut watch = IdleApp { stamp, tx };
     loop {
         queue.dispatch_pending(&mut watch)?;
         connection.flush()?;
@@ -191,7 +245,8 @@ fn watch(
 }
 
 struct IdleApp {
-    tx: Sender<IdleEvent>,
+    stamp: u64,
+    tx: Sender<(u64, IdleEvent)>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -252,10 +307,11 @@ impl Dispatch<ExtIdleNotificationV1, IdleKind> for IdleApp {
             NotificationEvent::Idled => {
                 // The receiver outlives every watcher; a failure would
                 // mean the main loop is gone, and then so is the shell.
-                let _ = state.tx.try_send(match data {
+                let event = match data {
                     IdleKind::Lock => IdleEvent::Lock,
                     IdleKind::ScreenOff => IdleEvent::ScreenOff,
-                });
+                };
+                let _ = state.tx.try_send((state.stamp, event));
             }
             // Activity: the notification re-arms itself; the next idle
             // stretch fires again. Nothing to do.
@@ -264,5 +320,46 @@ impl Dispatch<ExtIdleNotificationV1, IdleKind> for IdleApp {
             // versions may add events); unknown ones mean nothing here.
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn idle(lock_timeout: u64) -> IdleSettings {
+        IdleSettings { lock_timeout, ..IdleSettings::default() }
+    }
+
+    #[test]
+    fn keep_awake_pauses_both_clocks_and_ignores_their_waiting_events() {
+        let mut clocks = Clocks::default();
+        let first = clocks.change(Timeouts::new(idle(900), false)).unwrap();
+        assert!(clocks.is_current(first));
+
+        assert_eq!(clocks.change(Timeouts::new(idle(900), true)), None, "nothing to watch");
+        assert!(!clocks.is_current(first));
+
+        let second = clocks.change(Timeouts::new(idle(900), false)).unwrap();
+        assert!(clocks.is_current(second) && !clocks.is_current(first));
+    }
+
+    #[test]
+    fn idle_times_changed_during_keep_awake_wait_for_it_to_end() {
+        let mut clocks = Clocks::default();
+        clocks.change(Timeouts::new(idle(900), true));
+        assert_eq!(clocks.change(Timeouts::new(idle(60), true)), None);
+        assert!(clocks.change(Timeouts::new(idle(60), false)).is_some());
+        assert_eq!(clocks.timeouts.lock, 60);
+    }
+
+    #[test]
+    fn other_settings_do_not_restart_the_clocks() {
+        let mut clocks = Clocks::default();
+        let stamp = clocks.change(Timeouts::new(idle(900), false)).unwrap();
+        let mut other = idle(900);
+        other.lock_before_suspend = !other.lock_before_suspend;
+        assert_eq!(clocks.change(Timeouts::new(other, false)), None);
+        assert!(clocks.is_current(stamp));
     }
 }
