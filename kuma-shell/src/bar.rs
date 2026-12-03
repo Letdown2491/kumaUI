@@ -563,7 +563,6 @@ impl ShellBar {
         tooltips_on: bool,
     ) -> Option<AnyElement> {
         let niri = self.niri.read(cx);
-        let focused_output = niri.focused_output().unwrap_or_default().to_owned();
         let sysmon = self.sysmon.read(cx);
         // the built-ins' arms all read the kind: extract it once, and a
         // custom placement hands off to its own arm
@@ -576,7 +575,7 @@ impl ShellBar {
         match kind {
             WidgetKind::Workspaces => {
                 let workspaces: Vec<WorkspaceItem> = niri
-                    .workspaces_on(&focused_output)
+                    .workspaces_on(workspace_output(niri, &self.output))
                     .into_iter()
                     .map(|workspace| WorkspaceItem {
                         id: workspace.id,
@@ -1863,8 +1862,22 @@ fn first_letter(title: &str, tooltip: &str) -> String {
 
 /// The workspace `steps` after the focused one, stopping at the ends.
 /// None when that is where it already is.
+/// The display whose workspaces a bar shows: its own, so that a click
+/// or a scroll there never sends focus, and the pointer with it, to
+/// another display. A compositor that names its displays differently
+/// from the bar falls back to the focused display.
+fn workspace_output<'a>(niri: &'a crate::session::SessionState, own: &'a str) -> &'a str {
+    if niri.workspaces_on(own).is_empty() {
+        niri.focused_output().unwrap_or(own)
+    } else {
+        own
+    }
+}
+
+/// The workspace `steps` along from the one showing on these
+/// workspaces' display.
 fn workspace_after(workspaces: &[&crate::session::Workspace], steps: i32) -> Option<u64> {
-    let from = workspaces.iter().position(|workspace| workspace.is_focused)?;
+    let from = workspaces.iter().position(|workspace| workspace.is_active)?;
     let last = workspaces.len() as i32 - 1;
     let to = (from as i32 + steps).clamp(0, last) as usize;
     (to != from).then(|| workspaces[to].id)
@@ -2266,7 +2279,7 @@ fn workspaces_widget(
                 this.scroll
                     .take(WidgetKind::Workspaces, event.delta, Swipe::Once, Instant::now());
             let niri = this.niri.read(cx);
-            let output = niri.focused_output().unwrap_or_default();
+            let output = workspace_output(niri, &this.output);
             // up is a step up the list
             let target = workspace_after(&niri.workspaces_on(output), -steps);
             if let Some(id) = target {
@@ -2280,6 +2293,8 @@ fn workspaces_widget(
         }))
         .children(items.iter().map(|workspace| {
             let workspace_id = workspace.id;
+            // the workspace showing on a display without focus
+            let showing = !workspace.focused && workspace.active && !workspace.urgent;
             // spacing is the section's gap, nothing per-widget: one
             // source of truth, so inter-widget rhythm cannot drift
             let area = if workspace.focused {
@@ -2323,7 +2338,15 @@ fn workspaces_widget(
                                 .bg(rgb(crate::theme::current().accent))
                                 .text_color(rgb(crate::theme::current().accent_text))
                         })
-                        .when(!workspace.focused, |el| {
+                        // the same shape, in the quiet surface color
+                        .when(showing, |el| {
+                            el.min_w(px(32.))
+                                .px_2()
+                                .rounded_full()
+                                .bg(rgb(crate::theme::current().surface))
+                                .text_color(rgb(crate::theme::current().text))
+                        })
+                        .when(!workspace.focused && !showing, |el| {
                             el.px_1().text_color(if workspace.urgent {
                                 rgb(crate::theme::URGENT)
                             } else if workspace.active {
@@ -2552,14 +2575,14 @@ fn updates_tooltip(state: &crate::updates::UpdatesState) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{TOOLTIP_ROOM, first_letter, space_off_bar, workspace_after};
+    use super::{TOOLTIP_ROOM, first_letter, space_off_bar, workspace_after, workspace_output};
     use crate::calendar::{locale_from_name, locale_tag};
     use crate::session::Workspace;
 
     #[test]
     fn scrolling_stops_at_the_first_and_last_workspace() {
-        let workspace = |id, is_focused| -> Workspace {
-            serde_json::from_value(serde_json::json!({"id": id, "is_focused": is_focused})).unwrap()
+        let workspace = |id, is_active| -> Workspace {
+            serde_json::from_value(serde_json::json!({"id": id, "is_active": is_active})).unwrap()
         };
         let all = [workspace(7, false), workspace(8, true), workspace(9, false)];
         let all: Vec<&Workspace> = all.iter().collect();
@@ -2568,9 +2591,29 @@ mod tests {
         assert_eq!(workspace_after(&all, 5), Some(9));
         assert_eq!(workspace_after(&all, 0), None);
         assert_eq!(workspace_after(&all[1..], -1), None);
-        // none of these has the focus
+        // none of these is showing
         assert_eq!(workspace_after(&all[..1], 1), None);
         assert_eq!(workspace_after(&[], 1), None);
+    }
+
+    #[test]
+    fn each_bar_shows_its_own_displays_workspaces() {
+        let workspace = |id, output: &str, focused| -> Workspace {
+            serde_json::from_value(serde_json::json!({
+                "id": id, "idx": 1, "output": output, "is_active": true, "is_focused": focused,
+            }))
+            .unwrap()
+        };
+        let mut niri = crate::session::SessionState::default();
+        niri.apply(crate::session::SessionEvent::Workspaces(vec![
+            workspace(1, "eDP-1", true),
+            workspace(2, "DP-8", false),
+        ]));
+        // the focus is on the laptop, and the Acer's bar still shows the Acer's
+        assert_eq!(workspace_output(&niri, "DP-8"), "DP-8");
+        assert_eq!(workspace_output(&niri, "eDP-1"), "eDP-1");
+        // a bar the compositor names differently shows the focused display's
+        assert_eq!(workspace_output(&niri, "display-3"), "eDP-1");
     }
 
     #[test]
