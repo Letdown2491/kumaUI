@@ -13,6 +13,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ### Fixed
 
+- The password prompt for admin tasks no longer counts as a wrong password when you use a fingerprint, or when it opens on a computer with fingerprints set up. If the fingerprint doesn't work, type your password and it is checked straight away.
 - If you choose two sound devices quickly, the first choice can no longer replace the second.
 - Log out works on sway. On niri, a logout that worked no longer logs an error.
 - The tray keeps working if part of its code fails unexpectedly. Before, one failure could stop it until the shell restarted.
