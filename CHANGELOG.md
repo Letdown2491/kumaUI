@@ -6,6 +6,13 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+## v0.13.0 (2026-12-03)
+
+kuma-shell 0.13.0
+kuma-files 0.10.0
+kuma-term 0.7.0
+kuma-monitor 0.6.0
+
 ### Added
 
 - Keep awake, in quick settings, stops the screen from locking or turning off when idle. Choose 1 hour, 2 hours, or until you turn it off. Locking the screen also turns it off. While it is on, a cup shows on the quick settings button or the Status widget. To use a keyboard shortcut, set it to run `kuma-shell msg keep-awake`, which turns it on for 1 hour, or off.
