@@ -92,6 +92,7 @@ fn main() {
             let awake = kuma_shell::keep_awake::start(&lock, cx);
             kuma_shell::idle::run(&settings, &lock, &awake, cx);
             kuma_shell::polkit::run(&lock, cx);
+            kuma_shell::display_prompt::run(&lock, cx);
             cx.set_global(kuma_shell::panel::PanelHost::new(
                 niri.clone(),
                 settings.clone(),

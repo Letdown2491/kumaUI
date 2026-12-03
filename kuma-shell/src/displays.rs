@@ -99,7 +99,7 @@ impl Transform {
 }
 
 /// One connected output, as the settings page sees it.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Output {
     pub name: String,
     pub make: String,
@@ -121,6 +121,16 @@ pub struct Output {
 }
 
 impl Output {
+    /// The mode in use.
+    pub fn mode_spec(&self) -> Option<ModeSpec> {
+        let mode = self.modes.get(self.current_mode?)?;
+        Some(ModeSpec {
+            width: mode.width,
+            height: mode.height,
+            refresh_mhz: Some(mode.refresh_mhz),
+        })
+    }
+
     /// The one-line state under a card title: what the monitor is
     /// doing right now, or that it is off.
     pub fn state_line(&self) -> String {
@@ -281,6 +291,16 @@ pub enum Pin {
     Vrr(Option<bool>),
 }
 
+impl Pin {
+    /// Whether this could leave a screen unusable, so must be confirmed.
+    pub fn asks(&self) -> bool {
+        match self {
+            Pin::Mode(_) | Pin::Scale(_) | Pin::Transform(_) | Pin::Vrr(_) | Pin::Off(true) => true,
+            Pin::Off(false) | Pin::Position(_) => false,
+        }
+    }
+}
+
 /// A mode as the user picked it and the store keeps it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ModeSpec {
@@ -416,6 +436,31 @@ pub fn persist(output: &str, pin: &Pin) -> Result<()> {
     let mut blocks = load_store()?;
     upsert(&mut blocks, output, pin);
     write_store(&blocks)
+}
+
+/// What is saved for one output, where that says more than niri does.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Saved {
+    pub scale: Option<f64>,
+    pub transform: Transform,
+    /// As in [`Pin::Vrr`].
+    pub vrr: Option<bool>,
+}
+
+/// An output with nothing saved has niri's defaults.
+pub fn saved(output: &str) -> Result<Saved> {
+    let block = load_store()?.into_iter().find(|block| block.name == output);
+    Ok(block.map(|block| block.saved()).unwrap_or_default())
+}
+
+impl OutputBlock {
+    fn saved(&self) -> Saved {
+        Saved {
+            scale: self.scale,
+            transform: self.transform.unwrap_or_default(),
+            vrr: self.vrr.then_some(self.vrr_on_demand),
+        }
+    }
 }
 
 /// Forget one output's delta: the block leaves the store, niri's
@@ -992,6 +1037,31 @@ mod tests {
             logical_width: 1920,
             logical_height: 1080,
         }
+    }
+
+    #[test]
+    fn only_what_could_hide_a_screen_asks() {
+        for pin in [
+            Pin::Off(true),
+            Pin::Mode(None),
+            Pin::Scale(None),
+            Pin::Transform(Transform::Normal),
+            Pin::Vrr(None),
+        ] {
+            assert!(pin.asks(), "{pin:?}");
+        }
+        assert!(!Pin::Off(false).asks() && !Pin::Position(None).asks());
+    }
+
+    #[test]
+    fn saved_choices_keep_what_niri_does_not_report() {
+        let mut block = block("DP-1");
+        assert_eq!(block.saved(), Saved::default());
+        block.vrr = true;
+        block.vrr_on_demand = true;
+        block.transform = Some(Transform::Rotate90);
+        let saved = block.saved();
+        assert_eq!((saved.vrr, saved.transform), (Some(true), Transform::Rotate90));
     }
 
     #[test]
