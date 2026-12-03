@@ -10,6 +10,13 @@ gpui = { path = "vendor/zed/crates/gpui" }
 gpui_platform = { path = "vendor/zed/crates/gpui_platform", features = ["wayland"] }
 gpui_wgpu = { path = "vendor/zed/crates/gpui_wgpu" }
 
+# Smaller apps that use less memory, in exchange for builds that take about
+# twice as long and crash reports that name fewer functions (#178). Thin
+# LTO was not worth it. kumaOS builds with these settings too.
+[profile.release]
+lto = "fat"
+codegen-units = 1
+
 # Mirrors the subset of vendor/zed's [patch.crates-io] that intersects gpui's
 # dependency graph; zed's patch table does not apply outside their workspace.
 [patch.crates-io]

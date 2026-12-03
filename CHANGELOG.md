@@ -6,6 +6,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Changed
+
+- The apps are about a third smaller, and the shell uses less memory. Building them takes about twice as long, and crash reports name fewer functions.
+
 ## v0.12.0 (2026-11-30)
 
 kuma-shell 0.12.0
