@@ -290,6 +290,15 @@ pub fn power_off_monitors() -> Result<()> {
     send_action(json!({"PowerOffMonitors": null}))
 }
 
+/// End the session. The shell has already asked, so niri does not.
+pub fn log_out() -> Result<()> {
+    kuma_platform::niri::request_quit(&quit_request())
+}
+
+fn quit_request() -> Value {
+    json!({"Action": {"Quit": {"skip_confirmation": true}}})
+}
+
 /// Switch the keyboard layout: next, prev, or a 0-based index into the
 /// configured list. The wire's struct-variant shape (`{"layout": …}`)
 /// is niri's own serde: a bare `{"SwitchLayout":"Next"}` reads as a
@@ -313,6 +322,14 @@ fn switch_layout_action(target: crate::session::LayoutTarget) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn logging_out_skips_niris_own_question() {
+        assert_eq!(
+            quit_request().to_string(),
+            r#"{"Action":{"Quit":{"skip_confirmation":true}}}"#
+        );
+    }
 
     #[test]
     fn parses_urgency_and_focus_times() {

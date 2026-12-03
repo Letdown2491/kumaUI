@@ -14,6 +14,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 ### Fixed
 
 - If you choose two sound devices quickly, the first choice can no longer replace the second.
+- Log out works on sway. On niri, a logout that worked no longer logs an error.
 - The tray keeps working if part of its code fails unexpectedly. Before, one failure could stop it until the shell restarted.
 
 ## v0.12.0 (2026-11-30)

@@ -544,6 +544,11 @@ pub fn power_off_monitors() -> Result<()> {
     )
 }
 
+/// End the session. The caller has already asked.
+pub fn log_out() -> Result<()> {
+    with_adapter(|| crate::niri::log_out(), || crate::sway::log_out())
+}
+
 /// Which layout to switch to: the neutral spelling both adapters
 /// translate. Next and Prev step the configured order; Index is the
 /// 0-based position in it.

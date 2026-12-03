@@ -102,29 +102,29 @@ impl PowerAct {
         !matches!(self, PowerAct::Lock | PowerAct::Suspend)
     }
 
-    fn command(self) -> (&'static str, &'static [&'static str]) {
-        match self {
-            PowerAct::Lock => ("loginctl", &["lock-session"]),
-            PowerAct::Suspend => ("systemctl", &["suspend"]),
-            // the question was already asked
-            PowerAct::LogOut => ("niri", &["msg", "action", "quit", "--skip-confirmation"]),
-            PowerAct::Restart => ("systemctl", &["reboot"]),
-            PowerAct::ShutDown => ("systemctl", &["poweroff"]),
-        }
+    /// Do it, and wait for the answer.
+    fn perform(self) -> anyhow::Result<()> {
+        let (command, args) = match self {
+            PowerAct::Lock => ("loginctl", ["lock-session"]),
+            PowerAct::Suspend => ("systemctl", ["suspend"]),
+            PowerAct::LogOut => return crate::session::log_out(),
+            PowerAct::Restart => ("systemctl", ["reboot"]),
+            PowerAct::ShutDown => ("systemctl", ["poweroff"]),
+        };
+        let output = std::process::Command::new(command).args(args).output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr).trim()
+        );
+        Ok(())
     }
 
     fn run(self, cx: &mut App) {
         crate::panel::close_panels(cx);
-        let (command, args) = self.command();
         cx.background_spawn(async move {
-            match std::process::Command::new(command).args(args).output() {
-                Ok(output) if output.status.success() => {}
-                Ok(output) => error!(
-                    "{} failed: {}",
-                    self.label(),
-                    String::from_utf8_lossy(&output.stderr).trim()
-                ),
-                Err(err) => error!("{} failed: {err}", self.label()),
+            if let Err(err) = self.perform() {
+                error!("{} failed: {err:#}", self.label());
             }
         })
         .detach();
