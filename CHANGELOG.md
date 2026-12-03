@@ -10,6 +10,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 - The apps are about a third smaller, and the shell uses less memory. Building them takes about twice as long, and crash reports name fewer functions.
 
+### Fixed
+
+- The tray keeps working if part of its code fails unexpectedly. Before, one failure could stop it until the shell restarted.
+
 ## v0.12.0 (2026-11-30)
 
 kuma-shell 0.12.0
