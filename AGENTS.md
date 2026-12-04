@@ -64,6 +64,8 @@ building:
 
       ./scripts/build.sh test --release -p kuma-shell
 
+  Its view tests (`keys.rs`, `panel_kit.rs`) open a `gpui::TestApp` window. Keys reach only what is focused, so focus the view first. `simulate_keystroke` sends only the key press, and gpui clicks on Enter or Space when the key is released, so send the `KeyUpEvent` too, through `cx.update_window` rather than `window.update` (which holds the view the click updates).
+
 - Koguma (`kuma-files`) runs as a plain user process, no service:
 
       pkill -x kuma-files; sleep 1; setsid env RUST_LOG=info \
