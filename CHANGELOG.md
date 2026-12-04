@@ -6,6 +6,13 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+## v0.14.0 (2026-12-04)
+
+kuma-shell 0.14.0
+kuma-files 0.11.0
+kuma-term 0.8.0
+kuma-monitor 0.7.0
+
 ### Added
 
 - Kamuy has a battery card on laptops. It shows the charge, whether the battery is charging, on battery, or plugged in and held at a charge limit, the power going in or out with a sparkline, and the time left after about half a minute of readings. Click it for each battery's health, charge cycles, charge limit, and make. On a computer without a battery, Kamuy looks the same as before.
