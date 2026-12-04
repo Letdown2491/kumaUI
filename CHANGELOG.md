@@ -8,6 +8,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ### Added
 
+- Kamuy has a battery card on laptops. It shows the charge, whether the battery is charging, on battery, or plugged in and held at a charge limit, the power going in or out with a sparkline, and the time left after about half a minute of readings. Click it for each battery's health, charge cycles, charge limit, and make. On a computer without a battery, Kamuy looks the same as before.
 - Every panel works from the keyboard now, not just quick settings and Settings. Tab moves through the controls, the arrow keys move to the nearest one on screen, Enter or Space chooses, and Left and Right move a slider. When a list of choices opens, such as on the Displays page, Tab and the arrow keys stay in it until you choose or press Escape.
 
 ### Changed

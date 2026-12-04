@@ -159,7 +159,7 @@ Its settings are in `~/.config/kuma-term/kuma-term.conf`. The color names match 
 
 ![Kamuy with its CPU, memory, disk and network tiles above the table of apps](docs/kuma-monitor.webp)
 
-Kamuy shows your CPU, memory, temperature, disks, and network, with a table of what is using them.
+Kamuy shows your CPU, memory, temperature, disks, and network, with a table of what is using them. On a laptop it also shows the battery: its charge, what it is doing, the power going in or out, and the time left. Click the battery card for its health, charge cycles, and charge limit.
 
 The table lists **apps** instead of separate processes. A browser and all its helpers share one row, and you can click it to see them all. Background services are grouped together too. Memory counts only what belongs to that app, not what it shares with others.
 

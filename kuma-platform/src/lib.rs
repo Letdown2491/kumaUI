@@ -25,6 +25,8 @@
 //!   same way (byte sizes)
 //! - `sysfs`: the kernel-state samplers (/proc, /sys, statvfs) the
 //!   monitoring surfaces share
+//! - `battery`: the laptop's batteries (/sys/class/power_supply), for
+//!   the shell's battery widget and Kamuy's battery card
 //! - `desktop`: the desktop-entry parser, the Exec tokenizer, the
 //!   applications walk, and the wayland-sessions variant
 //! - `config`: the key=value state-file grammar and where an app's
@@ -32,6 +34,7 @@
 
 pub mod activation;
 pub mod app;
+pub mod battery;
 pub mod color;
 pub mod config;
 pub mod design;

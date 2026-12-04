@@ -2444,26 +2444,21 @@ pub fn set_brightness(percent: u8) -> anyhow::Result<()> {
     Ok(())
 }
 
-/// The sysfs read the bar's widget and the threshold notifier share.
+/// The sysfs read the bar's widget and the threshold notifier share:
+/// every laptop battery, as one.
 pub(crate) fn read_battery() -> Option<Battery> {
-    let supplies = std::fs::read_dir("/sys/class/power_supply").ok()?;
-    let battery = supplies
-        .filter_map(|entry| entry.ok())
-        .find(|entry| entry.file_name().to_string_lossy().starts_with("BAT"))?;
-    let capacity = std::fs::read_to_string(battery.path().join("capacity")).ok()?;
-    let status = std::fs::read_to_string(battery.path().join("status")).ok()?;
-    let (charging, on_ac) = parse_battery_status(&status);
-    Some(Battery {
-        percent: capacity.trim().parse().ok()?,
-        charging,
-        on_ac,
-    })
+    kuma_platform::battery::total(&kuma_platform::battery::read()).map(battery_from)
 }
 
-// "Charging" / "Not charging" (plugged, held at a charge threshold) / "Discharging" / "Full"
-fn parse_battery_status(status: &str) -> (bool, bool) {
-    let status = status.trim();
-    (status == "Charging", status != "Discharging")
+/// Charging is only "Charging"; on AC is anything but "Discharging":
+/// plugged in and held at a charge limit, full, and unknown included.
+fn battery_from(total: kuma_platform::battery::Total) -> Battery {
+    use kuma_platform::battery::State;
+    Battery {
+        percent: total.percent,
+        charging: total.state == State::Charging,
+        on_ac: total.state != State::Discharging,
+    }
 }
 
 // `wpctl get-volume` prints "Volume: 0.75" and appends " [MUTED]" when muted
@@ -3144,10 +3139,16 @@ mod tests {
 
     #[test]
     fn battery_status_maps_kernel_states() {
-        assert_eq!(parse_battery_status("Charging\n"), (true, true));
-        assert_eq!(parse_battery_status("Not charging\n"), (false, true));
-        assert_eq!(parse_battery_status("Full\n"), (false, true));
-        assert_eq!(parse_battery_status("Discharging\n"), (false, false));
+        use kuma_platform::battery::{State, Total};
+        let flags = |state| {
+            let battery = battery_from(Total { state, percent: 50, ..Total::default() });
+            (battery.charging, battery.on_ac)
+        };
+        assert_eq!(flags(State::Charging), (true, true));
+        assert_eq!(flags(State::PluggedIn), (false, true));
+        assert_eq!(flags(State::Full), (false, true));
+        assert_eq!(flags(State::Unknown), (false, true));
+        assert_eq!(flags(State::Discharging), (false, false));
     }
 
     #[test]

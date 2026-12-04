@@ -79,8 +79,14 @@ const CARD_SPARK_H: f32 = 18.;
 const ROW_SPARK_H: f32 = 8.;
 
 /// The cpu card spans two columns, so its sparkline carries twice
-/// the window to keep the bars from going fat.
+/// the window to keep the bars from going fat. Beside a battery card it
+/// is one column wide, and shows the last CARD_HIST of it.
 const CPU_HIST: usize = 80;
+
+/// The battery's time left averages the power over this many beats (a
+/// minute), since the kernel's reading jumps from one second to the
+/// next, and waits for half of them before it guesses.
+const POWER_WINDOW: usize = 60;
 
 /// The pressure card's rows in display order: (label, psi slot).
 const PSI_ROWS: [(&str, usize); 3] = [("cpu", 0), ("mem", 1), ("io", 2)];
@@ -175,7 +181,14 @@ pub(crate) struct MonitorView {
     /// Per-core usage from the last beat, shown when the CPU card
     /// opens.
     core_usage: Vec<f32>,
+    /// The batteries' power in watts: the card's sparkline, and the
+    /// minute the time left averages. Both start over when the battery
+    /// starts or stops charging.
+    power_hist: Vec<f32>,
+    power_window: Vec<f32>,
+    power_state: Option<kuma_platform::battery::State>,
     show_cores: bool,
+    show_battery: bool,
     show_nets: bool,
     show_disks: bool,
     show_mem: bool,
@@ -295,7 +308,11 @@ impl MonitorView {
             procs_hist: Vec::new(),
             mem_hist: Vec::new(),
             core_usage: Vec::new(),
+            power_hist: Vec::new(),
+            power_window: Vec::new(),
+            power_state: None,
             show_cores: false,
+            show_battery: false,
             show_nets: false,
             show_disks: false,
             show_mem: false,
@@ -461,6 +478,7 @@ impl MonitorView {
             0.
         };
         push_hist(&mut self.mem_hist, mem_pct_now, CARD_HIST);
+        self.push_power(&vitals.batteries);
         self.vitals = vitals;
         if !cores.is_empty() {
             self.core_usage = cores;
@@ -908,7 +926,16 @@ impl MonitorView {
         // rows are grids sharing one three-column lattice, so a
         // single-width card is the same width in every row by
         // construction; flex distribution kept drifting by pixels.
-        let cpu_card = self.card_base("CPU").col_span(2)
+        let battery = kuma_platform::battery::total(&v.batteries);
+        // beside a battery card the cpu card is one column, with the
+        // other cards' window
+        let cpu_hist = match battery {
+            Some(_) => &self.history[self.history.len().saturating_sub(CARD_HIST)..],
+            None => &self.history[..],
+        };
+        let cpu_card = self
+            .card_base("CPU")
+            .when(battery.is_none(), |card| card.col_span(2))
             .child(
                 div()
                     .text_size(px(14.))
@@ -916,7 +943,7 @@ impl MonitorView {
                     .debug_selector(|| "val-cpu".into())
                     .child(format!("{cpu_now:.1}%")),
             )
-            .child(spark(&self.history, None, CARD_SPARK_H))
+            .child(spark(cpu_hist, None, CARD_SPARK_H))
             .child(
                 div()
                     .text_size(px(9.))
@@ -969,6 +996,34 @@ impl MonitorView {
                     }),
             )
             .debug_selector(|| "card-temp".into());
+
+        let battery_card = battery.map(|total| {
+            let limit = v.batteries.iter().find_map(|battery| battery.limit);
+            self.card_base("BATTERY")
+                .child(div().text_size(px(14.)).truncate().child(format!("{}%", total.percent)))
+                .children(
+                    (total.power.is_some() && !self.power_hist.is_empty())
+                        .then(|| spark(&self.power_hist, None, CARD_SPARK_H)),
+                )
+                .child(
+                    div()
+                        .text_size(px(9.))
+                        .text_color(theme::text_dim())
+                        .truncate()
+                        .child(battery_note(&total, &self.power_window, limit)),
+                )
+                .id("card-battery")
+                .on_click({
+                    let this = this.clone();
+                    move |_, _, app| {
+                        let _ = this.update(app, |this, cx| {
+                            this.show_battery = !this.show_battery;
+                            cx.notify();
+                        });
+                    }
+                })
+                .debug_selector(|| "card-battery".into())
+        });
 
         // -- row two: the scheduler's story (suffering, queueing,
         // who is stuck), the diagnosis row, in the same clothes as
@@ -1189,9 +1244,11 @@ impl MonitorView {
                     .gap_2()
                     .debug_selector(|| "vitals-strip".into())
                     .child(cpu_card)
-                    .child(temp_card),
+                    .child(temp_card)
+                    .children(battery_card),
             )
             .children((self.show_cores && !self.core_usage.is_empty()).then(|| self.cores_row()))
+            .children((self.show_battery && !self.vitals.batteries.is_empty()).then(|| self.battery_detail()))
             .child(
                 div()
                     .grid()
@@ -1381,6 +1438,60 @@ impl MonitorView {
     /// meter row per interface or disk in the meter rows' language:
     /// dim nine-pixel label, a ghost meter of the device's share of
     /// the beat's total, the down and up figures closing the line.
+    /// The battery drop-down: one line per battery, what wears (health
+    /// and cycles, and the charge limit), then what it is. Opened by
+    /// clicking the battery card.
+    fn battery_detail(&self) -> Div {
+        let batteries = &self.vitals.batteries;
+        let label = if batteries.len() > 1 { "BATTERIES" } else { "BATTERY" };
+        self.dropdown_base(label).children(batteries.iter().map(|battery| {
+            div()
+                .h(px(20.))
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(
+                    div()
+                        .w(px(72.))
+                        .flex_none()
+                        .truncate()
+                        .text_size(px(9.))
+                        .text_color(theme::text_dim())
+                        .child(battery.name.clone()),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .text_size(px(9.))
+                        .text_color(theme::text_dim())
+                        .truncate()
+                        .child(battery_line(battery)),
+                )
+        }))
+    }
+
+    /// The power sparkline and the minute behind the time left. A
+    /// battery that starts or stops charging starts both over: watts
+    /// drawn and watts taken in are different stories.
+    fn push_power(&mut self, batteries: &[kuma_platform::battery::Battery]) {
+        let Some(total) = kuma_platform::battery::total(batteries) else {
+            self.power_hist.clear();
+            self.power_window.clear();
+            self.power_state = None;
+            return;
+        };
+        if self.power_state != Some(total.state) {
+            self.power_hist.clear();
+            self.power_window.clear();
+            self.power_state = Some(total.state);
+        }
+        if let Some(power) = total.power {
+            push_hist(&mut self.power_hist, power as f32, CARD_HIST);
+            push_hist(&mut self.power_window, power as f32, POWER_WINDOW);
+        }
+    }
+
     fn devices_card(&self, label: &str, devs: &[(String, f64, f64)], total: f64) -> Div {
         self.dropdown_base(label).children(devs.iter().map(|(name, down, up)| {
             div()
@@ -2102,6 +2213,55 @@ fn push_hist(buf: &mut Vec<f32>, value: f32, cap: usize) {
     }
 }
 
+/// The battery card's line: what it is doing, the power, and the time
+/// left once the last minute's average can say.
+fn battery_note(total: &kuma_platform::battery::Total, window: &[f32], limit: Option<u8>) -> String {
+    use kuma_platform::battery::State;
+    let (doing, towards) = match total.state {
+        State::Discharging => ("on battery", "left"),
+        State::Charging => ("charging", "to full"),
+        State::Full => return "full".to_string(),
+        State::PluggedIn | State::Unknown => {
+            return match limit {
+                Some(limit) => format!("plugged in \u{b7} held at {limit}%"),
+                None => "plugged in".to_string(),
+            };
+        }
+    };
+    let mut note = doing.to_string();
+    if let Some(power) = total.power {
+        note += &format!(" \u{b7} {power:.1} W");
+    }
+    if window.len() >= POWER_WINDOW / 2 {
+        let average = window.iter().map(|&w| f64::from(w)).sum::<f64>() / window.len() as f64;
+        if let Some(secs) = kuma_platform::battery::seconds_left(total, average) {
+            note += &format!(" \u{b7} {} {towards}", human_uptime(secs));
+        }
+    }
+    note
+}
+
+/// "health 88% · 184 cycles · 29.7 of 39.7 Wh · Sunwoda L22D3PE0 ·
+/// Li-poly": what wears first, then what it is, from whatever the
+/// battery reports.
+fn battery_line(battery: &kuma_platform::battery::Battery) -> String {
+    let name = [battery.maker.as_deref(), battery.model.as_deref()]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let parts = [
+        battery.health().map(|health| format!("health {health:.0}%")),
+        battery.cycles.map(|cycles| format!("{cycles} cycles")),
+        battery.limit.map(|limit| format!("limit {limit}%")),
+        battery.energy_now.zip(battery.energy_full).map(|(now, full)| format!("{now:.1} of {full:.1} Wh")),
+        (!name.is_empty()).then_some(name),
+        battery.technology.clone(),
+    ];
+    let line = parts.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
+    if line.is_empty() { "nothing more reported".to_string() } else { line }
+}
+
 /// "3d 4h 12m", "4h 12m", "12m": the machine's age at a glance.
 fn human_uptime(secs: f64) -> String {
     let secs = secs as u64;
@@ -2199,6 +2359,53 @@ mod tests {
         assert_eq!(human_uptime(3. * 86400. + 4. * 3600. + 12. * 60.), "3d 4h 12m");
         assert_eq!(human_uptime(4. * 3600. + 12. * 60.), "4h 12m");
         assert_eq!(human_uptime(12. * 60.), "12m");
+    }
+
+    #[test]
+    fn the_battery_note_says_what_it_is_doing() {
+        use kuma_platform::battery::{State, Total};
+        let mut total = Total {
+            state: State::Discharging,
+            percent: 50,
+            energy_now: Some(20.),
+            energy_full: Some(40.),
+            power: Some(8.4),
+        };
+        // not enough of a minute yet to guess the time left
+        assert_eq!(battery_note(&total, &[8.; 10], None), "on battery \u{b7} 8.4 W");
+        // 20 Wh at an average of 8 W
+        assert_eq!(
+            battery_note(&total, &[8.; POWER_WINDOW], None),
+            "on battery \u{b7} 8.4 W \u{b7} 2h 30m left"
+        );
+        total.state = State::Charging;
+        assert_eq!(battery_note(&total, &[20.; POWER_WINDOW], None), "charging \u{b7} 8.4 W \u{b7} 1h 0m to full");
+        // held below full by a charge limit: not a fault
+        total.state = State::PluggedIn;
+        assert_eq!(battery_note(&total, &[], Some(80)), "plugged in \u{b7} held at 80%");
+        assert_eq!(battery_note(&total, &[], None), "plugged in");
+        total.state = State::Full;
+        assert_eq!(battery_note(&total, &[], None), "full");
+    }
+
+    #[test]
+    fn the_battery_detail_is_one_line() {
+        let battery = kuma_platform::battery::Battery {
+            name: "BAT0".into(),
+            energy_now: Some(29.68),
+            energy_full: Some(39.7),
+            energy_design: Some(45.),
+            cycles: Some(184),
+            technology: Some("Li-poly".into()),
+            model: Some("L22D3PE0".into()),
+            maker: Some("Sunwoda".into()),
+            ..Default::default()
+        };
+        assert_eq!(
+            battery_line(&battery),
+            "health 88% \u{b7} 184 cycles \u{b7} 29.7 of 39.7 Wh \u{b7} Sunwoda L22D3PE0 \u{b7} Li-poly"
+        );
+        assert_eq!(battery_line(&kuma_platform::battery::Battery::default()), "nothing more reported");
     }
 
     #[test]
@@ -2423,6 +2630,9 @@ mod tests {
             view.vitals.io_write = 4096.;
             view.vitals.psi = [Some(99.9), Some(50.), None];
             view.vitals.cpu_temp = Some(99.9);
+            // whatever battery the machine running the test has: none,
+            // so the cpu card is two columns
+            view.vitals.batteries = Vec::new();
             view.mem_used = view.mem_total;
             view.swap_used = 8 * 1024 * 1024 * 1024;
             view.swap_total = view.swap_used;
@@ -2532,6 +2742,31 @@ mod tests {
             track.size
         );
         assert!(fill.size.width + fill.origin.x <= track.size.width + track.origin.x + px(0.5));
+        // with a battery: the cpu card gives up its second column, and
+        // the battery card is one grid unit beside temp
+        window.update(|view, _, cx| {
+            view.vitals.batteries = vec![kuma_platform::battery::Battery {
+                name: "BAT0".into(),
+                state: kuma_platform::battery::State::Discharging,
+                percent: 100,
+                energy_now: Some(99.9),
+                energy_full: Some(99.9),
+                power: Some(99.9),
+                ..Default::default()
+            }];
+            view.power_hist = vec![99.9; CARD_HIST];
+            view.power_window = vec![99.9; POWER_WINDOW];
+            cx.notify();
+        });
+        app.run_until_parked();
+        let widths = window.update(|_, window, _| {
+            let width = |sel: &str| window.debug_element_bounds(sel).unwrap_or_else(|| panic!("{sel} never painted")).size.width;
+            (width("card-cpu"), width("card-temp"), width("card-battery"), width("card-mem"))
+        });
+        let (cpu, temp, battery, unit) = widths;
+        for (name, w) in [("cpu", cpu), ("temp", temp), ("battery", battery)] {
+            assert!((w - unit).abs() < px(1.), "{name} is {w:?} wide beside a battery, not the unit {unit:?}");
+        }
     }
 
     /// The proof the last rounds lacked: header and rows get their
