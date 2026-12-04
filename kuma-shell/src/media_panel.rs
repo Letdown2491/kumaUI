@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use crate::keys::KeyTarget as _;
 use std::time::Duration;
 
 use gpui::{
@@ -290,7 +291,8 @@ impl MediaPanelView {
             .when(primary, |el| el.bg(rgb(theme.accent)))
             .when(!enabled, |el| el.opacity(0.4))
             .when(enabled, |el| {
-                el.cursor_pointer()
+                el.key_stop()
+                    .cursor_pointer()
                     .when(!primary, |el| el.hover(|el| el.bg(rgb(theme.surface))))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sysmon
@@ -322,6 +324,7 @@ impl MediaPanelView {
                 .px_3()
                 .py_1p5()
                 .rounded(px(design::RADIUS_CONTROL))
+                .key_stop()
                 .cursor_pointer()
                 .bg(rgb(if active { theme.surface } else { theme.inset }))
                 .hover(|el| el.bg(rgb(theme.surface)))

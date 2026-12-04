@@ -1,6 +1,7 @@
 //! The weather panel: the weather where you are, and choosing where
 //! that is.
 
+use crate::keys::KeyTarget as _;
 use std::rc::Rc;
 
 use gpui::{
@@ -183,6 +184,7 @@ impl WeatherPanelView {
             .text_size(px(design::TEXT_BODY))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(theme.accent_text))
+            .key_stop()
             .cursor_pointer()
             .child(
                 svg()
@@ -250,6 +252,7 @@ impl WeatherPanelView {
                         .items_center()
                         .gap(px(design::SPACE_MD))
                         .rounded(px(design::RADIUS_CONTROL))
+                        .key_stop()
                         .cursor_pointer()
                         .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
                         .child(pin_icon())
@@ -302,6 +305,7 @@ impl WeatherPanelView {
                     .rounded(px(design::RADIUS_INNER))
                     .bg(rgb(theme.surface))
                     .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                    .key_stop()
                     .cursor_pointer()
                     .tooltip(kit::text_tooltip("Change location or units".into()))
                     .child(

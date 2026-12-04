@@ -1298,10 +1298,9 @@ pub fn chrome(
         .on_key_down(|event: &KeyDownEvent, window, cx| {
             if event.keystroke.key == "escape" {
                 close_panels(cx);
-            } else if is_open(&PanelKind::Settings, cx)
-                || is_open(&PanelKind::QuickSettings, cx)
-            {
-                // the rest have keys of their own, or text to type
+            } else if !is_open(&PanelKind::Launcher, cx) {
+                // the launcher's arrows move through its results; a
+                // text field or a slider stops the keys it uses first
                 crate::keys::navigate(event, window, cx);
             }
         })

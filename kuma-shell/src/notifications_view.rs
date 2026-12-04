@@ -1,6 +1,7 @@
 //! The notification surfaces: the toast that pops under the bar when a
 //! notification arrives, and the history panel behind the bell widget.
 
+use crate::keys::KeyTarget as _;
 use kuma_platform::design;
 use std::time::{Duration, Instant};
 
@@ -579,6 +580,7 @@ impl NotificationsView {
                     })),
             )
             .child(div().pr(px(design::SPACE_SM)).child(crate::controls::toggle_switch(dnd)))
+            .key_stop()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.state.update(cx, |state, cx| state.toggle_dnd(cx));
             }));
@@ -590,6 +592,7 @@ impl NotificationsView {
             .items_center()
             .justify_center()
             .rounded(px(design::RADIUS_INNER))
+            .key_stop()
             .cursor_pointer()
             .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
             .tooltip(kit::text_tooltip(
@@ -698,6 +701,7 @@ fn app_group(
             .px_2()
             .py_1()
             .rounded(px(design::RADIUS_CONTROL))
+            .key_stop()
             .cursor_pointer()
             .hover(|el| el.bg(rgb(theme.surface)))
             .text_color(rgb(theme.accent))
@@ -804,6 +808,7 @@ fn notification_row(
         .px(px(design::SPACE_SM))
         .py(px(design::SPACE_XS))
         .rounded(px(design::RADIUS_CONTROL))
+        .key_stop()
         .cursor_pointer()
         // short of `surface`, which its buttons highlight with
         .hover(|el| el.bg(rgba((theme.surface << 8) | CARD_TINT)))

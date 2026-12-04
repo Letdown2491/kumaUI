@@ -1,4 +1,5 @@
 use kuma_platform::design;
+use crate::keys::KeyTarget as _;
 use std::time::Duration;
 
 use chrono::{Datelike, Local, NaiveDate, Timelike};
@@ -128,6 +129,7 @@ impl CalendarView {
                         .py(px(design::SPACE_XS))
                         .rounded(px(design::RADIUS_CONTROL))
                         .text_size(px(design::TEXT_BODY))
+                        .key_stop()
                         .cursor_pointer()
                         .map(|el| {
                             if twelve == current {
@@ -285,6 +287,7 @@ fn nav_button(
         .items_center()
         .justify_center()
         .rounded(px(design::RADIUS_CONTROL))
+        .key_stop()
         .cursor_pointer()
         .hover(|el| el.bg(rgb(crate::theme::current().surface)))
         .on_click(on_click)

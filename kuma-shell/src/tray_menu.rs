@@ -5,6 +5,7 @@
 //! pops; a click speaks Event and closes the panel unless the entry is
 //! a toggle (checkmark/radio), which stays open to show its new state.
 
+use crate::keys::KeyTarget as _;
 use kuma_platform::design;
 use gpui::{
     div, img, px, rgb, svg, Context, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -73,6 +74,7 @@ impl TrayMenuView {
                     .px_2()
                     .py_1p5()
                     .rounded(px(design::RADIUS_CONTROL))
+                    .key_stop()
                     .cursor_pointer()
                     .hover(|el| el.bg(rgb(theme.surface)))
                     .text_size(px(design::TEXT_BODY))
@@ -116,7 +118,7 @@ impl TrayMenuView {
                 .py_1p5()
                 .rounded(px(design::RADIUS_CONTROL));
             if clickable || submenu {
-                row = row.cursor_pointer().hover(|el| el.bg(rgb(theme.surface)));
+                row = row.key_stop().cursor_pointer().hover(|el| el.bg(rgb(theme.surface)));
             }
             if submenu {
                 let tray = tray.clone();

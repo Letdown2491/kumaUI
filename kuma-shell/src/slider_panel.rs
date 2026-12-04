@@ -2,11 +2,12 @@ use kuma_platform::design;
 use std::collections::HashMap;
 
 use gpui::{
-    Context, Entity, ObjectFit, Pixels, Render, TextAlign, Window, div, img, prelude::*, px, rgb,
+    Context, Entity, KeyDownEvent, ObjectFit, Pixels, Render, TextAlign, Window, div, img, prelude::*, px, rgb,
     rgba,
 };
 
 use crate::controls::{self, TrackStash};
+use crate::keys::KeyTarget as _;
 use crate::imaging::IconImage;
 use crate::panel_kit as kit;
 use crate::sysmon::{Stream, SysMon};
@@ -248,6 +249,18 @@ impl Render for SliderPanelView {
                     percent,
                     controls::slider_track(percent, stash.clone()),
                 )
+                .key_stop()
+                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    let Some(percent) = nudged(percent, event) else {
+                        return;
+                    };
+                    cx.stop_propagation();
+                    this.sysmon.update(cx, |sysmon, cx| match kind {
+                        SliderKind::Volume => sysmon.request_set_volume(percent, cx),
+                        SliderKind::Brightness => sysmon.request_set_brightness(percent, cx),
+                        SliderKind::Mic => sysmon.request_set_mic_volume(percent, cx),
+                    });
+                }))
                 .on_mouse_down(
                     gpui::MouseButton::Left,
                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -312,6 +325,7 @@ impl Render for SliderPanelView {
                             .py_1()
                             .child(
                                 div()
+                                    .id(gpui::SharedString::from(format!("ddc-slider-{display}")))
                                     .flex()
                                     .items_center()
                                     .gap_2()
@@ -345,6 +359,20 @@ impl Render for SliderPanelView {
                                                 .text_align(TextAlign::Right)
                                                 .child(format!("{percent}%")),
                                         )
+                                    })
+                                    .when_some(panel.percent, |el, percent| {
+                                        el.key_stop()
+                                            .on_key_down(cx.listener(
+                                                move |this, event: &KeyDownEvent, _, cx| {
+                                                    let Some(percent) = nudged(percent, event) else {
+                                                        return;
+                                                    };
+                                                    cx.stop_propagation();
+                                                    this.sysmon.update(cx, |sysmon, cx| {
+                                                        sysmon.request_set_ddc_brightness(display, percent, cx)
+                                                    });
+                                                },
+                                            ))
                                     })
                                     .when_none(&panel.percent, |el| {
                                         el.child(
@@ -403,6 +431,7 @@ impl Render for SliderPanelView {
                         .map(|stream| {
                             let stash = controls::track_stash();
                             let id = stream.id;
+                            let stream_percent = stream.percent;
                             let icon = self.stream_icon(stream);
                             let label = if stream.name.is_empty()
                                 || stream.name == stream.binary
@@ -478,6 +507,16 @@ impl Render for SliderPanelView {
                                         });
                                     }),
                                 ))
+                                .key_stop()
+                                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                    let Some(percent) = nudged(stream_percent, event) else {
+                                        return;
+                                    };
+                                    cx.stop_propagation();
+                                    this.sysmon.update(cx, |sysmon, cx| {
+                                        sysmon.request_set_stream_volume(id, percent, cx)
+                                    });
+                                }))
                                 .on_mouse_down(
                                     gpui::MouseButton::Left,
                                     cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
@@ -509,4 +548,11 @@ impl Render for SliderPanelView {
             cx,
         )
     }
+}
+
+/// Where Left or Right moves a slider at `percent`: by 5, within 0 to 100.
+/// None for any other key, which goes on to the panel.
+fn nudged(percent: u8, event: &KeyDownEvent) -> Option<u8> {
+    let way = crate::keys::slide(&event.keystroke)?;
+    Some((i32::from(percent) + 5 * way).clamp(0, 100) as u8)
 }

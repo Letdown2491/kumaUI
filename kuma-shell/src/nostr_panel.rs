@@ -11,6 +11,7 @@
 //! fresh URI. The daemon stays the policy, the CLI stays the
 //! transport, and this file is only the shape the answers wear.
 
+use crate::keys::KeyTarget as _;
 use kuma_platform::design;
 use std::collections::{HashMap, HashSet};
 
@@ -543,6 +544,8 @@ impl NostrSignerView {
         match keystroke.key.as_str() {
             "tab" => {
                 self.cycle_field(cx);
+                // the form's own Tab: the panel's would move the focus too
+                cx.stop_propagation();
             }
             "enter" => self.submit_form(cx),
             _ => {
@@ -964,6 +967,7 @@ fn app_card(
                         .py_0p5()
                         .rounded_sm()
                         .text_color(rgb(crate::theme::current().text_dim))
+                        .key_stop()
                         .cursor_pointer()
                         .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1021,6 +1025,7 @@ fn app_detail(
                 .rounded_sm()
                 .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(crate::theme::current().accent))
+                .key_stop()
                 .cursor_pointer()
                 .hover(|el| el.bg(rgb(crate::theme::current().surface)))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {

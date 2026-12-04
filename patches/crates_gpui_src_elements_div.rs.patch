@@ -29,17 +29,23 @@
      pub(crate) debug_selector: Option<String>,
  }
  
-@@ -2415,6 +2417,9 @@
+@@ -2415,6 +2417,15 @@
  
          if let Some(focus_handle) = self.tracked_focus_handle.as_ref() {
              window.set_focus_handle(focus_handle, cx);
 +            if focus_handle.is_focused(window) {
 +                window.focused_bounds = Some((focus_handle.id, bounds));
 +            }
++            if focus_handle.tab_stop {
++                window
++                    .next_frame
++                    .tab_stop_bounds
++                    .push((focus_handle.clone(), bounds));
++            }
  
              if window.a11y.is_active() {
                  if let Some(global_id) = global_id {
-@@ -2637,7 +2642,7 @@
+@@ -2637,7 +2648,7 @@
  
                  let style = self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
  

@@ -6,6 +6,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Added
+
+- Every panel works from the keyboard now, not just quick settings and Settings. Tab moves through the controls, the arrow keys move to the nearest one on screen, Enter or Space chooses, and Left and Right move a slider. When a list of choices opens, such as on the Displays page, Tab and the arrow keys stay in it until you choose or press Escape.
+
 ### Changed
 
 - kumaUI is built on a newer gpui from Zed and needs Rust 1.100.1 to build.

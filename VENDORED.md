@@ -56,6 +56,7 @@ To move to a newer version of Zed:
   laid out. Focus handles do not know where they are, so a scrolling
   list had no way to show the control that Tab moved to
   (`kuma-shell/src/keys.rs`).
+- `crates/gpui/src/window.rs` and `crates/gpui/src/elements/div.rs`: `Window::tab_stop_bounds()` lists where each element that Tab can reach was last laid out, including in views reused from the last frame. gpui only knows the Tab order, so without it the arrow keys could not move to the control beside the focused one on screen (`kuma-shell/src/keys.rs`).
 - `crates/gpui/src/app.rs`: a `kuma-debug: slab REMOVE window` info line
   in the window drop path (debugging aid; grep-able in the shell's log).
 - `crates/gpui_linux/src/linux/wayland/window.rs`: a `closed` flag on
