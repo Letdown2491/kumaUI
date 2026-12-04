@@ -190,11 +190,13 @@ pub fn toggle_row_with_note(
         .child(toggle_switch(enabled))
 }
 
-/// A row of choices, one of them picked.
+/// A row of choices, one of them picked. `unavailable` is a choice that
+/// shows dimmed and cannot be picked.
 pub fn segmented(
-    id: &'static str,
-    options: &[&'static str],
+    id: &str,
+    options: impl IntoIterator<Item = impl Into<SharedString>>,
     current: usize,
+    unavailable: Option<usize>,
     on_pick: impl Fn(usize, &mut Window, &mut App) + Clone + 'static,
 ) -> Div {
     let theme = crate::theme::current();
@@ -205,9 +207,9 @@ pub fn segmented(
         .p(px(design::SPACE_XS))
         .rounded(px(design::RADIUS_CONTROL))
         .bg(rgb(theme.inset))
-        .children(options.iter().enumerate().map(|(index, option)| {
+        .children(options.into_iter().enumerate().map(|(index, option)| {
             let on_pick = on_pick.clone();
-            div()
+            let segment = div()
                 .id(SharedString::from(format!("{id}-{index}")))
                 .h(px(28.))
                 .px(px(10.))
@@ -215,7 +217,6 @@ pub fn segmented(
                 .items_center()
                 .rounded(px(design::RADIUS_CONTROL))
                 .text_size(px(design::TEXT_BODY))
-                .cursor_pointer()
                 .map(|el| {
                     if index == current {
                         el.bg(rgb(theme.accent))
@@ -223,12 +224,19 @@ pub fn segmented(
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                     } else {
                         el.text_color(rgb(theme.text))
-                            .hover(|el| el.bg(rgb(crate::theme::current().surface)))
                     }
+                })
+                .child(option.into());
+            if unavailable == Some(index) {
+                return segment.opacity(0.4);
+            }
+            segment
+                .cursor_pointer()
+                .when(index != current, |el| {
+                    el.hover(|el| el.bg(rgb(crate::theme::current().surface)))
                 })
                 .key_stop()
                 .on_click(move |_, window, cx| on_pick(index, window, cx))
-                .child(*option)
         }))
 }
 

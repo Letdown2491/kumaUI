@@ -217,8 +217,9 @@ impl WeatherPanelView {
                     "Units",
                     controls::segmented(
                         "weather-units",
-                        &["°F", "°C"],
+                        ["°F", "°C"],
                         usize::from(!fahrenheit),
+                        None,
                         move |index, _, cx| {
                             settings.update(cx, |settings, cx| {
                                 settings.set_weather_fahrenheit(index == 0, cx);
