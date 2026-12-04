@@ -89,3 +89,7 @@ on it already, so the tree grows nothing).
   and any unification of the shell's sysmon parsers with the monitor's
   finer-grained ones. Divergence there is measured, not accidental, but
   neither caller has asked for the other's shape yet.
+
+## Update (2026-12-03): how the crate's version moves
+
+The crate stayed at 0.2.0 from 480d07e (2026-11-21) through three releases that changed it, because `release.sh` only asked about the apps and the changelog guard does not cover a path dependency (#186). `release.sh` now asks about kuma-platform when anything under `kuma-platform/` changed since the newest `v*` tag, and offers a minor bump whatever the apps' bump is: the changelog describes what users see, and a release that only fixes things for them can still change the library's API. The crate still gets no changelog bullets or version line, since its readers are developers, and a change to it alone does not make a release.

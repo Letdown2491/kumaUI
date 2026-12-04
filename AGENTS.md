@@ -160,6 +160,8 @@ app you say yes to gets the same kind of bump. `kuma-greeter` always has the
 same version as kuma-shell. The script does not push anything or create the
 release on GitHub.
 
+kuma-platform is a shared library, not an app, so it has no changelog section or version line. After the app questions, the script checks whether anything under `kuma-platform/` changed since the newest `v*` tag. If it did, it offers a minor bump (any API change needs one at 0.x) and adds the crate's Cargo.toml to the release commit. If nothing changed, or the version was already raised by hand, it skips it. A kuma-platform change on its own does not make a release.
+
 Each of these needs the owner's OK. Push the release commit and its tag,
 and check that CI passes on that commit. Then create the GitHub release
 with its notes from the changelog:
