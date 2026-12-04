@@ -1,20 +1,20 @@
 --- a/vendor/zed/crates/gpui_wgpu/src/wgpu_context.rs
 +++ b/vendor/zed/crates/gpui_wgpu/src/wgpu_context.rs
-@@ -133,7 +133,7 @@
-         surface: &wgpu::Surface<'_>,
+@@ -136,7 +136,7 @@
+         config: &WgpuSurfaceConfig,
          compositor_gpu: Option<CompositorGpuHint>,
      ) -> anyhow::Result<Self> {
--        Self::new_with_options(instance, surface, compositor_gpu, false)
-+        Self::new_with_options(instance, surface, compositor_gpu, false, false)
+-        Self::new_with_options(instance, surface, config, compositor_gpu, false)
++        Self::new_with_options(instance, surface, config, compositor_gpu, false, false)
      }
  
      #[cfg(not(target_family = "wasm"))]
-@@ -142,7 +142,23 @@
-         surface: &wgpu::Surface<'_>,
+@@ -146,7 +146,24 @@
+         config: &WgpuSurfaceConfig,
          compositor_gpu: Option<CompositorGpuHint>,
      ) -> anyhow::Result<Self> {
--        Self::new_with_options(instance, surface, compositor_gpu, true)
-+        Self::new_with_options(instance, surface, compositor_gpu, true, false)
+-        Self::new_with_options(instance, surface, config, compositor_gpu, true)
++        Self::new_with_options(instance, surface, config, compositor_gpu, true, false)
 +    }
 +
 +    /// KUMA PATCH: a context on a real GPU over Vulkan, or an error. For an
@@ -25,32 +25,33 @@
 +    pub fn new_vulkan_hardware(
 +        instance: wgpu::Instance,
 +        surface: &wgpu::Surface<'_>,
++        config: &WgpuSurfaceConfig,
 +        compositor_gpu: Option<CompositorGpuHint>,
 +    ) -> anyhow::Result<Self> {
 +        if std::env::var_os("ZED_DEVICE_ID").is_some() {
 +            anyhow::bail!("ZED_DEVICE_ID is set");
 +        }
-+        Self::new_with_options(instance, surface, compositor_gpu, true, true)
++        Self::new_with_options(instance, surface, config, compositor_gpu, true, true)
      }
  
      #[cfg(not(target_family = "wasm"))]
-@@ -151,6 +167,7 @@
-         surface: &wgpu::Surface<'_>,
+@@ -156,6 +173,7 @@
+         config: &WgpuSurfaceConfig,
          compositor_gpu: Option<CompositorGpuHint>,
          reject_software: bool,
 +        hardware_only: bool,
      ) -> anyhow::Result<Self> {
          let device_id_filter = Self::device_id_filter();
  
-@@ -163,6 +180,7 @@
-                 surface,
+@@ -169,6 +187,7 @@
+                 config,
                  compositor_gpu.as_ref(),
                  reject_software,
 +                hardware_only,
              ))?;
  
          Ok(Self::from_native_adapter_and_device(
-@@ -470,8 +488,24 @@
+@@ -484,8 +503,24 @@
  
      #[cfg(not(target_family = "wasm"))]
      pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
@@ -76,15 +77,15 @@
              flags: wgpu::InstanceFlags::default(),
              backend_options: wgpu::BackendOptions::default(),
              memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-@@ -506,6 +540,7 @@
-         surface: &wgpu::Surface<'_>,
+@@ -521,6 +556,7 @@
+         config: &WgpuSurfaceConfig,
          compositor_gpu: Option<&CompositorGpuHint>,
          reject_software: bool,
 +        hardware_only: bool,
      ) -> anyhow::Result<(
          wgpu::Adapter,
          wgpu::Device,
-@@ -543,6 +578,17 @@
+@@ -558,6 +594,17 @@
          for adapter in adapters {
              let info = adapter.get_info();
  

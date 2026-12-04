@@ -6,6 +6,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Changed
+
+- kumaUI is built on a newer gpui from Zed and needs Rust 1.100.1 to build.
+
 ### Fixed
 
 - The Kuma Updates panel works with kumaOS 45.11.0. It shows every step of installing a release, including the download and the build, and it no longer shows a failure on a computer that has no published release to upgrade to.

@@ -1,6 +1,6 @@
 --- a/vendor/zed/crates/gpui/src/app.rs
 +++ b/vendor/zed/crates/gpui/src/app.rs
-@@ -1426,6 +1426,24 @@
+@@ -1834,6 +1834,24 @@
          self.platform.unhide_other_apps();
      }
  
@@ -25,7 +25,7 @@
      /// Returns the list of currently active displays.
      pub fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
          self.platform.displays()
-@@ -2023,7 +2041,7 @@
+@@ -2615,7 +2633,7 @@
                  drop(result.take());
              }
          });
@@ -34,9 +34,9 @@
      }
  
      /// Creates an `AsyncApp`, which can be cloned and has a static lifetime
-@@ -2961,6 +2979,7 @@
-                 cx.window_update_stack.pop();
- 
+@@ -3536,6 +3554,7 @@
+             }
+             fn trail(window_id: WindowId, window: Box<Window>, cx: &mut App) -> Option<()> {
                  if window.removed {
 +                    log::info!("kuma-debug: slab REMOVE window {:?}", window_id);
                      cx.end_platform_drag(window_id);

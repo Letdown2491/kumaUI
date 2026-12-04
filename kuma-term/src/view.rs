@@ -14,7 +14,7 @@ use futures::StreamExt;
 use gpui::{
     App, Bounds, ClipboardItem, Context, Div, FocusHandle, Focusable, FontStyle, FontWeight,
     KeyDownEvent, Keystroke, MouseButton, ParentElement, Pixels, Render, ScrollDelta,
-    ScrollWheelEvent, SharedString, Task, TextRun, UnderlineStyle, Window, WindowTextSystem,
+    ScrollEvent, SharedString, Task, TextRun, UnderlineStyle, Window, WindowTextSystem,
     canvas, div, fill, point, prelude::*, px, size, underline_y_offset,
 };
 use log::warn;
@@ -46,9 +46,7 @@ const CLIPBOARD_ASK_TIMEOUT: Duration = Duration::from_secs(10);
 /// overflow just costs one rebuild burst after very long scrolls.
 const ROW_SHAPE_CACHE_CAP: usize = 4096;
 
-/// Domain tag mixed into the line-layout cache keys, so a row hash can
-/// never collide with another text-system user's hash (we all feed the
-/// same text-system cache).
+/// Domain tag mixed into the row cache's keys.
 const SHAPE_DOMAIN_ROW: u64 = 0x524f5730;
 
 fn hsla_of(c: Rgb8) -> gpui::Hsla {
@@ -840,20 +838,16 @@ impl TerminalView {
         }
     }
 
-    /// The shaped render for one grid row: cache hit returns the stored
-    /// build, miss builds and stores. The key doubles as the text hash for
-    /// gpui's line-layout cache, so an unchanged row pays neither the cell
-    /// walk nor the shaper.
+    /// The render for one grid row: cache hit returns the stored build,
+    /// miss builds and stores, so an unchanged row skips the cell walk.
+    /// gpui's line-layout cache, keyed by the text and its runs, spares
+    /// the shaper.
     fn row_render(&mut self, row: &Row) -> Arc<RowRender> {
         let key = SHAPE_DOMAIN_ROW ^ hash_row(row);
         if let Some(cached) = self.row_shapes.get(&key) {
             return cached.clone();
         }
-        let built = RowRender {
-            key,
-            ..build_row(row, &self.font, &self.theme)
-        };
-        let built = Arc::new(built);
+        let built = Arc::new(build_row(row, &self.font, &self.theme));
         if self.row_shapes.len() >= ROW_SHAPE_CACHE_CAP {
             // drop the oldest half by insertion order: a wholesale
             // clear let one scrolling burst wipe the idle screen's
@@ -1499,7 +1493,7 @@ impl TerminalView {
         cx.notify();
     }
 
-    fn on_wheel(&mut self, event: &ScrollWheelEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    fn on_wheel(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
         // a scroll dismisses the context menu like a click would
         if self.menu_at.take().is_some() {
             cx.notify();
@@ -2109,7 +2103,7 @@ impl Render for TerminalView {
                     .p(px(PADDING))
                     .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
-            .on_scroll_wheel(cx.listener(Self::on_wheel))
+            .on_scroll(cx.listener(Self::on_wheel))
             // all three buttons: local selection only ever uses the
             // left, but a reporting program wants the others too
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -2246,9 +2240,6 @@ fn cell_metrics(
 /// One painted row: the shaped text plus everything painted behind or
 /// instead of it.
 struct RowRender {
-    /// this row's content hash: the key into both the view's cache and
-    /// gpui's line-layout cache
-    key: u64,
     text: String,
     runs: Vec<TextRun>,
     /// background rects, cell aligned: (column, length, color)
@@ -2464,7 +2455,6 @@ fn build_row(row: &Row, font: &gpui::Font, theme: &Theme) -> RowRender {
     flush_bg_at_end(&mut bg_quads, bg_open.take());
 
     RowRender {
-        key: 0,
         text,
         runs,
         bg_quads,
@@ -2597,13 +2587,11 @@ fn paint_row_text(
     font_size: Pixels,
     window: &mut Window,
 ) -> gpui::Result<()> {
-    let shaped = window.text_system().shape_line_by_hash(
-        row.key,
-        row.text.len(),
+    let shaped = window.text_system().shape_line(
+        SharedString::from(row.text.clone()),
         font_size,
         &row.runs,
         None,
-        || SharedString::from(row.text.clone()),
     );
     let padding_top = (cell_h - f32::from(shaped.ascent) - f32::from(shaped.descent)) / 2.0;
     let baseline = y + px(padding_top + f32::from(shaped.ascent));
@@ -2843,7 +2831,7 @@ impl GridPaint {
         // partially revealed row pokes above the top edge): the layer
         // clips the whole paint to the grid rect, so nothing bleeds
         // into the padding or the tab bar
-        window.paint_layer(bounds, |window| {
+        window.paint_layer(|window| {
             // the washes bucket per row once, at paint start: filtering
             // every span against every row made the paint O(rows x spans)
             // when a selection or a search lit up the screen
@@ -3785,7 +3773,7 @@ mod tests {
                     keystroke: Keystroke {
                         key: c.to_string(),
                         key_char: Some(c.to_string()),
-                        ..Keystroke::parse(&c.to_string()).unwrap()
+                        ..Keystroke::parse_with_os(&c.to_string(), gpui::OperatingSystem::Linux).unwrap()
                     },
                     is_held: false,
                     prefer_character_input: false,
@@ -3793,7 +3781,7 @@ mod tests {
                 .collect()
         };
         let chord = |s: &str| KeyDownEvent {
-            keystroke: Keystroke::parse(s).unwrap(),
+            keystroke: Keystroke::parse_with_os(s, gpui::OperatingSystem::Linux).unwrap(),
             is_held: false,
             prefer_character_input: false,
         };
@@ -3875,7 +3863,7 @@ mod tests {
         app.run_until_parked();
 
         let chord = |s: &str| KeyDownEvent {
-            keystroke: Keystroke::parse(s).unwrap(),
+            keystroke: Keystroke::parse_with_os(s, gpui::OperatingSystem::Linux).unwrap(),
             is_held: false,
             prefer_character_input: false,
         };
@@ -3985,7 +3973,7 @@ mod tests {
         app.run_until_parked();
 
         let chord = |s: &str| KeyDownEvent {
-            keystroke: Keystroke::parse(s).unwrap(),
+            keystroke: Keystroke::parse_with_os(s, gpui::OperatingSystem::Linux).unwrap(),
             is_held: false,
             prefer_character_input: false,
         };
@@ -4054,7 +4042,7 @@ mod tests {
                     keystroke: Keystroke {
                         key: c.to_string(),
                         key_char: Some(c.to_string()),
-                        ..Keystroke::parse(&c.to_string()).unwrap()
+                        ..Keystroke::parse_with_os(&c.to_string(), gpui::OperatingSystem::Linux).unwrap()
                     },
                     is_held: false,
                     prefer_character_input: false,

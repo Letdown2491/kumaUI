@@ -84,7 +84,7 @@ building:
     not `.id()`.
   - if/else render branches must share one element type: give every branch
     `.id(...)` (ids nest under the row's `.id(ix)`, staying unique).
-  - `Keystroke::parse(k)` leaves `key_char` None; the rename and compress
+  - `Keystroke::parse(k)` (`parse_with_os(k, OperatingSystem::Linux)` for a string that is not a literal) leaves `key_char` None; the rename and compress
     buffers insert from `key_char`, so printable-key tests must set
     `keystroke.key_char = Some(...)`.
   - The notify 8.x watch mask includes OPEN: any readdir of a watched

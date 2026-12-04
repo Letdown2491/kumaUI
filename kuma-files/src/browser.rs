@@ -18,7 +18,7 @@ use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent,
     ExternalDragPayload, ExternalPaths, FileDragPaths, FocusHandle, Focusable, Font,
     HighlightStyle, ImageSource, KeyDownEvent, MouseDownEvent, MouseMoveEvent, MouseButton,
-    MouseUpEvent, ObjectFit, Pixels, Point, Render, RenderImage, Rgba, ScrollWheelEvent, Stateful,
+    MouseUpEvent, ObjectFit, Pixels, Point, Render, RenderImage, Rgba, ScrollEvent, Stateful,
     StyledText, TextRun, UnderlineStyle, Window, div, img, list, point, prelude::*, px,
     relative, rgba, rgb, svg, uniform_list, FontStyle, FontWeight, SharedString,
 };
@@ -9570,7 +9570,7 @@ impl Browser {
         // clamps live in ql_clamp_pan at render), release drops the
         // drag. On non-image panes the handlers idle.
         let drag_pane = pane
-            .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 let Some(entry) = this
                     .tab()
                     .cursor
@@ -14612,7 +14612,7 @@ mod browser_ux_keys {
 
     pub(crate) fn key(k: &str) -> KeyDownEvent {
         KeyDownEvent {
-            keystroke: Keystroke::parse(k).unwrap(),
+            keystroke: Keystroke::parse_with_os(k, gpui::OperatingSystem::Linux).unwrap(),
             is_held: false,
             prefer_character_input: false,
         }
@@ -17153,7 +17153,7 @@ mod browser_rename {
     use gpui::{Keystroke, TestApp};
 
     fn key(k: &str) -> KeyDownEvent {
-        let mut keystroke = Keystroke::parse(k).unwrap();
+        let mut keystroke = Keystroke::parse_with_os(k, gpui::OperatingSystem::Linux).unwrap();
         // printable keys arrive with key_char on the real input path;
         // the rename buffer inserts from key_char
         if keystroke.key.chars().count() == 1 {

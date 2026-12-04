@@ -1,6 +1,35 @@
 --- a/vendor/zed/crates/gpui/src/elements/div.rs
 +++ b/vendor/zed/crates/gpui/src/elements/div.rs
-@@ -2319,6 +2319,9 @@
+@@ -904,7 +904,9 @@
+     /// Selectors are only recorded in debug builds with the `test-support`
+     /// feature. Elsewhere this is a no-op, so `test-support` can stay enabled
+     /// in release builds without the per-frame cost.
+-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
++    // KUMA PATCH: record selectors in every test-support build, optimized
++    // ones included, as before Zed #65056: kumaUI tests run with --release
++    #[cfg(any(test, feature = "test-support"))]
+     fn debug_selector(mut self, f: impl FnOnce() -> String) -> Self {
+         self.interactivity().debug_selector = Some(f());
+         self
+@@ -916,7 +918,7 @@
+     /// Selectors are only recorded in debug builds with the `test-support`
+     /// feature. Elsewhere this is a no-op, so `test-support` can stay enabled
+     /// in release builds without the per-frame cost.
+-    #[cfg(not(any(test, all(debug_assertions, feature = "test-support"))))]
++    #[cfg(not(any(test, feature = "test-support")))]
+     #[inline]
+     fn debug_selector(self, _: impl FnOnce() -> String) -> Self {
+         self
+@@ -2290,7 +2292,7 @@
+     #[cfg(any(feature = "inspector", debug_assertions))]
+     pub(crate) source_location: Option<&'static core::panic::Location<'static>>,
+ 
+-    #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
++    #[cfg(any(test, feature = "test-support"))]
+     pub(crate) debug_selector: Option<String>,
+ }
+ 
+@@ -2415,6 +2417,9 @@
  
          if let Some(focus_handle) = self.tracked_focus_handle.as_ref() {
              window.set_focus_handle(focus_handle, cx);
@@ -10,3 +39,12 @@
  
              if window.a11y.is_active() {
                  if let Some(global_id) = global_id {
+@@ -2637,7 +2642,7 @@
+ 
+                 let style = self.compute_style_internal(hitbox, element_state.as_mut(), window, cx);
+ 
+-                #[cfg(any(test, all(debug_assertions, feature = "test-support")))]
++                #[cfg(any(test, feature = "test-support"))]
+                 if let Some(debug_selector) = &self.debug_selector {
+                     window
+                         .next_frame

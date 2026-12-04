@@ -229,14 +229,6 @@ impl MeasureHeight {
     }
 }
 
-impl IntoElement for MeasureHeight {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
-    }
-}
-
 impl Element for MeasureHeight {
     type RequestLayoutState = LayoutId; // the child's
     type PrepaintState = ();

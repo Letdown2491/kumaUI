@@ -975,8 +975,8 @@ impl Render for DockView {
                         cx.notify();
                     }))
                     .when(layout.overflow() > 0., |el| {
-                        el.on_scroll_wheel(cx.listener(
-                            move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                        el.on_scroll(cx.listener(
+                            move |this, event: &gpui::ScrollEvent, _, cx| {
                                 let delta = event.delta.pixel_delta(px(layout.size.cell()));
                                 // a wheel only goes one way, so it moves a
                                 // dock on any edge
@@ -1611,7 +1611,7 @@ fn dock_icon(
             this.menu_open = true;
             cx.notify();
         }))
-        .on_scroll_wheel(cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+        .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
             // a crowded dock scrolls itself instead
             if layout.overflow() > 0. {
                 return;

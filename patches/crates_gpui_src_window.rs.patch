@@ -1,6 +1,6 @@
 --- a/vendor/zed/crates/gpui/src/window.rs
 +++ b/vendor/zed/crates/gpui/src/window.rs
-@@ -1181,6 +1181,7 @@
+@@ -1476,6 +1476,7 @@
      pub(crate) element_opacity: f32,
      pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
      pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
@@ -8,15 +8,15 @@
      /// The [`TextInputConfiguration`] most recently forwarded to the platform
      /// window, so that only actual changes are forwarded (reconfiguring a live
      /// input session can restart the IME connection).
-@@ -2041,6 +2042,7 @@
+@@ -2684,6 +2685,7 @@
              content_mask_stack: Vec::new(),
              element_opacity: 1.0,
              requested_autoscroll: None,
 +            focused_bounds: None,
              last_text_input_configuration: None,
-             focused_text_input_active: false,
+             focused_text_input: None,
              rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
-@@ -2812,6 +2814,19 @@
+@@ -3603,6 +3605,19 @@
          self.active.get()
      }
  
@@ -36,11 +36,3 @@
      /// Returns whether this window is considered to be the window
      /// that currently owns the mouse cursor.
      /// On mac, this is equivalent to `is_window_active`.
-@@ -5751,7 +5766,6 @@
-             self.mouse_hit_test = hit_test;
-             self.reset_cursor_style(cx);
-         }
--
-         #[cfg(any(feature = "inspector", debug_assertions))]
-         if self.is_inspector_picking(cx) {
-             self.handle_inspector_mouse_event(event, cx);

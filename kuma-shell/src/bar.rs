@@ -762,8 +762,8 @@ impl ShellBar {
                         .when(widget.mode != WidgetMode::Icon, |el| {
                             el.child(number(format!("{}%", volume.percent), color))
                         })
-                        .on_scroll_wheel(cx.listener(
-                            |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                        .on_scroll(cx.listener(
+                            |this, event: &gpui::ScrollEvent, _, cx| {
                                 let steps = this.scroll.take(
                                     WidgetKind::Status,
                                     event.delta,
@@ -926,7 +926,7 @@ impl ShellBar {
                     None,
                 )
                 .cursor_pointer()
-                .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
+                .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
                     let steps =
                         this.scroll
                             .take(WidgetKind::Volume, event.delta, Swipe::Repeats, Instant::now());
@@ -962,7 +962,7 @@ impl ShellBar {
                     None,
                 )
                 .cursor_pointer()
-                .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
+                .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
                     let steps =
                         this.scroll
                             .take(WidgetKind::Brightness, event.delta, Swipe::Repeats, Instant::now());
@@ -1232,8 +1232,8 @@ impl ShellBar {
                         });
                     }
                 }))
-                .on_scroll_wheel(
-                    cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                .on_scroll(
+                    cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
                         let steps =
                             this.scroll
                                 .take(WidgetKind::Media, event.delta, Swipe::Once, Instant::now());
@@ -2274,7 +2274,7 @@ fn workspaces_widget(
         .flex_row()
         .items_center()
         .px(px(BUTTON_ROOM - 2.))
-        .on_scroll_wheel(cx.listener(|this, event: &gpui::ScrollWheelEvent, _, cx| {
+        .on_scroll(cx.listener(|this, event: &gpui::ScrollEvent, _, cx| {
             let steps =
                 this.scroll
                     .take(WidgetKind::Workspaces, event.delta, Swipe::Once, Instant::now());

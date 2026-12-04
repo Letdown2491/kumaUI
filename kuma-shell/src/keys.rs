@@ -155,7 +155,7 @@ mod tests {
 
     #[test]
     fn tab_and_arrows_move_but_shortcuts_do_not() {
-        let way = |key: &str| direction(&Keystroke::parse(key).unwrap());
+        let way = |key: &str| direction(&Keystroke::parse_with_os(key, gpui::OperatingSystem::Linux).unwrap());
         for key in ["tab", "down", "right"] {
             assert_eq!(way(key), Some(true), "{key}");
         }

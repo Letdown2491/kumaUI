@@ -1,6 +1,6 @@
 --- a/vendor/zed/crates/gpui/src/platform.rs
 +++ b/vendor/zed/crates/gpui/src/platform.rs
-@@ -225,6 +225,18 @@
+@@ -453,6 +453,18 @@
          options: WindowParams,
      ) -> anyhow::Result<Box<dyn PlatformWindow>>;
  
@@ -19,7 +19,7 @@
      /// Returns the appearance of the application's windows.
      fn window_appearance(&self) -> WindowAppearance;
  
-@@ -413,6 +425,13 @@
+@@ -686,6 +698,13 @@
      /// across system restarts.
      fn uuid(&self) -> Result<Uuid>;
  
@@ -33,7 +33,7 @@
      /// Get the bounds for this display
      fn bounds(&self) -> Bounds<Pixels>;
  
-@@ -2384,6 +2403,16 @@
+@@ -2983,6 +3002,16 @@
      pub traffic_light_position: Option<Point<Pixels>>,
  }
  
@@ -50,7 +50,7 @@
  /// The kind of window to create
  #[derive(Clone, Debug, PartialEq, Eq)]
  pub enum WindowKind {
-@@ -2410,6 +2439,12 @@
+@@ -3009,6 +3038,12 @@
      #[cfg(all(target_os = "linux", feature = "wayland"))]
      LayerShell(layer_shell::LayerShellOptions),
  

@@ -17,7 +17,7 @@ use std::fs;
 use gpui::{
     div, img, prelude::*, px, size, App, AppContext, Bounds, FocusHandle, Focusable, ImageSource,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    Render, RenderImage, ScrollWheelEvent, SharedString, TitlebarOptions, Window, WindowBounds,
+    Render, RenderImage, ScrollEvent, SharedString, TitlebarOptions, Window, WindowBounds,
     WindowOptions,
 };
 
@@ -819,7 +819,7 @@ impl Render for Viewer {
                 .flex()
                 .items_center()
                 .justify_center()
-                .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, _, cx| {
+                .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                     // one wheel notch is about 1/1.2, same as the
                     // +/- keys; trackpads land in between smoothly
                     let dy: f32 = event.delta.pixel_delta(px(20.)).y.into();
@@ -1031,7 +1031,7 @@ mod tests {
 
     fn key(k: &str) -> KeyDownEvent {
         KeyDownEvent {
-            keystroke: Keystroke::parse(k).unwrap(),
+            keystroke: Keystroke::parse_with_os(k, gpui::OperatingSystem::Linux).unwrap(),
             is_held: false,
             prefer_character_input: false,
         }

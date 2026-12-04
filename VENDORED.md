@@ -17,8 +17,7 @@ lets us fix problems before Zed does.
 ./scripts/vendor-gpui.sh <commit>   # another version, to try it
 ```
 
-kumaUI uses Zed commit `40180d9c40e2d20eb63d388bff920818f2910b53` (`main`,
-2026-09-30).
+kumaUI uses Zed commit `e0c88ef2133859cfe0259df9db2b80570588cda4` (`main`, 2026-12-04).
 
 Run this before the first build, and again when the version or anything in
 `patches/` changes. **It replaces `vendor/zed`, so save any changes you made
@@ -69,15 +68,6 @@ To move to a newer version of Zed:
   hover on the dead window). The forwarding methods (`handle_input`,
   `set_focused`, `set_hovered`, `report_visibility`, `set_appearance`,
   `set_button_layout`) now return early on a closed window.
-- `crates/gpui_linux/src/linux/wayland/client.rs`: `GlobalRemove` retires
-  the bound `wl_output` (registry names tracked in `output_global_names`).
-  A compositor removes the global on unplug or output disable, the inert
-  object sees no event of its own, and the upstream TODO left
-  `cx.displays()` reporting outputs that are gone for the rest of the
-  session. With ghosts, the shell's surfaces watch would keep creating
-  layer surfaces the compositor immediately closes (a 2s create/close
-  spin against a displayless compositor); retired outputs make
-  `cx.displays()` truthful so the watch can idle.
 - `crates/gpui_linux/src/linux/wayland/client.rs`: outbound drag
   (`start_external_drag`) advertises `DndAction::Copy` only, where
   upstream advertises `Copy | Move`. Real targets (Nautilus) pick Move
@@ -94,9 +84,7 @@ To move to a newer version of Zed:
   buffer, surface) rides on `ExternalDrag` and its `Drop` destroys all
   four when the drag finishes or cancels. The pill carries the file
   name (or an "N items" count), rasterized CPU-side with zed-font-kit's
-  freetype loader, one A8 canvas per glyph; that adds two dependencies
-  to `gpui_linux` (`font-kit`, already in the build via gpui_wgpu, and
-  `pathfinder_geometry`, both from the vendored workspace). Found by
+  freetype loader, one A8 canvas per glyph; that adds `font-kit` (already in the build through gpui_wgpu, with its `source` feature) to `gpui_linux`'s dependencies. Found by
   the kuma-files DnD spike (issue #25).
 - `crates/gpui_linux/src/linux/wayland/window.rs`: `set_size_and_scale`
   skips `wp_viewport::set_destination` when the size is zero. Layer
@@ -115,14 +103,15 @@ To move to a newer version of Zed:
   height under the bar and ran past both ends of its space. Found by
   the crowded dock.
 - `crates/gpui/src/platform.rs`, `crates/gpui/src/app.rs`,
-  `crates/gpui_linux/src/linux/platform.rs`, and the Wayland backend's
+  `crates/gpui_linux/src/linux/platform.rs`,
+  `crates/gpui_linux/src/linux/display_connection.rs` (X11 and headless refuse the lock), and the Wayland backend's
   `client.rs` and `window.rs`: the session lock (ext-session-lock-v1,
   ADR-0020). `App::lock_session()` returns a stream of
   `SessionLockEvent`, `App::unlock_session()` works only after `Locked`,
   and `WindowKind::SessionLock` is a display's lock surface. Breaking the
   protocol's rules is fatal, so the backend keeps them: it skips the
   first commit, keeps the configured size, refuses a second surface for
-  an output, and closes a surface when its output's global goes.
+  an output, and closes a surface when its output's global goes. Upstream retires a removed output itself since 2026-12 (it used to keep reporting it), so the patch only adds the lock surface's close.
 - `crates/gpui_wgpu/src/wgpu_context.rs` and
   `crates/gpui_wgpu/src/wgpu_renderer.rs`: a new GPU context tries
   Vulkan alone first, and keeps it only on a discrete or integrated GPU
@@ -137,21 +126,8 @@ To move to a newer version of Zed:
   the window, and with only software Vulkan: each chose what upstream
   chooses. Intel and NVIDIA hardware and a real device loss are untested.
 
-- `crates/gpui_wgpu/src/cosmic_text_system.rs`: color emoji faces are
-  exempted from the "no 'm' in the charmap" face eviction. A color
-  emoji font carries no letters, so eviction deleted Noto Color Emoji
-  from the session's whole font database and every emoji character
-  fell through to a notdef box in the terminal's primary mono face
-  (found while drawing the kuma-term grid).
-  Upstream gets away with it because Segoe Fluent Icons was the only
-  letter-less face its test suite ever met. On formats: swash paints
-  bitmap (CBDT/CBLC) emoji faces and cannot rasterize COLRv1, whose
-  base outlines are empty. Fedora's noto-emoji packaging switched to
-  COLRv1 in April 2025 and no longer packages a bitmap build, so
-  kumaOS vendors the CBDT NotoColorEmoji.ttf into its image (kuma
-  repo, `assets/noto-emoji/`); this patch is what lets that vendored
-  face survive the eviction its letter-less charmap would otherwise
-  trigger.
+- `crates/gpui_wgpu/src/cosmic_text_system.rs`: a color emoji face that swash cannot draw is removed from the font database. Upstream stopped removing letter-less faces (so CBDT emoji faces stay for fallback), but it now also counts COLR faces as color glyph faces. swash paints bitmap (CBDT/CBLC) emoji and cannot rasterize COLRv1, whose base outlines are empty, and Fedora's noto-emoji packaging switched to COLRv1 in April 2025. kumaOS vendors the CBDT NotoColorEmoji.ttf into its image (kuma repo, `assets/noto-emoji/`); this patch keeps a COLRv1 face of the same family from shadowing it and painting every emoji blank.
+- `crates/gpui/src/elements/div.rs`: `debug_selector` records selectors in every build with `test-support`, as before Zed #65056, which limited it to debug builds. kumaUI's tests run with `--release`, and Koguma's and Kamuy's tests find elements by their selectors. Only the apps' dev-dependencies turn on `test-support`, so the apps themselves never pay for it.
 
 ## Good to know
 

@@ -30,8 +30,8 @@ roxmltree = "0.20"
 # vendored gpui's, so the unified build adds no code either).
 # A DynamicImage out keeps the thumb pipeline, disk cache, and
 # viewer rotation uniform with the other decodable kinds.
-resvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
-usvg = { version = "0.46.0", default-features = false, features = ["text", "system-fonts"] }
+resvg = { version = "0.49.0", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+usvg = { version = "0.49.0", default-features = false, features = ["text", "system-fonts"] }
 # video: in-process libav decode (kumaOS ships ffmpeg-libs, no CLI;
 # headers are the free build's, same sonames as the runtime libs).
 # The sys crate, not ffmpeg-next: the safe wrapper's 9.0.0 release

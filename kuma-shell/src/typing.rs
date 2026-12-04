@@ -51,7 +51,7 @@ mod tests {
     use super::*;
 
     fn key(name: &str, key_char: Option<&str>) -> Keystroke {
-        let mut keystroke = Keystroke::parse(name).unwrap();
+        let mut keystroke = Keystroke::parse_with_os(name, gpui::OperatingSystem::Linux).unwrap();
         keystroke.key_char = key_char.map(str::to_owned);
         keystroke
     }
