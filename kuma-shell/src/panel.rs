@@ -1216,6 +1216,33 @@ fn detached_origin(
     (x + DETACHED_GAP - inset_x, y + DETACHED_GAP - inset_y)
 }
 
+/// The panel's frame around content whose laid-out height sets the
+/// panel's height: the measured-panel flow most panels share. `height`
+/// picks the view's stored height, which the frame is drawn at; it
+/// follows the content and redraws only on a real change (more than half
+/// a pixel), so the measuring converges. The surface itself is never
+/// resized: it spans the output, and the drawer reads this height at
+/// render.
+pub fn measured_chrome<V: 'static>(
+    geometry: PanelGeometry,
+    content: impl IntoElement,
+    height: impl Fn(&mut V) -> &mut f32 + 'static,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) -> Stateful<Div> {
+    let view = cx.weak_entity();
+    let measured = MeasureHeight::new(content, move |measured, _, cx| {
+        let _ = view.update(cx, |this, cx| {
+            let stored = height(this);
+            if (*stored - measured).abs() > 0.5 {
+                *stored = measured;
+                cx.notify();
+            }
+        });
+    });
+    chrome(geometry, window, cx, measured)
+}
+
 /// The host-owned wrapper every Panel wears (ADR-0004): paints the drawer
 /// silhouette (or, detached, a rounded card over the body rect), maps the input region to the body rect (cove corners stay
 /// click-through), insets the content by the cove, and dismisses on Esc.

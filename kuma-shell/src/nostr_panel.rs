@@ -513,16 +513,13 @@ impl Render for NostrSignerView {
             .child(rail)
             .child(pane);
 
-        let view = cx.weak_entity();
-        let measured = crate::panel::MeasureHeight::new(content, move |height, _, cx| {
-            let _ = view.update(cx, |this, cx| {
-                if (this.geometry.height - height).abs() > 0.5 {
-                    this.geometry.height = height;
-                    cx.notify();
-                }
-            });
-        });
-        crate::panel::chrome(self.geometry, window, cx, measured)
+        crate::panel::measured_chrome(
+            self.geometry,
+            content,
+            |this| &mut this.geometry.height,
+            window,
+            cx,
+        )
     }
 }
 

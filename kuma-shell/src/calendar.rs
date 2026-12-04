@@ -223,24 +223,13 @@ impl Render for CalendarView {
             )
             .child(self.time_format(cx));
 
-        // report the laid-out content height back into this view's
-        // geometry; converges when the delta is sub-pixel. The surface
-        // is never resized: it spans the output, and the drawer reads
-        // this height at render.
-        let view = cx.weak_entity();
-        let measured = crate::panel::MeasureHeight::new(content, move |height, _window, cx| {
-            let Some(view) = view.upgrade() else {
-                return;
-            };
-            view.update(cx, |this, cx| {
-                if (this.geometry.height - height).abs() > 0.5 {
-                    this.geometry.height = height;
-                    cx.notify();
-                }
-            });
-        });
-
-        crate::panel::chrome(self.geometry, window, cx, measured)
+        crate::panel::measured_chrome(
+            self.geometry,
+            content,
+            |this| &mut this.geometry.height,
+            window,
+            cx,
+        )
     }
 }
 

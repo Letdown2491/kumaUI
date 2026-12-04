@@ -1370,16 +1370,13 @@ impl Render for DockMenuView {
                     .child(title),
             )
             .children(rows);
-        let view = cx.weak_entity();
-        let measured = crate::panel::MeasureHeight::new(content, move |height, _, cx| {
-            let _ = view.update(cx, |this, cx| {
-                if (this.height - height).abs() > 0.5 {
-                    this.height = height;
-                    cx.notify();
-                }
-            });
-        });
-        crate::panel::chrome(self.geometry, window, cx, measured)
+        crate::panel::measured_chrome(
+            self.geometry,
+            content,
+            |this| &mut this.height,
+            window,
+            cx,
+        )
     }
 }
 
