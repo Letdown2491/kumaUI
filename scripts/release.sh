@@ -5,7 +5,8 @@
 # any Added or Removed infers a minor bump (at 0.x that is also where
 # breaking changes ride); only Changed and Fixed infer a patch. Kind
 # decides, not amount. The script asks which apps move, bumps their
-# Cargo.tomls, inserts the release heading with the version lines,
+# Cargo.tomls, asks about kuma-platform if it changed since the last
+# tag, inserts the release heading with the version lines,
 # commits, then builds and installs through build.sh. The order is the
 # fix for the parent-stamp bug (v0.4.1 and v0.5.1 both shipped binaries
 # stamped with the release commit's parent and needed a manual rebuild
@@ -73,6 +74,29 @@ if [ -z "$train" ]; then
   exit 1
 fi
 
+# kuma-platform is a library the apps share, not an app: it has no
+# changelog section or version line, so the changelog's bump says nothing
+# about it. Ask only when it changed since the last release, and offer a
+# minor bump, since at 0.x any API change needs one, even in a release
+# that only fixes things for users. A bump made by hand since then counts.
+platform=kuma-platform
+last_tag=$(git tag --list 'v*' --sort=-v:refname | head -1)
+platform_old=$(grep -m1 '^version = ' "$platform/Cargo.toml" | cut -d'"' -f2)
+if [ -z "$last_tag" ]; then
+  echo "release: no earlier v* tag; skipping $platform"
+elif git diff --quiet "$last_tag" HEAD -- "$platform/"; then
+  echo "release: $platform unchanged since $last_tag; skipping it"
+elif [ "$(git show "$last_tag:$platform/Cargo.toml" | grep -m1 '^version = ' | cut -d'"' -f2)" != "$platform_old" ]; then
+  echo "release: $platform already moved to $platform_old since $last_tag; skipping it"
+else
+  platform_new=$(bump_version "$platform_old" minor)
+  read -rp "release: $platform changed since $last_tag; bump $platform_old -> $platform_new? [Y/n] " answer
+  case "$answer" in
+    n*|N*) ;;
+    *) sed -i "s/^version = \"$platform_old\"/version = \"$platform_new\"/" "$platform/Cargo.toml" ;;
+  esac
+fi
+
 # the version lines name every app's version as of this release
 lines=""
 for app in "${APPS[@]}"; do
@@ -98,7 +122,7 @@ awk '
 # has nothing left to rewrite
 ./scripts/build.sh update -w
 
-git add CHANGELOG.md Cargo.lock "${APPS[@]/%//Cargo.toml}"
+git add CHANGELOG.md Cargo.lock "${APPS[@]/%//Cargo.toml}" "$platform/Cargo.toml"
 git commit -m "release: v$train"
 
 # build and install: HEAD is the release commit now, so the binaries'

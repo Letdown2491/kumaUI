@@ -1,6 +1,6 @@
 --- a/vendor/zed/crates/gpui_wgpu/src/wgpu_renderer.rs
 +++ b/vendor/zed/crates/gpui_wgpu/src/wgpu_renderer.rs
-@@ -302,37 +302,25 @@
+@@ -309,43 +309,34 @@
              .window_handle()
              .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
  
@@ -30,7 +30,11 @@
 -                .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?
 -        };
 -
++        //
++        // KUMA PATCH: a new context comes from `create_context`, which tries
++        // Vulkan alone on a real GPU before upstream's full selection.
          let mut ctx_ref = gpu_context.borrow_mut();
+         let surface_configured = ctx_ref.is_none();
 -        let context = match ctx_ref.as_mut() {
 +        let (context, surface) = match ctx_ref.as_mut() {
              Some(context) => {
@@ -41,28 +45,43 @@
 +                (context, surface)
 +            }
 +            None => {
-+                let (context, surface) =
-+                    create_context(window, window_handle.as_raw(), compositor_gpu, false)?;
++                let (context, surface) = create_context(
++                    window,
++                    window_handle.as_raw(),
++                    &config,
++                    compositor_gpu,
++                    false,
++                )?;
 +                (ctx_ref.insert(context), surface)
              }
--            None => ctx_ref.insert(WgpuContext::new(instance, &surface, compositor_gpu)?),
+-            None => ctx_ref.insert(WgpuContext::new(
+-                instance,
+-                &surface,
+-                &config,
+-                compositor_gpu,
+-            )?),
          };
  
          let atlas = Arc::new(WgpuAtlas::from_context(context));
-@@ -2237,10 +2225,8 @@
+@@ -2213,13 +2204,12 @@
              // may need more time to come back (e.g. after suspend/resume).
              std::thread::sleep(std::time::Duration::from_millis(350));
  
 -            let instance = WgpuContext::instance(Some(Box::new(window.clone())));
 -            let surface = create_surface(&instance, window_handle.as_raw())?;
--            let new_context =
--                WgpuContext::new_rejecting_software(instance, &surface, self.compositor_gpu)?;
-+            let (new_context, surface) =
-+                create_context(window, window_handle.as_raw(), self.compositor_gpu, true)?;
+-            let new_context = WgpuContext::new_rejecting_software(
+-                instance,
+-                &surface,
++            let (new_context, surface) = create_context(
++                window,
++                window_handle.as_raw(),
+                 &config,
+                 self.compositor_gpu,
++                true,
+             )?;
              *gpu_context.borrow_mut() = Some(new_context);
              surface
-         } else {
-@@ -2549,6 +2535,42 @@
+@@ -2522,6 +2512,44 @@
      range.start as u32..range.end as u32
  }
  
@@ -73,6 +92,7 @@
 +fn create_context<W>(
 +    window: &W,
 +    raw_window_handle: raw_window_handle::RawWindowHandle,
++    config: &WgpuSurfaceConfig,
 +    compositor_gpu: Option<CompositorGpuHint>,
 +    reject_software: bool,
 +) -> anyhow::Result<(WgpuContext, wgpu::Surface<'static>)>
@@ -82,7 +102,8 @@
 +    let vulkan = || {
 +        let instance = WgpuContext::vulkan_instance(Some(Box::new(window.clone())));
 +        let surface = create_surface(&instance, raw_window_handle)?;
-+        let context = WgpuContext::new_vulkan_hardware(instance, &surface, compositor_gpu)?;
++        let context =
++            WgpuContext::new_vulkan_hardware(instance, &surface, config, compositor_gpu)?;
 +        anyhow::Ok((context, surface))
 +    };
 +    match vulkan() {
@@ -95,9 +116,9 @@
 +    let surface = create_surface(&instance, raw_window_handle)
 +        .map_err(|e| anyhow::anyhow!("Failed to create surface: {e}"))?;
 +    let context = if reject_software {
-+        WgpuContext::new_rejecting_software(instance, &surface, compositor_gpu)?
++        WgpuContext::new_rejecting_software(instance, &surface, config, compositor_gpu)?
 +    } else {
-+        WgpuContext::new(instance, &surface, compositor_gpu)?
++        WgpuContext::new(instance, &surface, config, compositor_gpu)?
 +    };
 +    Ok((context, surface))
 +}

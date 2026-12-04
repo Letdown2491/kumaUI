@@ -1,0 +1,29 @@
+--- a/vendor/zed/crates/gpui_linux/src/linux/display_connection.rs
++++ b/vendor/zed/crates/gpui_linux/src/linux/display_connection.rs
+@@ -146,6 +146,26 @@
+         )
+     }
+ 
++    // KUMA PATCH: the session lock (ext-session-lock-v1) exists only on
++    // Wayland; X11 and headless refuse it
++    pub(crate) fn lock_session(
++        &self,
++    ) -> anyhow::Result<futures::channel::mpsc::UnboundedReceiver<gpui::SessionLockEvent>> {
++        match self {
++            #[cfg(feature = "wayland")]
++            DisplayConnection::Wayland(connection) => connection.lock_session(),
++            _ => Err(anyhow::anyhow!("this compositor has no session lock")),
++        }
++    }
++
++    pub(crate) fn unlock_session(&self) -> bool {
++        match self {
++            #[cfg(feature = "wayland")]
++            DisplayConnection::Wayland(connection) => connection.unlock_session(),
++            _ => false,
++        }
++    }
++
+     pub(crate) fn active_window(&self) -> Option<AnyWindowHandle> {
+         dispatch!(self, connection => connection.active_window(), headless => None)
+     }

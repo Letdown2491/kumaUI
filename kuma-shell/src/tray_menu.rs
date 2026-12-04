@@ -5,6 +5,7 @@
 //! pops; a click speaks Event and closes the panel unless the entry is
 //! a toggle (checkmark/radio), which stays open to show its new state.
 
+use crate::keys::KeyTarget as _;
 use kuma_platform::design;
 use gpui::{
     div, img, px, rgb, svg, Context, Entity, InteractiveElement, IntoElement, ParentElement,
@@ -73,6 +74,7 @@ impl TrayMenuView {
                     .px_2()
                     .py_1p5()
                     .rounded(px(design::RADIUS_CONTROL))
+                    .key_stop()
                     .cursor_pointer()
                     .hover(|el| el.bg(rgb(theme.surface)))
                     .text_size(px(design::TEXT_BODY))
@@ -116,7 +118,7 @@ impl TrayMenuView {
                 .py_1p5()
                 .rounded(px(design::RADIUS_CONTROL));
             if clickable || submenu {
-                row = row.cursor_pointer().hover(|el| el.bg(rgb(theme.surface)));
+                row = row.key_stop().cursor_pointer().hover(|el| el.bg(rgb(theme.surface)));
             }
             if submenu {
                 let tray = tray.clone();
@@ -208,21 +210,12 @@ fn toggle_mark(toggle: Option<(crate::tray::ToggleType, crate::tray::ToggleState
 impl Render for TrayMenuView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let content = self.menu_content(cx);
-        // measured-panel flow: the content height refines the panel
-        // height; the surface itself is never resized (it spans the
-        // output, and the drawer reads this height at render)
-        let view = cx.weak_entity();
-        let measured = crate::panel::MeasureHeight::new(content, move |height, _window, cx| {
-            let Some(view) = view.upgrade() else {
-                return;
-            };
-            view.update(cx, |this, cx| {
-                if (this.geometry.height - height).abs() > 0.5 {
-                    this.geometry.height = height;
-                    cx.notify();
-                }
-            });
-        });
-        crate::panel::chrome(self.geometry, window, cx, measured)
+        crate::panel::measured_chrome(
+            self.geometry,
+            content,
+            |this| &mut this.geometry.height,
+            window,
+            cx,
+        )
     }
 }

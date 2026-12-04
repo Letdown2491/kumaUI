@@ -64,6 +64,8 @@ building:
 
       ./scripts/build.sh test --release -p kuma-shell
 
+  Its view tests (`keys.rs`, `panel_kit.rs`) open a `gpui::TestApp` window. Keys reach only what is focused, so focus the view first. `simulate_keystroke` sends only the key press, and gpui clicks on Enter or Space when the key is released, so send the `KeyUpEvent` too, through `cx.update_window` rather than `window.update` (which holds the view the click updates).
+
 - Koguma (`kuma-files`) runs as a plain user process, no service:
 
       pkill -x kuma-files; sleep 1; setsid env RUST_LOG=info \
@@ -84,7 +86,7 @@ building:
     not `.id()`.
   - if/else render branches must share one element type: give every branch
     `.id(...)` (ids nest under the row's `.id(ix)`, staying unique).
-  - `Keystroke::parse(k)` leaves `key_char` None; the rename and compress
+  - `Keystroke::parse(k)` (`parse_with_os(k, OperatingSystem::Linux)` for a string that is not a literal) leaves `key_char` None; the rename and compress
     buffers insert from `key_char`, so printable-key tests must set
     `keystroke.key_char = Some(...)`.
   - The notify 8.x watch mask includes OPEN: any readdir of a watched
@@ -159,6 +161,8 @@ The script asks about one app at a time, and pressing Enter means yes. Every
 app you say yes to gets the same kind of bump. `kuma-greeter` always has the
 same version as kuma-shell. The script does not push anything or create the
 release on GitHub.
+
+kuma-platform is a shared library, not an app, so it has no changelog section or version line. After the app questions, the script checks whether anything under `kuma-platform/` changed since the newest `v*` tag. If it did, it offers a minor bump (any API change needs one at 0.x) and adds the crate's Cargo.toml to the release commit. If nothing changed, or the version was already raised by hand, it skips it. A kuma-platform change on its own does not make a release.
 
 Each of these needs the owner's OK. Push the release commit and its tag,
 and check that CI passes on that commit. Then create the GitHub release

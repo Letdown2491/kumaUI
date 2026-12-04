@@ -55,7 +55,7 @@ Settings also has its position, size, auto-hide, screens, and the order of its p
 - **Settings:** choices for the whole shell, such as the bar, dock, displays, idle times, and wallpapers. Other options are where you use them: weather is in the weather panel, for example.
 - **Others:** notifications, the calendar, media, weather, and the rest open from their widgets.
 
-Quick settings and Settings also work from the keyboard. Use Tab and the arrow keys to move, Enter or Space to choose, and Left and Right to move a slider.
+Every panel also works from the keyboard. Tab moves through the controls in order, the arrow keys move to the nearest one on screen, Enter or Space chooses, and Left and Right move a slider. When a list of choices opens, such as on the Displays page, Tab and the arrow keys stay in it until you choose or press Escape. The launcher has keys of its own.
 
 A short message appears under the bar when the volume, microphone, brightness, power profile, or Do Not Disturb changes, whatever changed it. One also appears when a shortcut turns Keep awake on or off.
 
@@ -159,7 +159,7 @@ Its settings are in `~/.config/kuma-term/kuma-term.conf`. The color names match 
 
 ![Kamuy with its CPU, memory, disk and network tiles above the table of apps](docs/kuma-monitor.webp)
 
-Kamuy shows your CPU, memory, temperature, disks, and network, with a table of what is using them.
+Kamuy shows your CPU, memory, temperature, disks, and network, with a table of what is using them. On a laptop it also shows the battery: its charge, what it is doing, the power going in or out, and the time left. Click the battery card for its health, charge cycles, and charge limit.
 
 The table lists **apps** instead of separate processes. A browser and all its helpers share one row, and you can click it to see them all. Background services are grouped together too. Memory counts only what belongs to that app, not what it shares with others.
 

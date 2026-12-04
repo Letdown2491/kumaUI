@@ -76,14 +76,6 @@ pub fn fit(
     Fit { side, build: Box::new(build) }
 }
 
-impl IntoElement for Fit {
-    type Element = Self;
-
-    fn into_element(self) -> Self {
-        self
-    }
-}
-
 impl Element for Fit {
     type RequestLayoutState = ();
     type PrepaintState = AnyElement;

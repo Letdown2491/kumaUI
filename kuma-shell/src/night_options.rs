@@ -206,8 +206,9 @@ impl Render for NightOptions {
                         let view = cx.entity();
                         controls::segmented(
                             "night-when",
-                            &["Always", "Set times"],
+                            ["Always", "Set times"],
                             usize::from(scheduled),
+                            None,
                             move |index, _, cx| {
                                 view.update(cx, |this, cx| this.set_scheduled(index == 1, cx));
                             },

@@ -1,4 +1,5 @@
 use kuma_platform::design;
+use crate::keys::KeyTarget as _;
 use gpui::{Context, Entity, Render, SharedString, Window, div, prelude::*, px, rgb, svg};
 
 use crate::panel_kit as kit;
@@ -40,6 +41,7 @@ impl Render for PowerProfileView {
                     .px_3()
                     .py_2()
                     .rounded(px(design::RADIUS_CONTROL))
+                    .key_stop()
                     .cursor_pointer()
                     .bg(rgb(if active { crate::theme::current().surface } else { crate::theme::current().inset }))
                     .hover(|style| style.bg(rgb(crate::theme::current().surface)))

@@ -38,6 +38,9 @@ pub(crate) struct Vitals {
     /// The anatomy of RAM at this beat: disjoint buckets that close
     /// to the total.
     pub mem: MemInfo,
+    /// The laptop's batteries, by name. Empty on a computer without
+    /// one, which hides the battery card.
+    pub batteries: Vec<kuma_platform::battery::Battery>,
 }
 
 /// The anatomy of RAM, in bytes: where the memory went, with the
@@ -170,6 +173,7 @@ impl Stats {
                 procs_blocked,
                 core_count,
                 mem,
+                batteries: kuma_platform::battery::read(),
             },
             core_usage,
         )

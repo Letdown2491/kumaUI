@@ -416,21 +416,19 @@ impl SettingsView {
         cx.notify();
     }
 
-    fn segmented<T: Copy + PartialEq + std::fmt::Debug + 'static>(
+    fn segmented<T: Copy + PartialEq + 'static>(
         &self,
         id: &str,
         options: &[T],
         current: T,
         label_of: impl Fn(T) -> String,
         on_pick: impl Fn(&mut Settings, T, &mut gpui::Context<Settings>) + Clone + 'static,
-        cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        self.segmented_except(id, options, current, None, label_of, on_pick, cx)
+        self.segmented_except(id, options, current, None, label_of, on_pick)
     }
 
     /// `segmented`, with one option that cannot be picked.
-    #[allow(clippy::too_many_arguments)]
-    fn segmented_except<T: Copy + PartialEq + std::fmt::Debug + 'static>(
+    fn segmented_except<T: Copy + PartialEq + 'static>(
         &self,
         id: &str,
         options: &[T],
@@ -438,47 +436,23 @@ impl SettingsView {
         unavailable: Option<T>,
         label_of: impl Fn(T) -> String,
         on_pick: impl Fn(&mut Settings, T, &mut gpui::Context<Settings>) + Clone + 'static,
-        cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        div()
-            .id(SharedString::from(format!("seg-{id}")))
-            .flex()
-            .flex_none()
-            .gap(px(design::SPACE_XS))
-            .p(px(design::SPACE_XS))
-            .rounded(px(design::RADIUS_CONTROL))
-            .bg(rgb(crate::theme::current().inset))
-            .children(options.iter().map(|&option| {
-                let active = option == current;
-                let on_pick = on_pick.clone();
-                let segment = div()
-                    .id(SharedString::from(format!("seg-{id}-{option:?}")))
-                    .h(px(28.))
-                    .px(px(10.))
-                    .flex()
-                    .items_center()
-                    .rounded(px(design::RADIUS_CONTROL))
-                    .text_size(px(design::TEXT_BODY))
-                    .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().inset }))
-                    .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text }))
-                    .when(active, |el| el.font_weight(gpui::FontWeight::SEMIBOLD))
-                    .child(label_of(option));
-                if unavailable == Some(option) {
-                    return segment.opacity(0.4);
-                }
-                segment
-                    .cursor_pointer()
-                    .hover(|style| {
-                        style
-                            .bg(rgb(if active { crate::theme::current().accent } else { crate::theme::current().surface }))
-                            .text_color(rgb(if active { crate::theme::current().accent_text } else { crate::theme::current().text }))
-                    })
-                    .key_stop()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.settings
-                            .update(cx, |settings, cx| on_pick(settings, option, cx));
-                    }))
-            }))
+        let index_of = |value: T| options.iter().position(|&option| option == value);
+        let picks = options.to_vec();
+        let settings = self.settings.clone();
+        let id = format!("seg-{id}");
+        crate::controls::segmented(
+            &id,
+            options.iter().map(|&option| label_of(option)),
+            // a value that is not among the options picks none of them
+            index_of(current).unwrap_or(usize::MAX),
+            unavailable.and_then(index_of),
+            move |index, _, cx| {
+                let option = picks[index];
+                settings.update(cx, |settings, cx| on_pick(settings, option, cx));
+            },
+        )
+        .id(SharedString::from(id))
     }
 
     fn bar_page(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
@@ -498,7 +472,6 @@ impl SettingsView {
                     bar.height,
                     |v| format!("{v}"),
                     move |settings, value, cx| settings.set_height(value, cx),
-                    cx,
                 ),
             ))
             .child(kit::setting_row(
@@ -509,7 +482,6 @@ impl SettingsView {
                     bar.position,
                     |v| v.label().to_string(),
                     move |settings, value, cx| settings.set_position(value, cx),
-                    cx,
                 ),
             ))
             .child(kit::setting_row(
@@ -520,7 +492,6 @@ impl SettingsView {
                     bar.offset_top,
                     |v| if v == 0. { "None".to_string() } else { format!("{v}") },
                     move |settings, value, cx| settings.set_offset_top(value, cx),
-                    cx,
                 ),
             ))
             .child(kit::setting_row(
@@ -531,7 +502,6 @@ impl SettingsView {
                     bar.width,
                     |v| v.label().to_string(),
                     move |settings, value, cx| settings.set_width(value, cx),
-                    cx,
                 ),
             ))
             .when(bar.width != BarWidth::Full, |el| {
@@ -543,7 +513,6 @@ impl SettingsView {
                         bar.align,
                         |v| v.label().to_string(),
                         move |settings, value, cx| settings.set_align(value, cx),
-                        cx,
                     ),
                 ))
             })
@@ -555,7 +524,6 @@ impl SettingsView {
                     bar.radius,
                     |v| v.label().to_string(),
                     move |settings, value, cx| settings.set_radius(value, cx),
-                    cx,
                 ),
             ))
             .child(kit::setting_row("Rounded corners", self.corner_toggles(cx)))
@@ -868,7 +836,6 @@ impl SettingsView {
             |settings, position: crate::settings::DockPosition, cx| {
                 settings.set_dock_position(position, cx);
             },
-            cx,
         );
         let size_segmented = self.segmented(
             "dock-size",
@@ -880,7 +847,6 @@ impl SettingsView {
             size,
             |size| size.label().to_string(),
             |settings, size: crate::settings::DockSize, cx| settings.set_dock_size(size, cx),
-            cx,
         );
         let show_segmented = self.segmented(
             "dock-show",
@@ -888,7 +854,6 @@ impl SettingsView {
             auto_hide,
             |hide| if hide { "Auto-hide" } else { "Always" }.to_string(),
             |settings, hide, cx| settings.set_dock_auto_hide(hide, cx),
-            cx,
         );
         let windows_segmented = self.segmented(
             "dock-windows",
@@ -896,7 +861,6 @@ impl SettingsView {
             this_workspace,
             |this| if this { "This workspace" } else { "Every workspace" }.to_string(),
             |settings, this, cx| settings.set_dock_this_workspace(this, cx),
-            cx,
         );
         let screens_segmented = self.segmented(
             "dock-screens",
@@ -908,7 +872,6 @@ impl SettingsView {
                     settings.set_dock_screens(choose.then(|| connected_screens(cx)), cx);
                 }
             },
-            cx,
         );
         let launcher_handle = self.settings.clone();
 
@@ -1936,7 +1899,6 @@ impl SettingsView {
                         }
                     },
                     |settings, minutes, cx| settings.set_background_rotate(minutes, cx),
-                    cx,
                 ),
             ))
             .child(crate::controls::toggle_row(
@@ -1971,7 +1933,6 @@ impl SettingsView {
                             |settings, flavor: crate::palette::Flavor, cx| {
                                 settings.set_theme_flavor(flavor, cx);
                             },
-                            cx,
                         ),
                     ))
                 },
@@ -2162,19 +2123,13 @@ impl Render for SettingsView {
                     .child(page),
             );
 
-        let view = cx.weak_entity();
-        let measured = crate::panel::MeasureHeight::new(content, move |height, _window, cx| {
-            let Some(view) = view.upgrade() else {
-                return;
-            };
-            view.update(cx, |this, cx| {
-                if (this.geometry.height - height).abs() > 0.5 {
-                    this.geometry.height = height;
-                    cx.notify();
-                }
-            });
-        });
-        crate::panel::chrome(self.geometry, window, cx, measured)
+        crate::panel::measured_chrome(
+            self.geometry,
+            content,
+            |this| &mut this.geometry.height,
+            window,
+            cx,
+        )
     }
 }
 

@@ -248,7 +248,7 @@ mod tests {
     use super::*;
 
     fn ks(s: &str) -> Keystroke {
-        Keystroke::parse(s).unwrap()
+        Keystroke::parse_with_os(s, gpui::OperatingSystem::Linux).unwrap()
     }
 
     #[test]

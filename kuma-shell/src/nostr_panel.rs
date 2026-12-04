@@ -11,6 +11,7 @@
 //! fresh URI. The daemon stays the policy, the CLI stays the
 //! transport, and this file is only the shape the answers wear.
 
+use crate::keys::KeyTarget as _;
 use kuma_platform::design;
 use std::collections::{HashMap, HashSet};
 
@@ -513,16 +514,13 @@ impl Render for NostrSignerView {
             .child(rail)
             .child(pane);
 
-        let view = cx.weak_entity();
-        let measured = crate::panel::MeasureHeight::new(content, move |height, _, cx| {
-            let _ = view.update(cx, |this, cx| {
-                if (this.geometry.height - height).abs() > 0.5 {
-                    this.geometry.height = height;
-                    cx.notify();
-                }
-            });
-        });
-        crate::panel::chrome(self.geometry, window, cx, measured)
+        crate::panel::measured_chrome(
+            self.geometry,
+            content,
+            |this| &mut this.geometry.height,
+            window,
+            cx,
+        )
     }
 }
 
@@ -536,9 +534,8 @@ impl Focusable for NostrSignerView {
 
 impl NostrSignerView {
     /// The Vault form's keyboard: the lock screen's handler with more
-    /// than one field. Tab moves between them, Enter submits, and the
-    /// insert rules are the same ones (the character, not the key
-    /// name; paste and kill-line included).
+    /// than one field. Tab moves between them, Enter submits, and every
+    /// other key edits the active field by `typing::edit`'s rules.
     fn vault_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         if self.form == VaultForm::None {
             return;
@@ -547,45 +544,19 @@ impl NostrSignerView {
         match keystroke.key.as_str() {
             "tab" => {
                 self.cycle_field(cx);
+                // the form's own Tab: the panel's would move the focus too
+                cx.stop_propagation();
             }
             "enter" => self.submit_form(cx),
-            "backspace" => {
-                if let Some(field) = self.field_mut() {
-                    field.pop();
-                }
-                self.form_note = None;
-                cx.notify();
-            }
-            "v" if keystroke.modifiers.control || keystroke.modifiers.platform => {
-                if let (Some(field), Some(text)) =
-                    (self.field_mut(), crate::paste::pasted_text(cx))
-                {
-                    field.push_str(&text);
+            _ => {
+                let Some(field) = self.field_mut() else {
+                    return;
+                };
+                if crate::typing::edit(field, keystroke, cx) {
                     self.form_note = None;
                     cx.notify();
                 }
             }
-            "u" if keystroke.modifiers.control || keystroke.modifiers.platform => {
-                if let Some(field) = self.field_mut() {
-                    field.clear();
-                    self.form_note = None;
-                    cx.notify();
-                }
-            }
-            _ if !keystroke.modifiers.control
-                && !keystroke.modifiers.alt
-                && !keystroke.modifiers.platform
-                && !keystroke.modifiers.function =>
-            {
-                if let (Some(field), Some(character)) =
-                    (self.field_mut(), keystroke.key_char.as_deref())
-                {
-                    field.push_str(character);
-                    self.form_note = None;
-                    cx.notify();
-                }
-            }
-            _ => {}
         }
     }
 
@@ -996,6 +967,7 @@ fn app_card(
                         .py_0p5()
                         .rounded_sm()
                         .text_color(rgb(crate::theme::current().text_dim))
+                        .key_stop()
                         .cursor_pointer()
                         .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1053,6 +1025,7 @@ fn app_detail(
                 .rounded_sm()
                 .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(crate::theme::current().accent))
+                .key_stop()
                 .cursor_pointer()
                 .hover(|el| el.bg(rgb(crate::theme::current().surface)))
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {

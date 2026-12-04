@@ -51,7 +51,7 @@ mod tests {
     use super::*;
 
     fn key(name: &str, key_char: Option<&str>) -> Keystroke {
-        let mut keystroke = Keystroke::parse(name).unwrap();
+        let mut keystroke = Keystroke::parse_with_os(name, gpui::OperatingSystem::Linux).unwrap();
         keystroke.key_char = key_char.map(str::to_owned);
         keystroke
     }
@@ -66,5 +66,6 @@ mod tests {
         assert_eq!(typed(&key("left", None)), None);
         assert_eq!(typed(&key("enter", Some("\n"))), None);
         assert_eq!(typed(&key("tab", Some("\t"))), None);
+        assert_eq!(typed(&key("escape", Some("\u{1b}"))), None);
     }
 }

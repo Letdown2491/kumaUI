@@ -1,4 +1,5 @@
 use std::sync::Arc;
+use crate::keys::KeyTarget as _;
 use std::time::Duration;
 
 use gpui::{
@@ -290,7 +291,8 @@ impl MediaPanelView {
             .when(primary, |el| el.bg(rgb(theme.accent)))
             .when(!enabled, |el| el.opacity(0.4))
             .when(enabled, |el| {
-                el.cursor_pointer()
+                el.key_stop()
+                    .cursor_pointer()
                     .when(!primary, |el| el.hover(|el| el.bg(rgb(theme.surface))))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sysmon
@@ -322,6 +324,7 @@ impl MediaPanelView {
                 .px_3()
                 .py_1p5()
                 .rounded(px(design::RADIUS_CONTROL))
+                .key_stop()
                 .cursor_pointer()
                 .bg(rgb(if active { theme.surface } else { theme.inset }))
                 .hover(|el| el.bg(rgb(theme.surface)))
@@ -479,19 +482,13 @@ impl Render for MediaPanelView {
             })
             .children(self.picker(cx));
 
-        let view = cx.weak_entity();
-        let measured = crate::panel::MeasureHeight::new(content, move |height, _window, cx| {
-            let Some(view) = view.upgrade() else {
-                return;
-            };
-            view.update(cx, |this, cx| {
-                if (this.geometry.height - height).abs() > 0.5 {
-                    this.geometry.height = height;
-                    cx.notify();
-                }
-            });
-        });
-        crate::panel::chrome(self.geometry, window, cx, measured)
+        crate::panel::measured_chrome(
+            self.geometry,
+            content,
+            |this| &mut this.geometry.height,
+            window,
+            cx,
+        )
     }
 }
 

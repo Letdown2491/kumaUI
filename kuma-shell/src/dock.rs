@@ -975,8 +975,8 @@ impl Render for DockView {
                         cx.notify();
                     }))
                     .when(layout.overflow() > 0., |el| {
-                        el.on_scroll_wheel(cx.listener(
-                            move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+                        el.on_scroll(cx.listener(
+                            move |this, event: &gpui::ScrollEvent, _, cx| {
                                 let delta = event.delta.pixel_delta(px(layout.size.cell()));
                                 // a wheel only goes one way, so it moves a
                                 // dock on any edge
@@ -1370,16 +1370,13 @@ impl Render for DockMenuView {
                     .child(title),
             )
             .children(rows);
-        let view = cx.weak_entity();
-        let measured = crate::panel::MeasureHeight::new(content, move |height, _, cx| {
-            let _ = view.update(cx, |this, cx| {
-                if (this.height - height).abs() > 0.5 {
-                    this.height = height;
-                    cx.notify();
-                }
-            });
-        });
-        crate::panel::chrome(self.geometry, window, cx, measured)
+        crate::panel::measured_chrome(
+            self.geometry,
+            content,
+            |this| &mut this.height,
+            window,
+            cx,
+        )
     }
 }
 
@@ -1614,7 +1611,7 @@ fn dock_icon(
             this.menu_open = true;
             cx.notify();
         }))
-        .on_scroll_wheel(cx.listener(move |this, event: &gpui::ScrollWheelEvent, _, cx| {
+        .on_scroll(cx.listener(move |this, event: &gpui::ScrollEvent, _, cx| {
             // a crowded dock scrolls itself instead
             if layout.overflow() > 0. {
                 return;

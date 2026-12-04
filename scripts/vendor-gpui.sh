@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 # The crates.io release of gpui (0.2.x) is an old snapshot of the code
 # that predates the layer-shell API, so we vendor gpui from zed main at
 # a pinned commit. See VENDORED.md.
-SHA="${1:-40180d9c40e2d20eb63d388bff920818f2910b53}"
+SHA="${1:-e0c88ef2133859cfe0259df9db2b80570588cda4}"
 
 mkdir -p vendor
 tarball=$(mktemp)

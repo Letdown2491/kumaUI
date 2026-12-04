@@ -11,7 +11,7 @@ use std::time::Duration;
 
 use gpui::prelude::*;
 use gpui::{
-    Anchor, AnyView, App, ClickEvent, Context, Div, FontWeight, IntoElement,
+    Anchor, AnyView, App, ClickEvent, Context, Div, FocusHandle, FontWeight, IntoElement,
     ParentElement, Render, SharedString, Window, anchored, deferred, div, px, rgb, rgba,
 };
 
@@ -47,6 +47,7 @@ pub fn menu_row(id: impl Into<SharedString>, label: impl Into<SharedString>) -> 
         .h(px(MENU_ROW))
         .px(px(design::SPACE_MD))
         .rounded(px(design::RADIUS_CONTROL))
+        .key_stop()
         .cursor_pointer()
         .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
         .text_size(px(design::TEXT_BODY))
@@ -96,6 +97,11 @@ pub fn card_note(note: &str) -> Div {
 /// (deferred + anchored, the gpui popover shape), closes on a pick or
 /// a press outside. The open state lives with the caller, since views
 /// here hold menu state as fields across re-renders.
+///
+/// From the keyboard, Enter opens the list on the current option. The
+/// list is drawn after everything else, so it would come last in the
+/// Tab order: while it is open, Tab and the arrows stay in it, and
+/// Escape closes it and goes back to the button.
 #[allow(clippy::too_many_arguments)]
 pub fn dropdown<V: 'static>(
     cx: &mut Context<V>,
@@ -130,7 +136,63 @@ pub fn dropdown<V: 'static>(
             );
             std::rc::Rc::new(listener) as _
         })
-        .collect();    let list_id = SharedString::from(format!("{id}-menu"));
+        .collect();
+    let list_id = SharedString::from(format!("{id}-menu"));
+    // one per option, then the button's
+    let focus = dropdown_focus(cx, id, options.len() + 1);
+    let button_focus = focus[options.len()].clone();
+    let toggle = {
+        let first = focus.get(current).cloned();
+        move |event: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
+            toggle(event, window, cx);
+            if !open && event.is_keyboard() {
+                if let Some(first) = &first {
+                    first.focus(window, cx);
+                }
+            }
+        }
+    };
+    let button_keys = {
+        let first = focus.get(current).cloned();
+        move |event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
+            let into = matches!(event.keystroke.key.as_str(), "tab" | "down")
+                && !event.keystroke.modifiers.modified();
+            if open && into {
+                if let Some(first) = &first {
+                    first.focus(window, cx);
+                    cx.stop_propagation();
+                }
+            }
+        }
+    };
+    let list_keys = {
+        let focus = focus.clone();
+        let on_close = on_close.clone();
+        cx.listener(move |this: &mut V, event: &gpui::KeyDownEvent, window, cx| {
+            let options = &focus[..focus.len() - 1];
+            let at = options.iter().position(|handle| handle.is_focused(window));
+            let key = &event.keystroke;
+            let shift = key.modifiers.shift;
+            let step = match key.key.as_str() {
+                _ if key.modifiers.control || key.modifiers.alt || key.modifiers.platform => None,
+                "tab" if shift => Some(-1),
+                "tab" | "down" => Some(1),
+                "up" => Some(-1),
+                "escape" => {
+                    on_close(this, window, cx);
+                    focus[focus.len() - 1].focus(window, cx);
+                    cx.stop_propagation();
+                    None
+                }
+                _ => None,
+            };
+            if let (Some(step), Some(at)) = (step, at) {
+                let next = (at as isize + step).rem_euclid(options.len() as isize) as usize;
+                options[next].focus(window, cx);
+                cx.stop_propagation();
+            }
+        })
+    };
     div()
         .id(SharedString::from(id))
         .flex()
@@ -153,7 +215,9 @@ pub fn dropdown<V: 'static>(
                 }))
                 .cursor_pointer()
                 .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                .track_focus(&button_focus)
                 .key_stop()
+                .on_key_down(button_keys)
                 .on_click(toggle)
                 .child(
                     div()
@@ -189,8 +253,10 @@ pub fn dropdown<V: 'static>(
                                 .bg(rgb(crate::theme::current().surface))
                                 .border_color(rgb(crate::theme::current().divider))
                                 .on_mouse_down_out(close)
+                                .on_key_down(list_keys)
                                 .children(options.iter().enumerate().map(|(index, option)| {
                                     let pick = picks[index].clone();
+                                    let option_focus = focus[index].clone();
                                     div()
                                         .id(SharedString::from(format!(
                                             "{id}-opt-{index}"
@@ -205,6 +271,7 @@ pub fn dropdown<V: 'static>(
                                                 crate::theme::current().surface_hover,
                                             ))
                                         })
+                                        .track_focus(&option_focus)
                                         .key_stop()
                                         .on_click(move |event, window, app| {
                                             pick(event, window, app)
@@ -226,6 +293,24 @@ pub fn dropdown<V: 'static>(
                 .priority(1000),
             )
         })
+}
+
+/// The dropdowns' focus handles, kept by id so that they last from one
+/// frame to the next. The ids are fixed (one per setting and display),
+/// so the map stays small.
+#[derive(Default)]
+struct DropdownFocus(std::collections::HashMap<String, Vec<FocusHandle>>);
+
+impl gpui::Global for DropdownFocus {}
+
+fn dropdown_focus(cx: &mut App, id: &str, count: usize) -> Vec<FocusHandle> {
+    let mut handles = cx.default_global::<DropdownFocus>().0.remove(id).unwrap_or_default();
+    while handles.len() < count {
+        handles.push(cx.focus_handle().tab_stop(true));
+    }
+    handles.truncate(count);
+    cx.default_global::<DropdownFocus>().0.insert(id.to_string(), handles.clone());
+    handles
 }
 
 /// The setting row: a card that carries one setting, its name on the
@@ -528,3 +613,95 @@ pub fn icon_button(
 /// How long a button waits for its confirming click (forgetting a
 /// network, removing a device) before it disarms itself.
 pub const CONFIRM_DISARM: Duration = Duration::from_secs(5);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Picker {
+        panel: FocusHandle,
+        open: bool,
+        current: usize,
+    }
+
+    impl Render for Picker {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().track_focus(&self.panel).on_key_down(crate::keys::navigate).child(dropdown(
+                cx,
+                "picker",
+                "Middle".into(),
+                vec!["First".into(), "Middle".into(), "Last".into()],
+                self.current,
+                self.open,
+                |this: &mut Picker, _, cx| {
+                    this.open = !this.open;
+                    cx.notify();
+                },
+                |index, this: &mut Picker, _, cx| {
+                    this.current = index;
+                    this.open = false;
+                    cx.notify();
+                },
+                |this: &mut Picker, _, cx| {
+                    this.open = false;
+                    cx.notify();
+                },
+            ))
+        }
+    }
+
+    /// A key pressed and let go: gpui clicks on the release, which
+    /// `simulate_keystroke` does not send.
+    fn press(app: &mut gpui::TestApp, window: &mut gpui::TestAppWindow<Picker>, key: &'static str) {
+        window.simulate_keystroke(key);
+        let handle: gpui::AnyWindowHandle = window.handle().into();
+        app.update(|cx| {
+            cx.update_window(handle, |_, window, cx| {
+                let keystroke = gpui::Keystroke::parse(key).unwrap();
+                window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+            })
+            .unwrap();
+        });
+        app.run_until_parked();
+    }
+
+    #[test]
+    fn an_open_list_keeps_the_keys_until_escape() {
+        let mut app = gpui::TestApp::new();
+        let mut window = app.open_window(|_, cx| Picker {
+            panel: cx.focus_handle(),
+            open: false,
+            current: 1,
+        });
+        app.run_until_parked();
+        // which of the options (0 to 2) or the button (3) has the focus
+        let focused = |window: &mut gpui::TestAppWindow<Picker>| {
+            window.update(|_, window, cx| {
+                cx.global::<DropdownFocus>().0["picker"].iter().position(|focus| focus.is_focused(window))
+            })
+        };
+        window.update(|picker, window, cx| picker.panel.focus(window, cx));
+        window.simulate_keystroke("tab");
+        assert_eq!(focused(&mut window), Some(3));
+        // Enter opens it on the current option
+        press(&mut app, &mut window, "enter");
+        assert!(window.update(|picker, _, _| picker.open));
+        assert_eq!(focused(&mut window), Some(1));
+        // Tab and the arrows go round the options, not out to the panel
+        window.simulate_keystroke("tab");
+        assert_eq!(focused(&mut window), Some(2));
+        window.simulate_keystroke("tab");
+        assert_eq!(focused(&mut window), Some(0));
+        window.simulate_keystroke("up");
+        assert_eq!(focused(&mut window), Some(2));
+        // Escape closes it and goes back to the button
+        window.simulate_keystroke("escape");
+        assert!(!window.update(|picker, _, _| picker.open));
+        assert_eq!(focused(&mut window), Some(3));
+        // and Enter on an option picks it
+        press(&mut app, &mut window, "enter");
+        window.simulate_keystroke("down");
+        press(&mut app, &mut window, "enter");
+        assert_eq!(window.update(|picker, _, _| (picker.open, picker.current)), (false, 2));
+    }
+}

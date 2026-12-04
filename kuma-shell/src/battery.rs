@@ -68,7 +68,7 @@ fn evaluate(battery: Option<Battery>, warned: Warned) -> (Warned, Option<Notice>
     let Some(battery) = battery else {
         return (warned, None);
     };
-    // `on_ac` is parse_battery_status's "not Discharging": Charging,
+    // `on_ac` is battery_from's "not Discharging": Charging,
     // Not charging (plugged, held at a charge threshold), Full, and
     // Unknown all re-arm here, exactly the script's
     // `status != Discharging` branch.

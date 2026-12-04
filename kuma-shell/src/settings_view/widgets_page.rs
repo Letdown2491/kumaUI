@@ -350,7 +350,6 @@ impl SettingsView {
                 move |settings: &mut Settings, mode, cx| {
                     settings.set_mode(section, index, mode, cx)
                 },
-                cx,
             )
         });
         let remove = div()

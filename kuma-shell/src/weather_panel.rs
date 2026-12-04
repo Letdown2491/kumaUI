@@ -1,6 +1,7 @@
 //! The weather panel: the weather where you are, and choosing where
 //! that is.
 
+use crate::keys::KeyTarget as _;
 use std::rc::Rc;
 
 use gpui::{
@@ -183,6 +184,7 @@ impl WeatherPanelView {
             .text_size(px(design::TEXT_BODY))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(theme.accent_text))
+            .key_stop()
             .cursor_pointer()
             .child(
                 svg()
@@ -217,8 +219,9 @@ impl WeatherPanelView {
                     "Units",
                     controls::segmented(
                         "weather-units",
-                        &["°F", "°C"],
+                        ["°F", "°C"],
                         usize::from(!fahrenheit),
+                        None,
                         move |index, _, cx| {
                             settings.update(cx, |settings, cx| {
                                 settings.set_weather_fahrenheit(index == 0, cx);
@@ -249,6 +252,7 @@ impl WeatherPanelView {
                         .items_center()
                         .gap(px(design::SPACE_MD))
                         .rounded(px(design::RADIUS_CONTROL))
+                        .key_stop()
                         .cursor_pointer()
                         .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
                         .child(pin_icon())
@@ -301,6 +305,7 @@ impl WeatherPanelView {
                     .rounded(px(design::RADIUS_INNER))
                     .bg(rgb(theme.surface))
                     .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                    .key_stop()
                     .cursor_pointer()
                     .tooltip(kit::text_tooltip("Change location or units".into()))
                     .child(
@@ -484,23 +489,13 @@ impl Render for WeatherPanelView {
             }
         };
 
-        // measured-panel flow: the content height refines the panel
-        // height; the surface itself is never resized (it spans the
-        // output, and the drawer reads this height at render)
-        let view = cx.weak_entity();
-        let measured = crate::panel::MeasureHeight::new(content, move |height, _window, cx| {
-            let Some(view) = view.upgrade() else {
-                return;
-            };
-            view.update(cx, |this, cx| {
-                if (this.geometry.height - height).abs() > 0.5 {
-                    this.geometry.height = height;
-                    cx.notify();
-                }
-            });
-        });
-
-        crate::panel::chrome(self.geometry, window, cx, measured)
+        crate::panel::measured_chrome(
+            self.geometry,
+            content,
+            |this| &mut this.geometry.height,
+            window,
+            cx,
+        )
     }
 }
 
