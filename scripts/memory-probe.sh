@@ -263,22 +263,27 @@ for _ in $(seq 15); do sample; sleep 2; done
 
 kill "$shell_pid" 2>/dev/null || true
 
-# the readout: first, median, and last sample of each phase. The
-# median is the headline: a transient allocation burst (hundreds of MB
-# for one sample, gone the next) lands on single samples and would
-# otherwise masquerade as a phase delta.
+# the readout: first, median, and last sample of each phase, in the
+# order the phases ran. The median is the headline: a transient
+# allocation burst (hundreds of MB for one sample, gone the next) lands
+# on single samples and would otherwise masquerade as a phase delta.
+# Swap rides beside it: when the host is short of memory it moves the
+# shell's pages out, and RSS then drops for no reason of the shell's
+# own (a 2026-12-04 run fell to 16 MB). A phase whose swap grew reads
+# as the host's doing, not a leak or a return.
 awk -F'\t' '
 $1 == "phase" { next }
-!($1 in first) { first[$1] = $3; fswap[$1] = $4; ffds[$1] = $6; n[$1] = 0 }
+!($1 in first) { order[++phases] = $1; first[$1] = $3; fswap[$1] = $4; ffds[$1] = $6; n[$1] = 0 }
 { last[$1] = $3; lswap[$1] = $4; lfds[$1] = $6; n[$1]++; rss[$1, n[$1]] = $3 }
 END {
-	printf "%-10s %10s %10s %10s %10s %8s %8s\n", "phase", "rss_first", "rss_med", "rss_last", "rss_delta", "fds_f", "fds_l"
-	for (p in first) {
+	printf "%-10s %10s %10s %10s %10s %9s %9s %8s %8s\n", "phase", "rss_first", "rss_med", "rss_last", "rss_delta", "swap_f", "swap_l", "fds_f", "fds_l"
+	for (k = 1; k <= phases; k++) {
+		p = order[k]
 		m = n[p]
 		for (i = 1; i <= m; i++)
 			for (j = i + 1; j <= m; j++)
 				if (rss[p, j] < rss[p, i]) { t = rss[p, i]; rss[p, i] = rss[p, j]; rss[p, j] = t }
 		med = (m % 2) ? rss[p, (m + 1) / 2] : int((rss[p, m / 2] + rss[p, m / 2 + 1]) / 2)
-		printf "%-10s %10d %10d %10d %10d %8s %8s\n", p, first[p], med, last[p], last[p] - first[p], ffds[p], lfds[p]
+		printf "%-10s %10d %10d %10d %10d %9d %9d %8s %8s\n", p, first[p], med, last[p], last[p] - first[p], fswap[p], lswap[p], ffds[p], lfds[p]
 	}
-}' /tmp/mem.tsv | sort -k2 -n
+}' /tmp/mem.tsv
