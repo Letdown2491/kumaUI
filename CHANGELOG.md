@@ -6,6 +6,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Fixed
+
+- The Kuma Updates panel works with kumaOS 45.11.0. It shows every step of installing a release, including the download and the build, and it no longer shows a failure on a computer that has no published release to upgrade to.
+
 ## v0.13.0 (2026-12-03)
 
 kuma-shell 0.13.0

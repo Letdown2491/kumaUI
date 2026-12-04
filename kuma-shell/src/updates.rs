@@ -474,15 +474,26 @@ fn check_updates() -> Result<CheckResult, String> {
 
 fn check_release() -> Result<ReleaseAnswer, String> {
     match run_check(&["kuma", "upgrade", "--check", "--json"], RELEASE_TIMEOUT) {
-        Ok(doc) => parse_release(&doc).map(ReleaseAnswer::Checked),
+        Ok(doc) => release_answer(&doc),
         Err(err) if no_release_for_this_computer(&err) => Ok(ReleaseAnswer::NotOffered),
         Err(err) => Err(err),
     }
 }
 
-/// kuma refuses the release check when no published image exists for
-/// this computer (no desktop, or a desktop without a published tier).
-/// That is not a failure to show: it means the panel has one section.
+/// The release check's answer. A computer with no published release
+/// (one without a desktop) answers `lane: "none"` from kuma 45.11.0 on
+/// (kumaOS#158). That is not a failure to show: it means the panel has
+/// one section.
+fn release_answer(doc: &serde_json::Value) -> Result<ReleaseAnswer, String> {
+    if doc.get("lane").and_then(|lane| lane.as_str()) == Some("none") {
+        return Ok(ReleaseAnswer::NotOffered);
+    }
+    parse_release(doc).map(ReleaseAnswer::Checked)
+}
+
+/// Before kumaOS#158, kuma refused the check for a computer with no
+/// published release, and only its words told that refusal apart. Kept
+/// for images before 45.11.0, whose wording will not change again.
 fn no_release_for_this_computer(error: &str) -> bool {
     error.contains("no release to upgrade to")
 }
@@ -572,7 +583,7 @@ fn parse_release(doc: &serde_json::Value) -> Result<ReleaseCheck, String> {
 /// Run one action under `pkexec` and the generous timeout. Its step
 /// lines are sipped off stderr by a reader thread (podman numbers its
 /// steps, `COMMIT` closes the build, bootc says what it fetches, and
-/// kuma's own staging speaks in dashes); stdout carries the closing
+/// kuma writes its own notes; see `step_text`); stdout carries the closing
 /// document that says whether anything was staged.
 fn run_action(job: Job, watch: Arc<Mutex<Option<String>>>, done: Arc<AtomicBool>) -> ApplyOutcome {
     let mut child = match Command::new("timeout")
@@ -614,9 +625,12 @@ fn run_action(job: Job, watch: Arc<Mutex<Option<String>>>, done: Arc<AtomicBool>
                 // the reader caps each line so a \r-refreshing progress
                 // bar cannot pile the whole stream into one string
                 let capped: String = line.chars().take(400).collect();
-                if is_step(line) {
+                // a progress note is kept as its words, not its JSON, in
+                // case it ends up as the reason for a failure
+                let capped = progress_note(&capped).unwrap_or(capped);
+                if let Some(step) = step_text(line) {
                     if let Ok(mut guard) = watch.lock() {
-                        *guard = Some(capped.chars().take(160).collect());
+                        *guard = Some(step.chars().take(160).collect());
                     }
                 }
                 if let Ok(mut guard) = last_err.lock() {
@@ -641,14 +655,45 @@ fn run_action(job: Job, watch: Arc<Mutex<Option<String>>>, done: Arc<AtomicBool>
     action_outcome(code, &stdout, &last_err)
 }
 
-/// The step lines worth showing while an action runs.
-fn is_step(line: &str) -> bool {
-    line.starts_with("STEP ")
-        || line.starts_with("COMMIT")
-        || line.starts_with("--> ")
-        || line.starts_with("Staging")
-        || line.starts_with("Queued ")
-        || line.starts_with("Fetching")
+/// What to show for a line of an action's stderr, if anything. kuma's
+/// own progress notes come as `{"progress": "..."}` lines from 45.11.0 on
+/// (kumaOS#158); podman's and bootc's lines are matched by how they
+/// start, as are the notes of kumas before 45.11.0, which were plain
+/// sentences. 45.11.0's sentences are not matched: they may change, and
+/// it writes the progress lines.
+fn step_text(line: &str) -> Option<String> {
+    if let Some(note) = progress_note(line) {
+        return Some(note);
+    }
+    const STARTS: [&str; 8] = [
+        // podman
+        "STEP ",
+        "COMMIT",
+        "--> ",
+        // bootc
+        "Queued ",
+        "Fetching",
+        // kuma 45.10.0 and earlier
+        "Pulling the release",
+        "Building the upgrade",
+        "Staging",
+    ];
+    STARTS
+        .iter()
+        .any(|start| line.starts_with(start))
+        .then(|| line.to_string())
+}
+
+/// The words of one of kuma's `{"progress": "..."}` lines, on one line:
+/// a message may carry line breaks, and the panel shows a single line.
+fn progress_note(line: &str) -> Option<String> {
+    if !line.starts_with('{') {
+        return None;
+    }
+    let doc: serde_json::Value = serde_json::from_str(line).ok()?;
+    let note = doc.get("progress")?.as_str()?;
+    let note = note.split_whitespace().collect::<Vec<_>>().join(" ");
+    (!note.is_empty()).then_some(note)
 }
 
 /// What a finished action means. pkexec's own codes for a dismissed
@@ -990,6 +1035,15 @@ mod tests {
         let unknown = parse_release(&doc(unknown)).unwrap();
         assert_eq!(unknown.status, ReleaseStatus::Unknown);
         assert_eq!(unknown.latest, None);
+        // a computer with no published release, from kuma 45.11.0 on
+        // (the shape in kumaOS 83774f8: no status, one action)
+        let none = r#"{"ok":true,"check":true,"lane":"none",
+            "actions":[{"rel":"update","cmd":"kuma update","why":"x"}]}"#;
+        assert_eq!(release_answer(&doc(none)), Ok(ReleaseAnswer::NotOffered));
+        assert!(matches!(
+            release_answer(&doc(r#"{"lane":"fetch","status":"current"}"#)),
+            Ok(ReleaseAnswer::Checked(_))
+        ));
         // a verdict this shell does not know claims nothing
         let newer = r#"{"lane":"fetch","status":"sideways"}"#;
         assert_eq!(parse_release(&doc(newer)).unwrap().status, ReleaseStatus::Unknown);
@@ -1003,6 +1057,42 @@ mod tests {
                    exists for it. `kuma update` rebuilds from the declaration.";
         assert!(no_release_for_this_computer(err));
         assert!(!no_release_for_this_computer("skopeo inspect exited with 1: timeout"));
+    }
+
+    #[test]
+    fn each_kuma_shows_its_steps() {
+        let step = |line: &str| step_text(line);
+        // kumaOS#158's progress lines show their words
+        assert_eq!(
+            step(r#"{"progress":"Downloading the release (45.11.0)..."}"#).as_deref(),
+            Some("Downloading the release (45.11.0)...")
+        );
+        assert_eq!(step(r#"{"progress":"  "}"#), None);
+        assert_eq!(
+            step(r#"{"progress":"Two\nlines"}"#).as_deref(),
+            Some("Two lines")
+        );
+        assert_eq!(step(r#"{"other":"x"}"#), None);
+        assert_eq!(step("{not json"), None);
+        // podman and bootc
+        assert!(step("STEP 3/7: RUN dnf install").is_some());
+        assert!(step("COMMIT localhost/kuma:latest").is_some());
+        assert!(step("--> 1a2b3c").is_some());
+        assert!(step("Fetching ostree chunk sha256:1 (40 MB)").is_some());
+        // kuma 45.10.0's notes, all three now
+        assert!(step("Pulling the release image (45.10.0)...").is_some());
+        assert!(step("Building the upgrade image...").is_some());
+        assert!(step("Staging the upgrade image...").is_some());
+        // anything else stays out of the panel, including sentences,
+        // which can change in any release
+        assert_eq!(step("Copying blob sha256:1"), None);
+        assert_eq!(step("Setting it to start on the next restart..."), None);
+        assert_eq!(step("Error: bootc upgrade exited with 1"), None);
+        // a failure's reason reads as words, not JSON
+        assert_eq!(
+            progress_note(r#"{"progress":"Building your upgraded system..."}"#).as_deref(),
+            Some("Building your upgraded system...")
+        );
     }
 
     #[test]
