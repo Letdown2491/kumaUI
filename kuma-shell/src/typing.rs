@@ -66,5 +66,6 @@ mod tests {
         assert_eq!(typed(&key("left", None)), None);
         assert_eq!(typed(&key("enter", Some("\n"))), None);
         assert_eq!(typed(&key("tab", Some("\t"))), None);
+        assert_eq!(typed(&key("escape", Some("\u{1b}"))), None);
     }
 }

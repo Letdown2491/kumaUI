@@ -533,9 +533,8 @@ impl Focusable for NostrSignerView {
 
 impl NostrSignerView {
     /// The Vault form's keyboard: the lock screen's handler with more
-    /// than one field. Tab moves between them, Enter submits, and the
-    /// insert rules are the same ones (the character, not the key
-    /// name; paste and kill-line included).
+    /// than one field. Tab moves between them, Enter submits, and every
+    /// other key edits the active field by `typing::edit`'s rules.
     fn vault_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
         if self.form == VaultForm::None {
             return;
@@ -546,43 +545,15 @@ impl NostrSignerView {
                 self.cycle_field(cx);
             }
             "enter" => self.submit_form(cx),
-            "backspace" => {
-                if let Some(field) = self.field_mut() {
-                    field.pop();
-                }
-                self.form_note = None;
-                cx.notify();
-            }
-            "v" if keystroke.modifiers.control || keystroke.modifiers.platform => {
-                if let (Some(field), Some(text)) =
-                    (self.field_mut(), crate::paste::pasted_text(cx))
-                {
-                    field.push_str(&text);
+            _ => {
+                let Some(field) = self.field_mut() else {
+                    return;
+                };
+                if crate::typing::edit(field, keystroke, cx) {
                     self.form_note = None;
                     cx.notify();
                 }
             }
-            "u" if keystroke.modifiers.control || keystroke.modifiers.platform => {
-                if let Some(field) = self.field_mut() {
-                    field.clear();
-                    self.form_note = None;
-                    cx.notify();
-                }
-            }
-            _ if !keystroke.modifiers.control
-                && !keystroke.modifiers.alt
-                && !keystroke.modifiers.platform
-                && !keystroke.modifiers.function =>
-            {
-                if let (Some(field), Some(character)) =
-                    (self.field_mut(), keystroke.key_char.as_deref())
-                {
-                    field.push_str(character);
-                    self.form_note = None;
-                    cx.notify();
-                }
-            }
-            _ => {}
         }
     }
 
