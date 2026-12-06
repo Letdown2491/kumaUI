@@ -6,7 +6,7 @@ Status: accepted (2026-10-06)
 
 niri's runtime output changes are temporary: `niri msg output` says so in its
 own help. A user who sets scale or mode loses it at reboot, and kumaOS owns no
-persistence for outputs either. The gap was designed out in kumaOS#20 and the
+persistence for outputs either. The gap was designed out in [kumaOS#20](https://github.com/Letdown2491/kumaOS/issues/20) and the
 shell half landed as issue #26, which this ADR records.
 
 Three facts pin the design:

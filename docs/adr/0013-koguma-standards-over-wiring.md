@@ -40,7 +40,7 @@ kumaOS-specific, and never required:
   (Name=Koguma, GenericName and Keywords so launcher search finds it)
   and registers `inode/directory` with `xdg-mime`, user-local. The
   image-level swap away from Thunar stays gated by the release rule
-  (kumaOS#29): Thunar leaves only after a release has ridden Koguma.
+  ([kumaOS#29](https://github.com/Letdown2491/kumaOS/issues/29)): Thunar leaves only after a release has ridden Koguma.
 - **Protocols ride system tools**: archives via file-roller/tar/unzip,
   PDF previews via pdftocairo, network places via gvfs-FUSE and
   `gio mount`. Koguma writes no protocol code: phase 2 landed through
@@ -60,3 +60,4 @@ kumaOS-specific, and never required:
   same shape: standard if one exists (udisks2 DBus, btrfs snapshots
   as plain directories, NIP-46), opportunistic if kumaOS-specific
   (the bunker), never required.
+- Update 2026-12-06: the gate on Thunar was dropped. kumaOS 44.6.0 (October 2026) shipped Koguma as its only file manager and removed Thunar in the same release, so Koguma did not ride a release beside it first ([kumaOS#29](https://github.com/Letdown2491/kumaOS/issues/29)).
