@@ -10,6 +10,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 - Ctrl+A selects all the text in the shell's text fields, such as the launcher's search, the weather location, and password fields. Typing or pasting then replaces it, and Backspace or Delete clears it. Any other key leaves the text as it was, and a first Escape only drops the selection.
 
+### Changed
+
+- Reset on the Displays page asks before it forgets a display's settings, like other display changes. The display tries its default settings for 15 seconds, and goes back to your saved ones unless you keep them, even if the screen went black. A display that only had a saved position, or that is off, is reset at once.
+
 ### Fixed
 
 - Tray apps' menus show their entries. Since tray menus arrived in 0.12.0, every one opened empty and said "No menu".

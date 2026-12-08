@@ -1015,16 +1015,16 @@ impl SettingsView {
         cx.notify();
     }
 
-    /// Forget one output's stored delta: niri's include watch reloads,
-    /// the reload drops the temporary overrides, defaults flow again.
+    /// Forget one output's saved settings. Niri's defaults are tried
+    /// first and must be kept, like a single change (#181).
     fn reset_display(&mut self, output: String, cx: &mut Context<Self>) {
         if Self::display_busy(cx) {
             return;
         }
-        match crate::displays::reset(&output) {
-            Ok(()) => self.store_error = None,
-            Err(err) => self.store_error = Some(format!("{err:#}")),
+        if let Some(prompt) = crate::display_prompt::shared(cx) {
+            cx.defer(move |cx| crate::display_prompt::begin_reset(&prompt, output, cx));
         }
+        self.store_error = None;
         self.displays_arm = None;
         self.probe_soon(cx);
         cx.notify();

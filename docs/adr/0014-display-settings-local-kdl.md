@@ -116,6 +116,17 @@ not true for `output` blocks: niri 26.04 uses the first one that matches a
 display. The image has no `output` blocks, so `local.kdl` still wins there.
 A matching block earlier in the config would win over it after a reload.
 
+## Addendum (2026-12-08): Reset is confirmed too
+
+Reset used to delete a display's block from `local.kdl` at once, so defaults that left the screen black had already lost the old settings (#181). Now niri tries the defaults first, through temporary changes: every saved line has an IPC value that means "not set". The file changes only when the user keeps the result. Going back sets the saved values again, taken from the block itself. If the shell stops during the countdown, the file never changed, so the next login brings the old settings back.
+
+This is based on reading niri 26.04's code:
+
+- **A reload whose output settings changed drops every temporary change, on every display.** Keep is the only time Reset writes the file and reloads, and it waits until no other display change is waiting for an answer, so it drops nothing that was not saved.
+- **A temporary change edits the first `output` block that matches.** With only the `local.kdl` block, trying the defaults gives the same result as removing it. A matching block earlier in the config would make the countdown show pure defaults, while the kept result follows that block, which is what Reset did before.
+
+Reset asks only when a display that is on would change its mode, scale, rotation, or VRR. A display with only a saved position, one that is off, or one that is not connected is reset at once. If the display's block was edited during the countdown, Keep and Go back both leave the file and the screen alone.
+
 ## Consequences
 
 - Display choices survive reboot because niri reads them as its own config,

@@ -11,6 +11,7 @@ pub mod calendar;
 pub mod controls;
 pub mod ddc;
 pub mod display_prompt;
+pub mod display_reset;
 pub mod display_trial;
 pub mod displays;
 pub mod dnd_options;
