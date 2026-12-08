@@ -1,21 +1,55 @@
 //! What a key does to a single-line text field.
+//!
+//! The fields have no caret: typing lands at the end. The one
+//! selection is all of the text (Ctrl+A), which the next key replaces,
+//! clears, or drops (#197).
 
-use gpui::{App, Keystroke};
+use gpui::{App, Div, Keystroke, SharedString, div, prelude::*, px, rgb};
 
-/// Apply a key to `text`: typing, Backspace, paste (Ctrl+V), and clear
-/// (Ctrl+U). False for any other key, such as Enter, which is the
-/// field's own business.
-pub fn edit(text: &mut String, keystroke: &Keystroke, cx: &App) -> bool {
+/// Apply a key to `text`: typing, Backspace, paste (Ctrl+V), clear
+/// (Ctrl+U), and select all (Ctrl+A). `selected` says whether all of
+/// the text is selected: typing or pasting then replaces it, and
+/// Backspace or Delete clears it. Any key drops the selection, other
+/// than Ctrl+A itself. False for any other key, such as Enter, which
+/// is the field's own business.
+pub fn edit(text: &mut String, selected: &mut bool, keystroke: &Keystroke, cx: &App) -> bool {
+    let paste = |text: &mut String| crate::paste::pasted_text(cx).map(|pasted| text.push_str(&pasted));
+    apply(text, selected, keystroke, paste)
+}
+
+/// `edit` without the clipboard, so tests can hand it a paste.
+fn apply(
+    text: &mut String,
+    selected: &mut bool,
+    keystroke: &Keystroke,
+    paste: impl FnOnce(&mut String) -> Option<()>,
+) -> bool {
     let modifiers = &keystroke.modifiers;
     let shortcut = modifiers.control || modifiers.platform;
+    let all = std::mem::take(selected);
     match keystroke.key.as_str() {
+        "a" if shortcut => {
+            *selected = !text.is_empty();
+            true
+        }
+        "backspace" | "delete" if all => {
+            text.clear();
+            true
+        }
         "backspace" => {
             text.pop();
             true
         }
         "v" if shortcut => {
-            if let Some(pasted) = crate::paste::pasted_text(cx) {
+            let mut pasted = String::new();
+            if paste(&mut pasted).is_some() {
+                if all {
+                    text.clear();
+                }
                 text.push_str(&pasted);
+            } else {
+                // nothing to paste: the selection stays
+                *selected = all;
             }
             true
         }
@@ -25,12 +59,30 @@ pub fn edit(text: &mut String, keystroke: &Keystroke, cx: &App) -> bool {
         }
         _ => match typed(keystroke) {
             Some(typed) => {
+                if all {
+                    text.clear();
+                }
                 text.push_str(typed);
                 true
             }
             None => false,
         },
     }
+}
+
+/// A field's text as drawn, highlighted while all of it is selected.
+/// Every field draws its selection this way, over dots for a password.
+pub fn text(content: impl Into<SharedString>, selected: bool) -> Div {
+    let theme = crate::theme::current();
+    div()
+        .flex_none()
+        .min_w_0()
+        .when(selected, |el| {
+            el.rounded(px(3.))
+                .bg(rgb(theme.accent))
+                .text_color(rgb(theme.accent_text))
+        })
+        .child(content.into())
 }
 
 /// The text a key types. Not its name: shift+a and caps lock both name
@@ -54,6 +106,76 @@ mod tests {
         let mut keystroke = Keystroke::parse_with_os(name, gpui::OperatingSystem::Linux).unwrap();
         keystroke.key_char = key_char.map(str::to_owned);
         keystroke
+    }
+
+    /// Run keys through `apply`, with `clipboard` as what a paste
+    /// finds.
+    fn press(text: &mut String, selected: &mut bool, keys: &[Keystroke], clipboard: Option<&str>) {
+        for keystroke in keys {
+            apply(text, selected, keystroke, |into: &mut String| {
+                clipboard.map(|pasted| into.push_str(pasted))
+            });
+        }
+    }
+
+    #[test]
+    fn select_all_then_backspace_or_delete_empties() {
+        for clear in ["backspace", "delete"] {
+            let (mut text, mut selected) = ("firefox".to_string(), false);
+            press(&mut text, &mut selected, &[key("ctrl-a", Some("a"))], None);
+            assert!(selected);
+            press(&mut text, &mut selected, &[key(clear, None)], None);
+            assert_eq!(text, "", "{clear}");
+            assert!(!selected);
+        }
+    }
+
+    #[test]
+    fn select_all_then_typing_replaces() {
+        let (mut text, mut selected) = ("firefox".to_string(), false);
+        let keys = [key("ctrl-a", Some("a")), key("k", Some("k")), key("u", Some("u"))];
+        press(&mut text, &mut selected, &keys, None);
+        assert_eq!(text, "ku");
+        assert!(!selected);
+    }
+
+    #[test]
+    fn select_all_then_paste_replaces() {
+        let (mut text, mut selected) = ("old".to_string(), false);
+        let keys = [key("ctrl-a", Some("a")), key("ctrl-v", Some("v"))];
+        press(&mut text, &mut selected, &keys, Some("new"));
+        assert_eq!(text, "new");
+        assert!(!selected);
+        // an empty clipboard changes nothing, the selection included
+        press(&mut text, &mut selected, &[key("ctrl-a", Some("a"))], None);
+        press(&mut text, &mut selected, &[key("ctrl-v", Some("v"))], None);
+        assert_eq!(text, "new");
+        assert!(selected);
+    }
+
+    #[test]
+    fn another_key_drops_the_selection_and_keeps_the_text() {
+        for other in ["left", "escape", "enter", "tab"] {
+            let (mut text, mut selected) = ("kuma".to_string(), false);
+            press(&mut text, &mut selected, &[key("ctrl-a", Some("a"))], None);
+            let mut keystroke = key(other, None);
+            if other == "enter" {
+                keystroke.key_char = Some("\n".into());
+            }
+            assert!(!apply(&mut text, &mut selected, &keystroke, |_: &mut String| None));
+            assert_eq!(text, "kuma", "{other}");
+            assert!(!selected, "{other}");
+            // and Backspace afterwards takes one character, as before
+            press(&mut text, &mut selected, &[key("backspace", None)], None);
+            assert_eq!(text, "kum");
+        }
+    }
+
+    #[test]
+    fn an_empty_field_has_nothing_to_select() {
+        let (mut text, mut selected) = (String::new(), false);
+        press(&mut text, &mut selected, &[key("ctrl-a", Some("a"))], None);
+        assert!(!selected);
     }
 
     #[test]

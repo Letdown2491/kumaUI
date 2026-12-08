@@ -579,6 +579,8 @@ pub struct LauncherView {
     icons: HashMap<String, Option<IconImage>>,
     results_scroll: gpui::ScrollHandle,
     query: String,
+    /// All of the query is selected (Ctrl+A): the next key replaces it.
+    query_selected: bool,
     selected: usize,
     settings: gpui::Entity<crate::settings::Settings>,
     /// Every installed app's ID.
@@ -728,6 +730,7 @@ impl LauncherView {
             icons: HashMap::new(),
             results_scroll: gpui::ScrollHandle::new(),
             query: String::new(),
+            query_selected: false,
             selected: 0,
             settings,
             installed: Vec::new(),
@@ -868,6 +871,16 @@ impl LauncherView {
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
         let rows = self.rows();
         let key = event.keystroke.key.as_str();
+        // any key drops a selection; only typing::edit keeps or makes one
+        let mut query_selected = std::mem::take(&mut self.query_selected);
+        if query_selected {
+            cx.notify();
+            // Escape only drops the selection, leaving the query
+            if key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
         // any key puts an open menu away, and Esc or Enter does only that
         if self.menu.take().is_some() {
             cx.notify();
@@ -915,7 +928,10 @@ impl LauncherView {
                 cx.notify();
             }
             _ => {
-                if crate::typing::edit(&mut self.query, &event.keystroke, cx) {
+                let edited =
+                    crate::typing::edit(&mut self.query, &mut query_selected, &event.keystroke, cx);
+                self.query_selected = query_selected;
+                if edited {
                     self.selected = 0;
                     self.results_scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
@@ -1003,9 +1019,11 @@ impl Render for LauncherView {
         let menu = self.row_menu(cx);
         let painted = self.bounds.clone();
         let query = self.query.clone();
+        let query_selected = self.query_selected;
         let key_handler = cx.listener(Self::handle_key);
         let clear = cx.listener(move |this, _, _, cx| {
             this.query.clear();
+            this.query_selected = false;
             this.selected = 0;
             this.results_scroll.set_offset(point(px(0.), px(0.)));
             cx.notify();
@@ -1071,7 +1089,7 @@ impl Render for LauncherView {
                                         div()
                                             .whitespace_nowrap()
                                             .text_color(rgb(crate::theme::current().text))
-                                            .child(query.clone()),
+                                            .child(crate::typing::text(query.clone(), query_selected)),
                                     )
                                 })
                                 .child(

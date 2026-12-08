@@ -412,6 +412,8 @@ pub struct LockState {
     /// its own.
     generation: u64,
     password: String,
+    /// All of the password is selected (Ctrl+A): the next key replaces it.
+    password_selected: bool,
     /// Set while a PAM attempt is in flight: the field shows "checking".
     busy: bool,
     /// The last attempt's failure, or the fingerprint listener's status.
@@ -440,6 +442,7 @@ impl LockState {
             unlock_pending: false,
             generation: 0,
             password: String::new(),
+            password_selected: false,
             busy: false,
             message: None,
             reader_waiting: false,
@@ -679,13 +682,17 @@ impl LockState {
             return;
         }
         let keystroke = &event.keystroke;
+        // any key drops a selection; only typing::edit keeps or makes one
+        let mut selected = std::mem::take(&mut self.password_selected);
         match keystroke.key.as_str() {
             "enter" => self.attempt(cx),
             // everything else: the field's own keys. Pasting is allowed, as
             // a lock screen already trusts the session's clipboard as far
             // as it trusts its keyboard.
             _ => {
-                if crate::typing::edit(&mut self.password, keystroke, cx) {
+                let edited = crate::typing::edit(&mut self.password, &mut selected, keystroke, cx);
+                self.password_selected = selected;
+                if edited {
                     self.message = None;
                     cx.notify();
                 }
@@ -762,6 +769,7 @@ impl Render for LockView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let state = self.state.read(cx);
         let password_len = state.password.chars().count();
+        let password_selected = state.password_selected;
         let busy = state.busy;
         let message = state.message.clone();
         let wallpaper = state.wallpaper.clone();
@@ -862,7 +870,7 @@ impl Render for LockView {
                             .child(name),
                     )
                     .child(
-                        password_field(password_len, busy, failed)
+                        password_field(password_len, password_selected, busy, failed)
                             .w(px(320.))
                             .child(unlock),
                     )

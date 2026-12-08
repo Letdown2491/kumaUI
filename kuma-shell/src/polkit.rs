@@ -147,6 +147,8 @@ struct Prompt {
     /// the list of accounts is open
     choosing: bool,
     password: String,
+    /// All of the password is selected (Ctrl+A): the next key replaces it.
+    password_selected: bool,
     /// set while a helper exchange is in flight
     busy: bool,
     /// the in-flight exchange is a fingerprint attempt (empty field),
@@ -279,6 +281,7 @@ impl PolkitState {
             chosen: 0,
             choosing: false,
             password: String::new(),
+            password_selected: false,
             busy: false,
             finger: false,
             finger_ready: false,
@@ -389,6 +392,15 @@ impl PolkitState {
         let Some(prompt) = self.prompt.as_mut() else {
             return;
         };
+        // any key drops a selection; only typing::edit keeps or makes one
+        let mut selected = std::mem::take(&mut prompt.password_selected);
+        if selected {
+            cx.notify();
+            // Escape only drops the selection, leaving the password
+            if keystroke.key == "escape" {
+                return;
+            }
+        }
         match keystroke.key.as_str() {
             "escape" | "enter" if prompt.choosing => self.toggle_accounts(cx),
             "escape" => self.dismiss(cx),
@@ -399,7 +411,9 @@ impl PolkitState {
             // a password is being checked
             _ if prompt.checking() => {}
             _ => {
-                if crate::typing::edit(&mut prompt.password, keystroke, cx) {
+                let edited = crate::typing::edit(&mut prompt.password, &mut selected, keystroke, cx);
+                prompt.password_selected = selected;
+                if edited {
                     prompt.note = None;
                     let typed = !prompt.password.is_empty();
                     // typing supersedes the fingerprint listener: the
@@ -888,6 +902,7 @@ impl Render for PromptView {
         let caps_on = window.capslock().on;
         let card = self.state.read(cx).prompt.as_ref().map(|prompt| {
             let typed = prompt.password.chars().count();
+            let selected = prompt.password_selected;
             let checking = prompt.checking();
             let ready = typed > 0 && !checking;
             let reader_waiting =
@@ -946,7 +961,7 @@ impl Render for PromptView {
                         .flex()
                         .flex_col()
                         .gap(px(SPACE_SM))
-                        .child(auth_ui::password_field(typed, checking, failed))
+                        .child(auth_ui::password_field(typed, selected, checking, failed))
                         .child(auth_ui::status_line(status)),
                 )
                 .child(
@@ -2217,6 +2232,7 @@ mod tests {
             chosen: 0,
             choosing: false,
             password: String::new(),
+            password_selected: false,
             busy: false,
             finger: false,
             finger_ready: false,

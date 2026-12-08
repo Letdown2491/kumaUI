@@ -6,6 +6,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Added
+
+- Ctrl+A selects all the text in the shell's text fields, such as the launcher's search, the weather location, and password fields. Typing or pasting then replaces it, and Backspace or Delete clears it. Any other key leaves the text as it was, and a first Escape only drops the selection.
+
 ### Fixed
 
 - Tray apps' menus show their entries. Since tray menus arrived in 0.12.0, every one opened empty and said "No menu".

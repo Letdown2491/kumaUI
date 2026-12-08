@@ -157,6 +157,9 @@ struct GreeterState {
     wallpaper: Option<std::sync::Arc<gpui::RenderImage>>,
     username: String,
     password: String,
+    /// All of the focused field's text is selected (Ctrl+A): the next
+    /// key replaces it.
+    text_selected: bool,
     focus: usize,
     busy: bool,
     /// The last attempt's failure, or the fingerprint listener's
@@ -236,6 +239,7 @@ impl GreeterState {
             wallpaper: None,
             username: String::new(),
             password: String::new(),
+            text_selected: false,
             focus: USERNAME,
             busy: false,
             message: None,
@@ -254,6 +258,11 @@ impl GreeterState {
             return;
         }
         let keystroke = &event.keystroke;
+        // any key drops a selection; only typing::edit keeps or makes one
+        let mut selected = std::mem::take(&mut self.text_selected);
+        if selected {
+            cx.notify();
+        }
         match keystroke.key.as_str() {
             "enter" => {
                 self.session_open = false;
@@ -274,7 +283,9 @@ impl GreeterState {
             // to start over
             _ => {
                 let field = self.focused_field_mut();
-                if kuma_shell::typing::edit(field, keystroke, cx) {
+                let edited = kuma_shell::typing::edit(field, &mut selected, keystroke, cx);
+                self.text_selected = selected;
+                if edited {
                     self.message = None;
                     cx.notify();
                 }
@@ -452,6 +463,7 @@ impl GreeterView {
         value: &str,
         placeholder: &'static str,
         focused: bool,
+        selected: bool,
         busy: bool,
     ) -> gpui::Stateful<gpui::Div> {
         let shown: gpui::SharedString = if value.is_empty() {
@@ -482,7 +494,10 @@ impl GreeterView {
             }))
             .when(busy, |el| el.text_color(rgb(theme::current().text_dim)))
             // a long name stays in its box
-            .child(div().min_w_0().flex_1().truncate().child(shown))
+            .child(div().min_w_0().flex_1().truncate().child(kuma_shell::typing::text(
+                shown,
+                selected && focused && !value.is_empty(),
+            )))
     }
 
     /// Same field, fed dots for a count instead of the password itself: the
@@ -494,10 +509,11 @@ impl GreeterView {
         len: usize,
         placeholder: &'static str,
         focused: bool,
+        selected: bool,
         busy: bool,
     ) -> gpui::Stateful<gpui::Div> {
         let dots = "•".repeat(len);
-        self.field(&dots, placeholder, focused, busy)
+        self.field(&dots, placeholder, focused, selected, busy)
     }
 }
 
@@ -518,6 +534,7 @@ impl Render for GreeterView {
         let username = state.username.clone();
         let password_len = state.password.chars().count();
         let focus = state.focus;
+        let text_selected = state.text_selected;
         let busy = state.busy;
         let message = state.message.clone();
         let has_message = message.is_some();
@@ -578,12 +595,13 @@ impl Render for GreeterView {
                             .items_center()
                             .gap_3()
                             .child(
-                                self.field(&username, "username", focus == USERNAME, busy)
+                                self.field(&username, "username", focus == USERNAME, text_selected, busy)
                                     .on_mouse_down(
                                         gpui::MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
                                             this.state.update(cx, |state, cx| {
                                                 state.focus = USERNAME;
+                                                state.text_selected = false;
                                                 state.session_open = false;
                                                 cx.notify();
                                             });
@@ -591,12 +609,13 @@ impl Render for GreeterView {
                                     ),
                             )
                             .child(
-                                self.masked_field(password_len, "password", focus == PASSWORD, busy)
+                                self.masked_field(password_len, "password", focus == PASSWORD, text_selected, busy)
                                     .on_mouse_down(
                                         gpui::MouseButton::Left,
                                         cx.listener(|this, _, _, cx| {
                                             this.state.update(cx, |state, cx| {
                                                 state.focus = PASSWORD;
+                                                state.text_selected = false;
                                                 state.session_open = false;
                                                 cx.notify();
                                             });

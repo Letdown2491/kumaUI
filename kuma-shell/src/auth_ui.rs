@@ -15,7 +15,9 @@ const MAX_DOTS: usize = 20;
 const STATUS_HEIGHT: f32 = 20.;
 
 /// The field. The lock screen adds its button at the end.
-pub fn password_field(typed: usize, checking: bool, failed: bool) -> Div {
+/// `selected`: all of the password is selected (Ctrl+A), shown over
+/// the dots.
+pub fn password_field(typed: usize, selected: bool, checking: bool, failed: bool) -> Div {
     let theme = crate::theme::current();
     let text: SharedString = if checking {
         "Checking…".into()
@@ -44,7 +46,7 @@ pub fn password_field(typed: usize, checking: bool, failed: bool) -> Div {
                 .whitespace_nowrap()
                 .text_size(px(TEXT_HEADING))
                 .text_color(rgb(if checking || typed == 0 { theme.text_dim } else { theme.text }))
-                .child(text),
+                .child(crate::typing::text(text, selected && !checking && typed > 0)),
         )
 }
 

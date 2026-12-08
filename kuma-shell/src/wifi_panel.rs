@@ -32,6 +32,8 @@ pub struct WifiPanelView {
 struct PasswordEdit {
     ssid: String,
     text: String,
+    /// All of the text is selected (Ctrl+A): the next key replaces it.
+    selected: bool,
     focus: FocusHandle,
 }
 
@@ -116,6 +118,16 @@ impl WifiPanelView {
         let Some(edit) = self.password.as_mut() else {
             return;
         };
+        // any key drops a selection; only typing::edit keeps or makes one
+        let mut selected = std::mem::take(&mut edit.selected);
+        if selected {
+            cx.notify();
+            // Escape only drops the selection, leaving the password
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
         match event.keystroke.key.as_str() {
             "enter" => {
                 let ssid = edit.ssid.clone();
@@ -136,7 +148,9 @@ impl WifiPanelView {
                 return;
             }
             _ => {
-                if !crate::typing::edit(&mut edit.text, &event.keystroke, cx) {
+                let edited = crate::typing::edit(&mut edit.text, &mut selected, &event.keystroke, cx);
+                edit.selected = selected;
+                if !edited {
                     return;
                 }
             }
@@ -222,6 +236,7 @@ impl WifiPanelView {
                 this.password = Some(PasswordEdit {
                     ssid: ssid.clone(),
                     text: String::new(),
+                    selected: false,
                     focus,
                 });
                 cx.notify();
@@ -253,7 +268,10 @@ impl WifiPanelView {
                     .flex_1()
                     .text_size(px(design::TEXT_BODY))
                     .text_color(rgb(crate::theme::current().text))
-                    .child("•".repeat(edit.text.chars().count())),
+                    .child(crate::typing::text(
+                        "•".repeat(edit.text.chars().count()),
+                        edit.selected,
+                    )),
             )
             .child(
                 div()
