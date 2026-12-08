@@ -2,7 +2,7 @@
 //! hosted inside the shell, the state it feeds, and the seams panels and the
 //! bar read from. No separate mako process: the shell *is* the daemon.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -221,8 +221,10 @@ pub fn toast_duration(expire_timeout: i32) -> Duration {
 pub struct NotificationState {
     /// Newest first, capped at `MAX_HISTORY`.
     pub notifications: Vec<Notification>,
-    /// Notifications since the panel was last opened: drives the bell.
-    pub unread: usize,
+    /// Which history entries still need the person: drives the bell.
+    attention: Attention,
+    /// The shell's own asks whose toast opens a panel when tapped.
+    opens: HashMap<u32, crate::panel::PanelKind>,
     /// Mirrored from Settings (the source of truth; persisted there).
     pub dnd: bool,
     /// Whether the quiet-hours window is active right now (recomputed
@@ -275,7 +277,8 @@ impl NotificationState {
             .detach();
         Self {
             notifications: Vec::new(),
-            unread: 0,
+            attention: Attention::default(),
+            opens: HashMap::new(),
             dnd,
             scheduled,
             manual_override: None,
@@ -351,26 +354,92 @@ impl NotificationState {
     /// The shell notifying itself: the signer's "asks waiting" nudge and
     /// a failed act's sentence ride the same road a client's Notify call
     /// would: DND, history, and the toast behave identically.
-    pub fn push(&mut self, mut notification: Notification, cx: &mut Context<Self>) {
+    /// Returns the id it was given.
+    pub fn push(&mut self, notification: Notification, cx: &mut Context<Self>) -> u32 {
+        self.post(None, notification, cx)
+    }
+
+    /// Post the shell's own notification under `id`, replacing the
+    /// entry already there, or under a new id when None. Returns the
+    /// id, for the source to revise or withdraw it later.
+    pub fn post(
+        &mut self,
+        id: Option<u32>,
+        mut notification: Notification,
+        cx: &mut Context<Self>,
+    ) -> u32 {
+        notification.id = id.unwrap_or_else(|| self.next_id.fetch_add(1, Ordering::Relaxed));
+        self.attention.waiting.remove(&notification.id);
+        self.opens.remove(&notification.id);
+        self.land(notification, cx)
+    }
+
+    /// The shell's own ask, such as the signer's waiting asks: a post
+    /// that stays on the bell until its source withdraws it or the
+    /// person dismisses it (opening the panel does not clear it), and
+    /// whose toast opens `panel` when tapped.
+    pub fn post_ask(
+        &mut self,
+        id: Option<u32>,
+        mut notification: Notification,
+        panel: crate::panel::PanelKind,
+        cx: &mut Context<Self>,
+    ) -> u32 {
+        if !notification.actions.iter().any(|(key, _)| key == "default") {
+            notification.actions.push(("default".into(), "Open".into()));
+        }
+        let id = self.post(id, notification, cx);
+        self.attention.waiting.insert(id);
+        self.opens.insert(id, panel);
+        cx.notify();
+        id
+    }
+
+    /// New text for the shell's own notification, in place: no new
+    /// toast, and it counts on the bell as it did before.
+    pub fn revise(&mut self, id: u32, body: String, cx: &mut Context<Self>) {
+        if let Some(notification) = self.notifications.iter_mut().find(|n| n.id == id)
+            && notification.body != body
+        {
+            notification.body = body;
+            cx.notify();
+        }
+    }
+
+    /// The source settled what its notification was about: it leaves
+    /// the history and the bell.
+    pub fn withdraw(&mut self, id: u32, cx: &mut Context<Self>) {
+        self.dismiss(id, 3, cx);
+    }
+
+    /// The count the bell shows: history entries that still need the
+    /// person.
+    pub fn unread(&self) -> usize {
+        self.attention.count(&self.notifications)
+    }
+
+    /// Put a new or replacing notification in the history and on its
+    /// way to a toast. A replacement keeps its id and its one place on
+    /// the bell.
+    fn land(&mut self, notification: Notification, cx: &mut Context<Self>) -> u32 {
+        let id = notification.id;
         let urgency = notification.urgency;
-        notification.id = self.next_id.fetch_add(1, Ordering::Relaxed);
-        self.notifications
-            .retain(|existing| existing.id != notification.id);
+        let previous = self
+            .notifications
+            .iter()
+            .find(|existing| existing.id == id)
+            .cloned();
+        self.notifications.retain(|existing| existing.id != id);
         for evicted in insert_notification(&mut self.notifications, notification, MAX_HISTORY) {
             self.retire_evicted(evicted, cx);
         }
-        self.arrived(cx);
-        let id = self.notifications[0].id;
-        self.stage(id, urgency, cx);
-    }
-
-    /// Something landed in the history: unread, unless its panel is
-    /// open.
-    fn arrived(&mut self, cx: &mut Context<Self>) {
-        if self.panels == 0 {
-            self.unread += 1;
+        if let Some(previous) = previous {
+            self.drop_images(&previous, cx);
         }
+        self.attention.arrived(id, self.panels > 0);
         cx.notify();
+        self.stage(id, urgency, cx);
+        id
     }
 
     /// A new or replaced notification's way to its toast. DND keeps it
@@ -413,26 +482,8 @@ impl NotificationState {
     fn apply(&mut self, event: DaemonEvent, cx: &mut Context<Self>) {
         match event {
             DaemonEvent::Notify(notification) => {
-                let urgency = notification.urgency;
                 // a replace removes the old entry and keeps the id
-                let previous = self
-                    .notifications
-                    .iter()
-                    .find(|existing| existing.id == notification.id)
-                    .cloned();
-                self.notifications
-                    .retain(|existing| existing.id != notification.id);
-                for evicted in
-                    insert_notification(&mut self.notifications, notification, MAX_HISTORY)
-                {
-                    self.retire_evicted(evicted, cx);
-                }
-                if let Some(previous) = previous {
-                    self.drop_images(&previous, cx);
-                }
-                self.arrived(cx);
-                let id = self.notifications[0].id;
-                self.stage(id, urgency, cx);
+                self.land(notification, cx);
             }
             DaemonEvent::CloseRequested(id) => self.dismiss(id, 3, cx),
         }
@@ -448,7 +499,8 @@ impl NotificationState {
         };
         let already_closed = self.notifications[index].closed;
         let removed = self.notifications.remove(index);
-        self.unread = self.unread.saturating_sub(1);
+        self.attention.forget(id);
+        self.opens.remove(&id);
         // a queued toast whose notification is gone must never show
         self.toast_queue.retain(|&queued| queued != id);
         self.held.retain(|&held| held != id);
@@ -475,8 +527,20 @@ impl NotificationState {
         {
             notification.closed = true;
         }
+        let opens = (action_key == "default")
+            .then(|| self.opens.get(&id).copied())
+            .flatten();
         let _ = self.signals.try_send(SignalOut::Action(id, action_key));
         self.dismiss(id, 2, cx);
+        // the shell's own ask: its tap opens the panel that answers it,
+        // once this update is done with the toast
+        if let Some(kind) = opens {
+            cx.defer(move |cx| {
+                if !crate::panel::is_open(&kind, cx) {
+                    crate::panel::toggle_panel(kind, cx);
+                }
+            });
+        }
     }
 
     /// A click on the toast's body, with no default action to fire: a
@@ -537,7 +601,7 @@ impl NotificationState {
             }
             self.close_toast(cx);
         }
-        self.unread = 0;
+        self.attention.seen_all();
         cx.notify();
     }
 
@@ -561,7 +625,8 @@ impl NotificationState {
             self.toast_queue.clear();
             self.held.clear();
             self.close_toast(cx);
-            self.unread = 0;
+            self.attention = Attention::default();
+            self.opens.clear();
             cx.notify();
         }
     }
@@ -754,6 +819,8 @@ impl NotificationState {
     /// its icon's atlas tiles go, and its client hears Closed(1) the
     /// same as a queued eviction.
     fn retire_evicted(&mut self, evicted: Notification, cx: &mut Context<Self>) {
+        self.attention.forget(evicted.id);
+        self.opens.remove(&evicted.id);
         self.toast_queue.retain(|&queued| queued != evicted.id);
         self.held.retain(|&held| held != evicted.id);
         self.drop_images(&evicted, cx);
@@ -797,6 +864,50 @@ impl NotificationState {
             self.close_toast(cx);
             self.advance_toast(cx);
         }
+    }
+}
+
+/// What the bell counts (#199): each history entry's own "needs you"
+/// state, so a replacement counts once and a dismissal removes only
+/// what it counted. Prompts count for as long as they wait on an
+/// answer, whatever this says.
+#[derive(Debug, Default)]
+struct Attention {
+    /// Arrived while no panel was open, and not looked at since.
+    unseen: HashSet<u32>,
+    /// The shell's own asks: they count until their source withdraws
+    /// them or the person dismisses them, panel or not.
+    waiting: HashSet<u32>,
+}
+
+impl Attention {
+    /// A new or replacing entry: unseen, unless a panel shows it as it
+    /// lands.
+    fn arrived(&mut self, id: u32, panel_open: bool) {
+        if panel_open {
+            self.unseen.remove(&id);
+        } else {
+            self.unseen.insert(id);
+        }
+    }
+
+    /// The panel opened: everything ordinary is seen.
+    fn seen_all(&mut self) {
+        self.unseen.clear();
+    }
+
+    /// The entry left the history.
+    fn forget(&mut self, id: u32) {
+        self.unseen.remove(&id);
+        self.waiting.remove(&id);
+    }
+
+    fn count(&self, list: &[Notification]) -> usize {
+        list.iter()
+            .filter(|n| {
+                self.unseen.contains(&n.id) || self.waiting.contains(&n.id) || n.is_prompt()
+            })
+            .count()
     }
 }
 
@@ -986,6 +1097,75 @@ mod tests {
             expire_timeout: -1,
             closed: false,
         }
+    }
+
+    fn prompt(id: u32) -> Notification {
+        Notification {
+            actions: vec![("allow".into(), "Allow".into())],
+            expire_timeout: 0,
+            ..notification(id)
+        }
+    }
+
+    #[test]
+    fn a_replacement_counts_once() {
+        let list = vec![notification(1)];
+        let mut attention = Attention::default();
+        attention.arrived(1, false);
+        // the client replaced it, keeping the id
+        attention.arrived(1, false);
+        assert_eq!(attention.count(&list), 1);
+    }
+
+    #[test]
+    fn dismissing_a_seen_entry_leaves_the_unseen_counted() {
+        let mut list = vec![notification(2), notification(1)];
+        let mut attention = Attention::default();
+        attention.arrived(1, false);
+        attention.seen_all();
+        attention.arrived(2, false);
+        // the seen one goes: the new one still counts
+        list.retain(|n| n.id != 1);
+        attention.forget(1);
+        assert_eq!(attention.count(&list), 1);
+    }
+
+    #[test]
+    fn opening_the_panel_leaves_prompts_and_asks_counted() {
+        let list = vec![notification(3), prompt(2), notification(1)];
+        let mut attention = Attention::default();
+        for id in [1, 2, 3] {
+            attention.arrived(id, false);
+        }
+        attention.waiting.insert(3);
+        assert_eq!(attention.count(&list), 3);
+        attention.seen_all();
+        assert_eq!(attention.count(&list), 2, "the prompt and the shell's ask still wait");
+        // arriving while a panel shows it is seen at once
+        attention.arrived(1, true);
+        assert_eq!(attention.count(&list), 2);
+    }
+
+    #[test]
+    fn a_withdrawn_ask_leaves_the_bell() {
+        let mut list = vec![notification(7)];
+        let mut attention = Attention::default();
+        attention.arrived(7, false);
+        attention.waiting.insert(7);
+        attention.seen_all();
+        assert_eq!(attention.count(&list), 1);
+        list.clear();
+        attention.forget(7);
+        assert_eq!(attention.count(&list), 0);
+        assert!(attention.unseen.is_empty() && attention.waiting.is_empty());
+    }
+
+    #[test]
+    fn an_answered_prompt_stops_counting() {
+        let mut answered = prompt(4);
+        answered.closed = true;
+        let attention = Attention::default();
+        assert_eq!(attention.count(&[prompt(5), answered]), 1);
     }
 
     #[test]

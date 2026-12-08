@@ -9,6 +9,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 ### Fixed
 
 - Tray apps' menus show their entries. Since tray menus arrived in 0.12.0, every one opened empty and said "No menu".
+- The notification bell counts only what still needs you, and goes dark once it has been dealt with. Opening the notifications panel clears ordinary notifications, but a question waiting on an answer stays counted until you answer it. Nostr Signer keeps one notification for its waiting asks, updates it as you answer them, and removes it when none are left. Tapping it opens the signer panel.
 
 ## v0.14.0 (2026-12-04)
 
