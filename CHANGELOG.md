@@ -6,6 +6,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Fixed
+
+- Tray apps' menus show their entries. Since tray menus arrived in 0.12.0, every one opened empty and said "No menu".
+
 ## v0.14.0 (2026-12-04)
 
 kuma-shell 0.14.0
