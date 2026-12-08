@@ -20,9 +20,10 @@ pub struct Seed {
 /// actually shows, `Vibrant` lets strong chroma punch through even
 /// when it covers few pixels. Serialized lowercase in the config
 /// (`flavor = "faithful"`); the pre-choice default reads as Faithful.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Flavor {
+    #[default]
     Faithful,
     Vibrant,
 }

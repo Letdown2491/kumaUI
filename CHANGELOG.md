@@ -14,6 +14,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 - Tray apps' menus show their entries. Since tray menus arrived in 0.12.0, every one opened empty and said "No menu".
 - The notification bell counts only what still needs you, and goes dark once it has been dealt with. Opening the notifications panel clears ordinary notifications, but a question waiting on an answer stays counted until you answer it. Nostr Signer keeps one notification for its waiting asks, updates it as you answer them, and removes it when none are left. Tapping it opens the signer panel.
+- The shell keeps your settings when it reads a settings file from a newer version, for example after going back to an older kumaOS. A choice it doesn't know, such as a new bar width, uses the default for that one setting instead of resetting all of them. Saving changes only what you changed, so settings and choices it doesn't know stay in the file for when you update again. This works from this version on.
 
 ## v0.14.0 (2026-12-04)
 
