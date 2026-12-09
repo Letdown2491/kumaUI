@@ -614,6 +614,7 @@ impl Browser {
             }))
             .children(entry.map(|_| prop_row("permissions", mode.map(mode_string).unwrap_or_default())));
 
+        let sum = self.checksum_section(cx);
         if bottom {
             div()
                 .w_full()
@@ -641,6 +642,9 @@ impl Browser {
                         .child(header)
                         .child(rows),
                 )
+                // the checksum gets a column of its own: the bottom
+                // dock is too short to stack it under the properties
+                .children(sum.map(|sum| sum.w(px(280.)).flex_none().pt_0().border_t_0()))
         } else {
             div()
                 .w(px(280.))
@@ -658,6 +662,7 @@ impl Browser {
                 .child(header)
                 .child(preview_box.w_full().h(px(200.)))
                 .child(rows)
+                .children(sum)
         }
     }
 }

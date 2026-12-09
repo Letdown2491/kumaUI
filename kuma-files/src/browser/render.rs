@@ -22,6 +22,7 @@ impl Render for Browser {
         self.arm_watcher();
         self.auto_dock(window);
         self.sync_sel_video(cx);
+        self.sync_checksum();
         // the Quick Look video's present tick runs at the head of
         // every draw pass: due frames land in the slot before this
         // pass's tree reads it, and the compositor frame callback

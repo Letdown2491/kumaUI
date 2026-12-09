@@ -344,6 +344,33 @@ impl Browser {
             return;
         }
 
+        // the checksum compare field (#122): typing and pasting edit
+        // it, Enter or Escape hand the keys back to the listing
+        if self.sum_editing {
+            match keystroke.key.as_str() {
+                "enter" => {
+                    self.sum_editing = false;
+                    self.sum_field_changed(cx);
+                }
+                "escape" => self.sum_editing = false,
+                "a" if keystroke.modifiers.control || keystroke.modifiers.platform => {
+                    self.sum_field.select_all();
+                }
+                "v" if keystroke.modifiers.control || keystroke.modifiers.platform => {
+                    if let Some(item) = cx.read_from_clipboard() {
+                        let text = item.text().unwrap_or_default().trim().to_string();
+                        self.sum_field.paste(&text);
+                        self.sum_field_changed(cx);
+                    }
+                }
+                key => {
+                    self.sum_field.key(key, &keystroke);
+                }
+            }
+            cx.notify();
+            return;
+        }
+
         if self.path_editing {
             match keystroke.key.as_str() {
                 "enter" => self.commit_path_edit(cx),

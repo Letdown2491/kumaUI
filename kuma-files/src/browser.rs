@@ -43,6 +43,7 @@ use test_support::*;
 mod accent;
 mod apps;
 mod archive;
+mod checksum;
 mod connect;
 mod drag;
 mod inspector;
@@ -63,6 +64,7 @@ mod watch;
 
 use apps::*;
 use archive::*;
+use checksum::*;
 use connect::*;
 use drag::*;
 use inspector::*;
@@ -403,6 +405,13 @@ pub(crate) struct Browser {
     /// Whether any trash folder holds an item: the sidebar's Trash
     /// icon and the Empty Trash button follow it (#200).
     trash_full: bool,
+    /// The details pane's checksum and its compare field (#122).
+    checksum: Option<Checksum>,
+    sum_field: input::Field,
+    sum_editing: bool,
+    /// The file the checksum section last showed: moving to another
+    /// one drops the checksum and the field.
+    sum_for: Option<PathBuf>,
     purge_armed: Option<Instant>,
     delete_armed: Option<Instant>,
     /// Armed confirm for the trash tab's Empty Trash button.
@@ -567,6 +576,10 @@ impl Browser {
             focus,
             places: Self::places(),
             trash_full: false,
+            checksum: None,
+            sum_field: Default::default(),
+            sum_editing: false,
+            sum_for: None,
             purge_armed: None,
             delete_armed: None,
             empty_armed: None,
