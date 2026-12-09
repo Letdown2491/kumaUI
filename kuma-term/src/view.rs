@@ -246,6 +246,9 @@ struct Tab {
     /// a new prompt ends the working and blocked ones, done and error
     /// survive until replaced or cleared. Capped, oldest dropped.
     status_records: Vec<StatusRecord>,
+    /// The bell rang while this tab was in the background, and the tab
+    /// has not been opened since (#207).
+    bell: bool,
     /// The smooth-scroll animation: the fractional scroll position and
     /// its momentum, view-side only (the grid stays integer).
     scroll: ScrollAnim,
@@ -303,6 +306,9 @@ pub struct TerminalView {
     /// The link under the right-click that opened the menu, if any: the
     /// menu then offers Open link and Copy link for it (#203).
     menu_link: Option<String>,
+    /// niri was already asked to mark this window urgent since it was
+    /// last focused, so later bells do not ask again (#207).
+    attention_asked: bool,
     /// Where to show the "Ctrl+click to open" hint, window coordinates:
     /// set where the pointer first came over a link without Ctrl held,
     /// cleared when it leaves the link (#203).
@@ -492,6 +498,7 @@ impl TerminalView {
             font_size_px: font_size.as_f32(),
             menu_at: None,
             menu_link: None,
+            attention_asked: false,
             link_tip: None,
             cols: 80,
             lines: 24,
@@ -583,6 +590,7 @@ impl TerminalView {
             cwd: None,
             marks: Vec::new(),
             status_records: Vec::new(),
+            bell: false,
             scroll: ScrollAnim::default(),
             scroll_generation: 0,
         })
@@ -743,6 +751,7 @@ impl TerminalView {
             return;
         }
         self.active = index;
+        self.tabs[index].bell = false;
         // a mid-drag tab switch must not stretch the new tab's
         // selection; the old tab keeps its own
         self.selecting = false;
@@ -848,7 +857,17 @@ impl TerminalView {
                 self.tabs[index].title = None;
                 cx.notify();
             }
-            UiEvent::Bell => log::info!("bell"),
+            UiEvent::Bell => {
+                let ring = bell_ring(index == self.active, window.is_window_active(), self.attention_asked);
+                if ring.mark_tab && !self.tabs[index].bell {
+                    self.tabs[index].bell = true;
+                    cx.notify();
+                }
+                if ring.ask_attention {
+                    self.attention_asked = true;
+                    window.request_attention();
+                }
+            }
             UiEvent::Exit => {
                 // one session's shell exiting closes that tab; the last
                 // one closes the window
@@ -1884,6 +1903,28 @@ fn status_dot(records: &[StatusRecord], theme: &Theme) -> Option<crate::palette:
     }
 }
 
+/// The dot on a tab: a program's own status first, since it says more,
+/// then the bell, in the theme's blue (#207).
+fn tab_dot(records: &[StatusRecord], bell: bool, theme: &Theme) -> Option<crate::palette::Rgb8> {
+    status_dot(records, theme).or(bell.then_some(theme.named[4]))
+}
+
+/// What one bell does (#207): it marks a tab not in view, and asks niri
+/// to mark an unfocused window urgent, once until it is focused again.
+/// A bell in the tab in view of a focused window does nothing.
+#[derive(Debug, PartialEq)]
+struct BellRing {
+    mark_tab: bool,
+    ask_attention: bool,
+}
+
+fn bell_ring(tab_in_view: bool, window_focused: bool, already_asked: bool) -> BellRing {
+    BellRing {
+        mark_tab: !tab_in_view,
+        ask_attention: !window_focused && !already_asked,
+    }
+}
+
 /// Apply one program-status report to a tab's records: upsert the id's
 /// record, or remove (with `clear`) the named record and everything
 /// beneath it in the protocol's hierarchy.
@@ -2249,6 +2290,10 @@ impl Render for TerminalView {
         // the window cannot see it. The bake decision folds the same
         // facts so the block only restyles its cell when it would paint.
         let focused = window.is_window_active();
+        // seen again: the next bell while away may ask for attention
+        if focused {
+            self.attention_asked = false;
+        }
         let cursor_visible = focused && (!self.cursor_blinking || self.blink_visible);
         let snapshot = self.active_mut().engine.snapshot(cursor_visible);
 
@@ -2436,7 +2481,7 @@ impl Render for TerminalView {
                             })
                         })
                         .child(label)
-                        .children(status_dot(&tab.status_records, &theme).map(|rgb8| {
+                        .children(tab_dot(&tab.status_records, tab.bell, &theme).map(|rgb8| {
                             div().size(px(6.0)).rounded_full().bg(hsla_of(rgb8))
                         }))
                         .on_mouse_down(
@@ -4606,6 +4651,59 @@ mod tests {
             cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
         });
         assert_eq!(clipboard, "https://example.com/x");
+    }
+
+    #[test]
+    fn a_bell_marks_what_is_out_of_sight() {
+        let ring = |tab, window, asked| bell_ring(tab, window, asked);
+        // in view, focused: nothing
+        assert_eq!(ring(true, true, false), BellRing { mark_tab: false, ask_attention: false });
+        // a background tab of a focused window: the tab only
+        assert_eq!(ring(false, true, false), BellRing { mark_tab: true, ask_attention: false });
+        // an unfocused window asks once
+        assert_eq!(ring(true, false, false), BellRing { mark_tab: false, ask_attention: true });
+        assert_eq!(ring(false, false, true), BellRing { mark_tab: true, ask_attention: false });
+    }
+
+    #[test]
+    fn a_program_status_outranks_the_bell_dot() {
+        let t = theme();
+        assert_eq!(tab_dot(&[], false, &t), None);
+        assert_eq!(tab_dot(&[], true, &t), Some(t.named[4]));
+        let done = [StatusRecord { id: String::new(), state: term_tap::ProgramState::Done }];
+        assert_eq!(tab_dot(&done, true, &t), Some(t.named[2]));
+    }
+
+    #[test]
+    fn a_background_bell_marks_its_tab_until_opened() {
+        if std::env::var("KUMA_TERM_SKIP_PTY_TEST").is_ok() {
+            return;
+        }
+        let _env = crate::PTY_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 300") };
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
+        app.run_until_parked();
+        window.update(|view, _, cx| view.spawn_tab(cx));
+        drop(_env);
+        app.run_until_parked();
+
+        window.update(|view, window, cx| {
+            assert_eq!(view.active, 1);
+            // the first tab rings while the second is in view
+            let (first, second) = (view.tabs[0].id, view.tabs[1].id);
+            view.handle_event(first, UiEvent::Bell, window, cx);
+            assert!(view.tabs[0].bell, "a background bell left no mark");
+            // the tab in view ringing marks nothing
+            view.handle_event(second, UiEvent::Bell, window, cx);
+            assert!(!view.tabs[1].bell);
+            // opening the tab clears its mark
+            view.switch_tab(0, cx);
+            assert!(!view.tabs[0].bell, "opening the tab kept the mark");
+        });
     }
 
     #[test]
