@@ -5,6 +5,7 @@ mod encoder;
 mod font;
 mod glyphs;
 mod kitty;
+mod links;
 mod notify;
 mod palette;
 mod term;

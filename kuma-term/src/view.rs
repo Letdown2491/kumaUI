@@ -1469,7 +1469,7 @@ impl TerminalView {
             && self.down_cell == Some((row, col, edge))
         {
             if let Some(url) = self.url_at(row, col) {
-                kuma_platform::open::url(&url, cx);
+                open_link(&url, cx);
             }
         }
         self.down_cell = None;
@@ -1633,6 +1633,19 @@ impl Focusable for TerminalView {
 /// matches this one. A remote host's report (an ssh session's remote
 /// shell) must not steer a local spawn: the path would name a
 /// directory on the wrong machine.
+/// Open a link: a `file://` one by the local rules (#202), anything
+/// else through the platform's web-only opener.
+fn open_link(url: &str, cx: &App) {
+    if !url.starts_with("file://") {
+        kuma_platform::open::url(url, cx);
+        return;
+    }
+    match crate::links::resolve(url, cwd_host_is_local) {
+        Ok(target) => crate::links::open(&target),
+        Err(why) => log::info!("not opening {url}: {why:?}"),
+    }
+}
+
 fn cwd_host_is_local(host: Option<&str>) -> bool {
     match host {
         None | Some("localhost") | Some("127.0.0.1") | Some("::1") => true,

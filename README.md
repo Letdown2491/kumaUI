@@ -145,7 +145,7 @@ Higuma works with any shell. It has tabs, smooth scrolling, clickable links, and
 | Ctrl+Shift+F | Search. Ctrl+Enter switches to a regular expression |
 | Ctrl+Shift+Z, Ctrl+Shift+X | Go to the previous or next prompt |
 | Ctrl+=, Ctrl+-, Ctrl+0 | Make the text bigger, smaller, or the normal size |
-| Ctrl+click | Open a link |
+| Ctrl+click | Open a link, or a file or folder that a program shows as a link |
 
 You can also select text and middle-click to paste it, or right-click to copy and paste.
 

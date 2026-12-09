@@ -394,7 +394,15 @@ fn base64_decode(value: &[u8]) -> Option<String> {
 /// (an ftp URI, a bare path) is ignored: OSC 7's spec shape is a file
 /// URI, and a foreign scheme's path would be a lie about a directory.
 fn file_uri_cwd(uri: &[u8]) -> Option<OscEvent> {
-    let uri = std::str::from_utf8(uri).ok()?;
+    let (host, path) = parse_file_uri(std::str::from_utf8(uri).ok()?)?;
+    Some(OscEvent::Cwd { host, path })
+}
+
+/// A `file://host/path` URI's host (None when empty) and its
+/// percent-decoded absolute path. None for any other scheme, a relative
+/// path, or a path that is not UTF-8 once decoded. The OSC 7 reports
+/// and the terminal's `file://` links read through this one parser.
+pub fn parse_file_uri(uri: &str) -> Option<(Option<String>, String)> {
     let rest = uri.strip_prefix("file://")?;
     let (host, path) = match rest.find('/') {
         Some(slash) => (&rest[..slash], &rest[slash..]),
@@ -406,7 +414,7 @@ fn file_uri_cwd(uri: &[u8]) -> Option<OscEvent> {
     if !path.starts_with('/') {
         return None;
     }
-    Some(OscEvent::Cwd { host, path })
+    Some((host, path))
 }
 
 /// Percent-decode a URI path segment: `%XX` hex pairs become their
