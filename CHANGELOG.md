@@ -6,6 +6,13 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+## v0.15.0 (2026-12-08)
+
+kuma-shell 0.15.0
+kuma-files 0.11.0
+kuma-term 0.9.0
+kuma-monitor 0.7.0
+
 ### Added
 
 - Higuma opens links to files and folders that programs mark as links, such as `ls --hyperlink=auto`, ripgrep, and compiler messages. Ctrl+click a folder to open it in Koguma, or a file to open it in its default app. A link to another computer, or to something that could run a program, such as an app's launcher file or an executable, does not open.

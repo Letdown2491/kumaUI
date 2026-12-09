@@ -1,6 +1,6 @@
 [package]
 name = "kuma-platform"
-version = "0.3.0"
+version = "0.4.0"
 edition = "2024"
 description = "Shared wiring for the kuma apps: the setup every app would otherwise copy-paste (version reporting, the shell's palette handshake, the HSL color space, the decode-to-RenderImage family, the niri IPC envelope)"
 license = "MIT"

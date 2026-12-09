@@ -3084,7 +3084,7 @@ dependencies = [
 
 [[package]]
 name = "kuma-platform"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -3100,7 +3100,7 @@ dependencies = [
 
 [[package]]
 name = "kuma-shell"
-version = "0.14.0"
+version = "0.15.0"
 dependencies = [
  "anyhow",
  "ashpd",
@@ -3130,7 +3130,7 @@ dependencies = [
 
 [[package]]
 name = "kuma-term"
-version = "0.8.0"
+version = "0.9.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",
