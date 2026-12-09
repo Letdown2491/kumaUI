@@ -607,15 +607,7 @@ impl TerminalView {
             cell_width: self.cell_w as u16,
             cell_height: self.cell_h as u16,
         };
-        // the inherited directory must still exist: the report could be
-        // stale (a deleted dir) or from a machine that has one at the
-        // same path (the host check guards, but belt and braces)
-        let cwd = self.active().cwd.as_ref().and_then(|path| {
-            let path = std::path::PathBuf::from(path);
-            std::fs::metadata(&path)
-                .is_ok_and(|meta| meta.is_dir())
-                .then_some(path)
-        });
+        let cwd = existing_dir(self.active().cwd.as_deref());
         // a new tab is a fresh shell: `-e` seeds the initial tab only
         let id = self.next_tab_id;
         let tab = match Self::start_session(&self.theme, id, window_size, cx, None, cwd) {
@@ -658,6 +650,34 @@ impl TerminalView {
             self.active -= 1;
         }
         cx.notify();
+    }
+
+    /// Ctrl+Shift+N (#206): a new Higuma window, its own process like any
+    /// other, starting in the folder a new tab would, else the home
+    /// folder.
+    fn open_window(&self) {
+        let dir = new_window_dir(
+            existing_dir(self.active().cwd.as_deref()),
+            std::env::var_os("HOME").map(std::path::PathBuf::from),
+        );
+        // after an install replaced the binary, this process's own path
+        // reads as deleted: the installed one on PATH stands in
+        let exe = std::env::current_exe()
+            .ok()
+            .filter(|path| path.exists())
+            .unwrap_or_else(|| "kuma-term".into());
+        let mut command = std::process::Command::new(&exe);
+        if let Some(dir) = &dir {
+            command.current_dir(dir);
+        }
+        match command.spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(err) => log::warn!("kuma-term: cannot open a new window ({}): {err}", exe.display()),
+        }
     }
 
     /// Close a tab the person asked to close: first ask when a program
@@ -1238,6 +1258,11 @@ impl TerminalView {
             match k.key.as_str() {
                 "t" => {
                     self.spawn_tab(cx);
+                    cx.stop_propagation();
+                    return;
+                }
+                "n" => {
+                    self.open_window();
                     cx.stop_propagation();
                     return;
                 }
@@ -2031,6 +2056,22 @@ fn context_menu(
                 .child("Paste")
                 .on_mouse_down(MouseButton::Left, cx.listener(TerminalView::menu_paste)),
         )
+}
+
+/// A folder a shell reported, if it still exists here: the report could
+/// be stale (a deleted dir) or from a machine that has one at the same
+/// path (the host check guards, but belt and braces).
+fn existing_dir(reported: Option<&str>) -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(reported?);
+    std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()).then_some(path)
+}
+
+/// Where a new window starts: the folder a new tab would use, else home.
+fn new_window_dir(
+    inherited: Option<std::path::PathBuf>,
+    home: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    inherited.or(home)
 }
 
 /// A close the person must confirm because a program still runs (#204).
@@ -4565,6 +4606,24 @@ mod tests {
             cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
         });
         assert_eq!(clipboard, "https://example.com/x");
+    }
+
+    #[test]
+    fn a_new_window_starts_where_a_new_tab_would() {
+        let dir = std::env::temp_dir().join(format!("kuma-term-window-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = Some(std::path::PathBuf::from("/home/me"));
+        let reported = dir.to_str().unwrap();
+        // the shell's reported folder wins when it exists
+        assert_eq!(new_window_dir(existing_dir(Some(reported)), home.clone()), Some(dir.clone()));
+        // a folder that is gone, or no report at all, falls back to home
+        let gone = dir.join("gone");
+        assert_eq!(new_window_dir(existing_dir(gone.to_str()), home.clone()), home);
+        assert_eq!(new_window_dir(existing_dir(None), home.clone()), home);
+        // a file is not a folder to start in
+        let file = dir.join("file");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(existing_dir(file.to_str()), None);
     }
 
     #[test]

@@ -139,6 +139,7 @@ Higuma works with any shell. It has tabs, smooth scrolling, clickable links, and
 | Keys | What they do |
 |---|---|
 | Ctrl+Shift+T, Ctrl+Shift+W | Open or close a tab |
+| Ctrl+Shift+N | Open a new window in the same folder |
 | Ctrl+Tab, Ctrl+Shift+Tab | Go to the next or previous tab |
 | Ctrl+Shift+1 to 9 | Go to that tab |
 | Ctrl+Shift+C, Ctrl+Shift+V | Copy or paste |

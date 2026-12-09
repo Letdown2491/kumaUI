@@ -12,6 +12,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - Higuma shows "Ctrl+click to open" when the pointer rests on a link. Right-clicking a link adds Open link and Copy link to the menu. For a file or folder, Copy path copies its path instead of the link.
 - Higuma asks before closing a tab or the window while a program is still running in it, such as an editor, ssh, or a build, and names the program. Press Enter or click Close to close, or Escape or Cancel to keep it. A tab at the shell's prompt closes at once, as before.
 - Dropping files or folders onto Higuma, from Koguma or another app, types their paths at the cursor, quoted so a space or a quote in a name doesn't split it. Nothing runs until you press Enter.
+- Ctrl+Shift+N opens a new Higuma window. It starts in the same folder as the current tab when the shell reports one, and otherwise in your home folder.
 - Ctrl+A selects all the text in the shell's text fields, such as the launcher's search, the weather location, and password fields. Typing or pasting then replaces it, and Backspace or Delete clears it. Any other key leaves the text as it was, and a first Escape only drops the selection.
 
 ### Changed
