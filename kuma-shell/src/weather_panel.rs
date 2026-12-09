@@ -35,6 +35,8 @@ pub struct WeatherPanelView {
     /// Choosing a place or the units, over the weather.
     changing: bool,
     text: String,
+    /// All of the text is selected (Ctrl+A): the next key replaces it.
+    text_selected: bool,
     search: Search,
 }
 
@@ -58,6 +60,7 @@ impl WeatherPanelView {
             focus,
             changing: false,
             text: String::new(),
+            text_selected: false,
             search: Search::Idle,
         }
     }
@@ -65,6 +68,7 @@ impl WeatherPanelView {
     fn set_changing(&mut self, changing: bool, cx: &mut Context<Self>) {
         self.changing = changing;
         self.search = Search::Idle;
+        self.text_selected = false;
         self.text = if changing {
             self.settings.read(cx).weather.query.clone()
         } else {
@@ -107,6 +111,16 @@ impl WeatherPanelView {
         if !self.changing && self.settings.read(cx).weather.resolved.is_some() {
             return;
         }
+        // any key drops a selection; only typing::edit keeps or makes one
+        let mut text_selected = std::mem::take(&mut self.text_selected);
+        if text_selected {
+            cx.notify();
+            // Escape only drops the selection, leaving the text
+            if event.keystroke.key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
         match event.keystroke.key.as_str() {
             "enter" => {
                 // Enter on the only match takes it
@@ -124,7 +138,10 @@ impl WeatherPanelView {
                 cx.stop_propagation();
             }
             _ => {
-                if crate::typing::edit(&mut self.text, &event.keystroke, cx) {
+                let edited =
+                    crate::typing::edit(&mut self.text, &mut text_selected, &event.keystroke, cx);
+                self.text_selected = text_selected;
+                if edited {
                     // what was found was for other text
                     self.search = Search::Idle;
                     cx.notify();
@@ -159,7 +176,12 @@ impl WeatherPanelView {
                 this.focus.focus(window, cx);
                 cx.notify();
             }))
-            .child(div().flex_none().whitespace_nowrap().child(self.text.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(crate::typing::text(self.text.clone(), self.text_selected)),
+            )
             .when(focused, |el| {
                 el.child(div().flex_none().w(px(1.)).h(px(18.)).bg(rgb(theme.accent)))
             })

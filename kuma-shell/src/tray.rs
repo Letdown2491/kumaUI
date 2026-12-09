@@ -1108,14 +1108,25 @@ async fn fetch_layout(
         )
         .await
         .ok()?;
-    let (revision, layout): (u32, zbus::zvariant::OwnedValue) =
-        reply.body().deserialize().ok()?;
-    let root = parse_menu_layout(&zbus::zvariant::Value::from(layout))?;
+    let (revision, root) = read_layout_reply(&reply.body())?;
     Some(MenuSnapshot {
         service: service.to_string(),
         revision,
         root: root.children,
     })
+}
+
+/// A GetLayout reply's body, `u(ia{sv}av)`: the revision, then the root
+/// node as a bare struct. Read as one dynamic structure, since a
+/// `(u32, OwnedValue)` read expects a variant where the struct sits and
+/// zbus refuses it (#196).
+fn read_layout_reply(body: &zbus::message::Body) -> Option<(u32, MenuItem)> {
+    use zbus::zvariant::{Structure, Value};
+    let reply: Structure = body.deserialize().ok()?;
+    let [Value::U32(revision), root] = reply.fields() else {
+        return None;
+    };
+    Some((*revision, parse_menu_layout(root)?))
 }
 
 /// The menu's signal watcher: while this generation of the menu is open,
@@ -1436,6 +1447,45 @@ mod tests {
                 standard(3, "Quit"),
             ],
         )
+    }
+
+    /// A GetLayout reply as the wire carries it, through the same read
+    /// as `fetch_layout`, so a zbus change cannot quietly empty every
+    /// menu again (#196).
+    #[test]
+    fn a_get_layout_reply_reads_through_the_wire_shape() {
+        let body = StructureBuilder::new()
+            .append_field(Value::from(7u32))
+            .append_field(noscat_root())
+            .build()
+            .unwrap();
+        let reply = zbus::Message::method_call("/MenuBar", "GetLayout")
+            .unwrap()
+            .build(&body)
+            .unwrap();
+        let body = reply.body();
+        // zbus shows a body's signature in parentheses, as it did in the
+        // live reply's error
+        assert_eq!(body.signature().to_string(), "(u(ia{sv}av))");
+        assert!(
+            body.deserialize::<(u32, zbus::zvariant::OwnedValue)>().is_err(),
+            "the old read fails on this reply, so this test covers #196"
+        );
+        let (revision, root) = read_layout_reply(&body).expect("the reply reads");
+        assert_eq!(revision, 7);
+        assert_eq!(root.id, 0);
+        assert_eq!(root.children.len(), 3);
+        assert_eq!(root.children[0].label, "Show noscat");
+    }
+
+    /// AboutToShow answers a bare `b`, which reads as a bool.
+    #[test]
+    fn an_about_to_show_reply_reads_as_a_bool() {
+        let reply = zbus::Message::method_call("/MenuBar", "AboutToShow")
+            .unwrap()
+            .build(&true)
+            .unwrap();
+        assert_eq!(reply.body().deserialize::<bool>().ok(), Some(true));
     }
 
     #[test]

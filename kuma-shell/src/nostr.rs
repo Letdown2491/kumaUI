@@ -132,9 +132,12 @@ pub struct NostrState {
     /// the dismissed state; Ignore clears it.
     pub offered_uri: Option<String>,
     notifications: Entity<crate::notifications::NotificationState>,
-    /// The pending count the last successful prompts poll reported: a
+    /// The pending count the last successful prompts read reported: a
     /// rise over it is a toast.
     last_pending: usize,
+    /// The one "asks waiting" notification, while it is up: updated in
+    /// place as the queue moves, withdrawn when it empties (#199).
+    ask_note: Option<u32>,
 }
 
 impl NostrState {
@@ -147,6 +150,7 @@ impl NostrState {
             offered_uri: None,
             notifications,
             last_pending: 0,
+            ask_note: None,
         }
     }
 
@@ -280,11 +284,46 @@ impl NostrState {
                 if let Some(doc) = cx.background_spawn(async move { fetch }).await {
                     let _ = this.update(cx, |this, cx| {
                         this.apply(field, doc);
+                        // an answer in the panel settles the bell now,
+                        // not at the next poll
+                        if matches!(field, Field::Prompts) {
+                            this.asks_now(this.prompts.len(), cx);
+                        }
                         cx.notify();
                     });
                 }
             })
             .detach();
+        }
+    }
+
+    /// The ask queue's length, from a poll or a refresh: keep the one
+    /// "asks waiting" notification in step with it.
+    fn asks_now(&mut self, count: usize, cx: &mut Context<Self>) {
+        let change = ask_note_change(self.last_pending, count);
+        self.last_pending = count;
+        let body = format!("{} waiting on you", ask_word(count));
+        let notifications = self.notifications.clone();
+        match (change, self.ask_note) {
+            (AskNote::Raise, id) => {
+                let id = notifications.update(cx, |state, cx| {
+                    state.post_ask(
+                        id,
+                        rise_notification(&body),
+                        crate::panel::PanelKind::Nostr,
+                        cx,
+                    )
+                });
+                self.ask_note = Some(id);
+            }
+            (AskNote::Revise, Some(id)) => {
+                notifications.update(cx, |state, cx| state.revise(id, body, cx));
+            }
+            (AskNote::Withdraw, Some(id)) => {
+                notifications.update(cx, |state, cx| state.withdraw(id, cx));
+                self.ask_note = None;
+            }
+            _ => {}
         }
     }
 
@@ -366,15 +405,7 @@ pub fn run(state: &Entity<NostrState>, cx: &mut App) {
                 {
                     Some(items) => {
                         misses = 0;
-                        let count = items.len();
-                        if count > state.last_pending {
-                            let body = format!("{} waiting on you", ask_word(count));
-                            let notifications = state.notifications.clone();
-                            notifications.update(cx, |state, cx| {
-                                state.push(rise_notification(&body), cx);
-                            });
-                        }
-                        state.last_pending = count;
+                        state.asks_now(items.len(), cx);
                         // the widget reads this list: a poll that
                         // found no change must not repaint the bar
                         if state.prompts != items {
@@ -399,6 +430,29 @@ pub fn run(state: &Entity<NostrState>, cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// What the "asks waiting" notification does when the queue moves: a
+/// rise toasts, a fall that leaves asks rewrites the text quietly, and
+/// an empty queue takes it away.
+#[derive(Debug, PartialEq, Eq)]
+enum AskNote {
+    Raise,
+    Revise,
+    Withdraw,
+    Keep,
+}
+
+fn ask_note_change(before: usize, now: usize) -> AskNote {
+    if now > before {
+        AskNote::Raise
+    } else if now == 0 && before > 0 {
+        AskNote::Withdraw
+    } else if now < before {
+        AskNote::Revise
+    } else {
+        AskNote::Keep
+    }
 }
 
 fn ask_word(count: usize) -> String {
@@ -601,6 +655,16 @@ mod tests {
         assert_eq!(relative(now - 120), "2m ago");
         assert_eq!(relative(now - 7200), "2h ago");
         assert_eq!(relative(now - 172800), "2d ago");
+    }
+
+    #[test]
+    fn the_ask_note_follows_the_queue() {
+        assert_eq!(ask_note_change(0, 1), AskNote::Raise);
+        assert_eq!(ask_note_change(1, 2), AskNote::Raise, "a second ask updates the same note");
+        assert_eq!(ask_note_change(3, 2), AskNote::Revise, "one answered, two still wait");
+        assert_eq!(ask_note_change(2, 0), AskNote::Withdraw, "every ask answered clears the bell");
+        assert_eq!(ask_note_change(2, 2), AskNote::Keep);
+        assert_eq!(ask_note_change(0, 0), AskNote::Keep);
     }
 
     #[test]

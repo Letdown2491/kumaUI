@@ -298,7 +298,30 @@
          // A popup's placement is the compositor's, so a resize re-runs the positioner and the
          // configure reply drives the buffer resize. Before the first configure the popup is
          // unmapped and cannot reposition, but the initial positioner already carries the size.
-@@ -2198,8 +2304,13 @@
+@@ -1912,7 +2018,21 @@
+         }
+     }
+ 
+-    fn request_attention(&self) {}
++    fn request_attention(&self) {
++        // kumaUI: a token with no serial asks only for attention. niri
++        // marks the window urgent instead of focusing it.
++        let state = self.borrow();
++        if let (Some(activation), Some(app_id)) = (&state.globals.activation, state.app_id.clone())
++        {
++            let token = activation.get_activation_token(
++                &state.globals.qh,
++                PendingActivation::Window(state.surface.id()),
++            );
++            token.set_app_id(app_id);
++            token.set_surface(&state.surface);
++            token.commit();
++        }
++    }
+ 
+     fn is_active(&self) -> bool {
+         self.borrow().active
+@@ -2198,8 +2318,13 @@
  
          // Commit so the new input region applies immediately. Otherwise it
          // waits for the next frame, which could be the very click we want to

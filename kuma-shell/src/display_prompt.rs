@@ -1,6 +1,7 @@
 //! Asks whether to keep a display change, and goes back if no one
 //! answers (#179). It belongs to the shell, so it carries on when
-//! Settings closes. [`crate::display_trial`] makes and undoes the change.
+//! Settings closes. [`crate::display_trial`] makes and undoes the change,
+//! and [`crate::display_reset`] a Reset (#181).
 
 use std::time::{Duration, Instant};
 
@@ -14,6 +15,7 @@ use kuma_platform::design::{
     TEXT_TITLE,
 };
 
+use crate::display_reset::{self as reset, ResetTrial};
 use crate::display_trial::{self as trial, Ended, Niri, Started, Trial};
 use crate::displays::Pin;
 use crate::keys::{self, KeyTarget};
@@ -26,7 +28,31 @@ enum Stage {
     Idle,
     /// Changing something, or going back.
     Working,
-    Asking { trial: Trial, turned_off: bool, until: Instant },
+    Asking { trial: Pending, turned_off: bool, until: Instant },
+}
+
+/// What waits for an answer: one change, or a display's Reset.
+enum Pending {
+    Change(Trial),
+    Reset(ResetTrial),
+}
+
+impl Pending {
+    fn output(&self) -> &str {
+        match self {
+            Pending::Change(trial) => &trial.output,
+            Pending::Reset(trial) => &trial.output,
+        }
+    }
+
+    fn end(&self, keep: bool) -> anyhow::Result<Ended> {
+        match (self, keep) {
+            (Pending::Change(trial), true) => trial::keep(&Niri, trial),
+            (Pending::Change(trial), false) => trial::go_back(&Niri, trial),
+            (Pending::Reset(trial), true) => reset::keep(&Niri, trial),
+            (Pending::Reset(trial), false) => reset::go_back(&Niri, trial),
+        }
+    }
 }
 
 pub struct DisplayPrompt {
@@ -75,16 +101,7 @@ pub fn run(lock: &Entity<LockState>, cx: &mut App) {
 
 /// Make a change that must be confirmed, unless another is not settled.
 pub fn begin(state: &Entity<DisplayPrompt>, output: String, pin: Pin, cx: &mut App) {
-    let free = state.update(cx, |this, cx| {
-        let free = !this.busy();
-        if free {
-            this.stage = Stage::Working;
-            this.message = None;
-            cx.notify();
-        }
-        free
-    });
-    if !free {
+    if !claim(state, cx) {
         return;
     }
     let state = state.clone();
@@ -93,7 +110,7 @@ pub fn begin(state: &Entity<DisplayPrompt>, output: String, pin: Pin, cx: &mut A
         let name = output.clone();
         let started = cx.background_spawn(async move { trial::start(&Niri, &name, pin) }).await;
         cx.update(|cx| match started {
-            Ok(Started::Trial(trial)) => ask(&state, trial, turned_off, cx),
+            Ok(Started::Trial(trial)) => ask(&state, Pending::Change(trial), turned_off, cx),
             Ok(Started::Saved) => settled(&state, None, cx),
             Ok(Started::SavedForLater) => {
                 let message = format!(
@@ -110,8 +127,43 @@ pub fn begin(state: &Entity<DisplayPrompt>, output: String, pin: Pin, cx: &mut A
     .detach();
 }
 
-fn ask(state: &Entity<DisplayPrompt>, trial: Trial, turned_off: bool, cx: &mut App) {
-    log::info!("display change on {}: waiting for an answer", trial.output);
+/// Reset a display's saved settings, confirmed like a change, unless
+/// another change is not settled.
+pub fn begin_reset(state: &Entity<DisplayPrompt>, output: String, cx: &mut App) {
+    if !claim(state, cx) {
+        return;
+    }
+    let state = state.clone();
+    cx.spawn(async move |cx| {
+        let name = output.clone();
+        let started = cx.background_spawn(async move { reset::start(&Niri, &name) }).await;
+        cx.update(|cx| match started {
+            Ok(reset::Started::Trial(trial)) => ask(&state, Pending::Reset(trial), false, cx),
+            Ok(reset::Started::Saved | reset::Started::Nothing) => settled(&state, None, cx),
+            Err(err) => {
+                let message = format!("{output} could not be reset: {err:#}");
+                settled(&state, Some(message), cx);
+            }
+        });
+    })
+    .detach();
+}
+
+/// Start working on a change, if no other is in the way.
+fn claim(state: &Entity<DisplayPrompt>, cx: &mut App) -> bool {
+    state.update(cx, |this, cx| {
+        let free = !this.busy();
+        if free {
+            this.stage = Stage::Working;
+            this.message = None;
+            cx.notify();
+        }
+        free
+    })
+}
+
+fn ask(state: &Entity<DisplayPrompt>, trial: Pending, turned_off: bool, cx: &mut App) {
+    log::info!("display change on {}: waiting for an answer", trial.output());
     let until = Instant::now() + TIME_TO_ANSWER;
     let locked = state.update(cx, |this, cx| {
         this.stage = Stage::Asking { trial, turned_off, until };
@@ -163,7 +215,7 @@ fn show(state: &Entity<DisplayPrompt>, cx: &mut App) {
     };
     let displays = cx.displays();
     let names: Vec<String> = displays.iter().map(crate::surfaces::display_key).collect();
-    let Some(ix) = place(&names, &trial.output, *turned_off) else {
+    let Some(ix) = place(&names, trial.output(), *turned_off) else {
         return;
     };
     let view_state = state.clone();
@@ -211,12 +263,8 @@ fn answer(state: &Entity<DisplayPrompt>, keep: bool, cx: &mut App) {
     }
     let state = state.clone();
     cx.spawn(async move |cx| {
-        let output = trial.output.clone();
-        let ended = cx
-            .background_spawn(async move {
-                if keep { trial::keep(&Niri, &trial) } else { trial::go_back(&Niri, &trial) }
-            })
-            .await;
+        let output = trial.output().to_string();
+        let ended = cx.background_spawn(async move { trial.end(keep) }).await;
         log::info!("display change on {output}: {ended:?}");
         let message = ended_message(&output, keep, ended);
         cx.update(|cx| settled(&state, message, cx));
@@ -293,7 +341,7 @@ impl Render for PromptView {
         let card = match &self.state.read(cx).stage {
             Stage::Asking { trial, until, .. } => {
                 let left = seconds_left(until.saturating_duration_since(Instant::now()));
-                Some((trial.output.clone(), left))
+                Some((trial.output().to_string(), left))
             }
             _ => None,
         }

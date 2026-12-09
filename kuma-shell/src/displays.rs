@@ -454,6 +454,32 @@ pub fn saved(output: &str) -> Result<Saved> {
 }
 
 impl OutputBlock {
+    /// The block as changes, in the order that sets it again: the mode
+    /// before the scale niri may work out from it, the position after
+    /// the size is known, and off last.
+    fn pins(&self) -> Vec<Pin> {
+        let mut pins = Vec::new();
+        if let Some(mode) = self.mode {
+            pins.push(Pin::Mode(Some(mode)));
+        }
+        if let Some(scale) = self.scale {
+            pins.push(Pin::Scale(Some(scale)));
+        }
+        if let Some(transform) = self.transform {
+            pins.push(Pin::Transform(transform));
+        }
+        if self.vrr {
+            pins.push(Pin::Vrr(Some(self.vrr_on_demand)));
+        }
+        if let Some(position) = self.position {
+            pins.push(Pin::Position(Some(position)));
+        }
+        if self.off {
+            pins.push(Pin::Off(true));
+        }
+        pins
+    }
+
     fn saved(&self) -> Saved {
         Saved {
             scale: self.scale,
@@ -463,17 +489,47 @@ impl OutputBlock {
     }
 }
 
-/// Forget one output's delta: the block leaves the store, niri's
-/// include watch reloads, and the reload drops the temporary overrides
-/// the page applied live. Defaults flow again with no reboot.
-pub fn reset(output: &str) -> Result<()> {
+/// Everything saved for one output, as the changes that would set it
+/// again: empty when nothing is saved.
+pub fn saved_pins(output: &str) -> Result<Vec<Pin>> {
+    let block = load_store()?.into_iter().find(|block| block.name == output);
+    Ok(block.map(|block| block.pins()).unwrap_or_default())
+}
+
+/// Forget one output's saved settings, if they are still `expected`:
+/// the block leaves the store, and the reload makes niri's defaults
+/// flow again with no reboot. False, and the file left alone, when the
+/// block changed since it was read, such as by a hand edit.
+pub fn forget(output: &str, expected: &[Pin]) -> Result<bool> {
     let mut blocks = load_store()?;
+    let now = blocks
+        .iter()
+        .find(|block| block.name == output)
+        .map(OutputBlock::pins)
+        .unwrap_or_default();
+    if now != expected {
+        return Ok(false);
+    }
     blocks.retain(|block| block.name != output);
     write_store(&blocks)?;
     // the file change alone does the work through the watch; the
     // explicit reload just skips the watcher's debounce
     let _ = crate::niri::request(json!({"Action": "LoadConfigFile"}));
-    Ok(())
+    Ok(true)
+}
+
+impl Pin {
+    /// The same setting back at niri's default: what a Reset applies.
+    pub fn default_of(&self) -> Pin {
+        match self {
+            Pin::Off(_) => Pin::Off(false),
+            Pin::Scale(_) => Pin::Scale(None),
+            Pin::Transform(_) => Pin::Transform(Transform::Normal),
+            Pin::Position(_) => Pin::Position(None),
+            Pin::Mode(_) => Pin::Mode(None),
+            Pin::Vrr(_) => Pin::Vrr(None),
+        }
+    }
 }
 
 fn upsert(blocks: &mut Vec<OutputBlock>, name: &str, pin: &Pin) {
@@ -809,6 +865,39 @@ mod tests {
             name: name.to_string(),
             ..OutputBlock::default()
         }
+    }
+
+    /// A Reset tries the default of every saved line, and going back
+    /// sets each line again (#181).
+    #[test]
+    fn a_block_reads_as_the_changes_that_set_it() {
+        let text = "output \"DP-1\" {\n    off\n    mode \"2560x1440@143.912\"\n    scale 1.25\n    transform \"90\"\n    position x=1920 y=0\n    variable-refresh-rate on-demand=true\n}\n";
+        let saved = parse_store(text).unwrap().remove(0);
+        let pins = saved.pins();
+        assert_eq!(
+            pins,
+            vec![
+                Pin::Mode(Some(spec(2560, 1440, Some(143_912)))),
+                Pin::Scale(Some(1.25)),
+                Pin::Transform(Transform::Rotate90),
+                Pin::Vrr(Some(true)),
+                Pin::Position(Some((1920, 0))),
+                Pin::Off(true),
+            ]
+        );
+        let defaults: Vec<Pin> = pins.iter().map(Pin::default_of).collect();
+        assert_eq!(
+            defaults,
+            vec![
+                Pin::Mode(None),
+                Pin::Scale(None),
+                Pin::Transform(Transform::Normal),
+                Pin::Vrr(None),
+                Pin::Position(None),
+                Pin::Off(false),
+            ]
+        );
+        assert!(block("DP-2").pins().is_empty(), "nothing saved is nothing to reset");
     }
 
     #[test]

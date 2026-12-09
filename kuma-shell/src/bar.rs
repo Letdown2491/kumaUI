@@ -1577,7 +1577,7 @@ impl ShellBar {
             }
             WidgetKind::Notifications => {
                 let state = self.notifications.read(cx);
-                let unread = state.unread;
+                let unread = state.unread();
                 let dnd = state.dnd_effective();
                 let text = if unread > 0 {
                     Some(unread.to_string())
@@ -1611,10 +1611,10 @@ impl ShellBar {
                         .into()
                     } else {
                         format!(
-                            "Notifications: {} ({} in history, {} unseen)",
+                            "Notifications: {} ({} in history, {} waiting)",
                             mode,
                             state.notifications.len(),
-                            state.unread
+                            state.unread()
                         )
                         .into()
                     }

@@ -129,6 +129,7 @@ To move to a newer version of Zed:
 
 - `crates/gpui_wgpu/src/cosmic_text_system.rs`: a color emoji face that swash cannot draw is removed from the font database. Upstream stopped removing letter-less faces (so CBDT emoji faces stay for fallback), but it now also counts COLR faces as color glyph faces. swash paints bitmap (CBDT/CBLC) emoji and cannot rasterize COLRv1, whose base outlines are empty, and Fedora's noto-emoji packaging switched to COLRv1 in April 2025. kumaOS vendors the CBDT NotoColorEmoji.ttf into its image (kuma repo, `assets/noto-emoji/`); this patch keeps a COLRv1 face of the same family from shadowing it and painting every emoji blank.
 - `crates/gpui/src/elements/div.rs`: `debug_selector` records selectors in every build with `test-support`, as before Zed #65056, which limited it to debug builds. kumaUI's tests run with `--release`, and Koguma's and Kamuy's tests find elements by their selectors. Only the apps' dev-dependencies turn on `test-support`, so the apps themselves never pay for it.
+- `crates/gpui_linux/src/linux/wayland/window.rs`: `request_attention` asks for an xdg-activation token with no serial and passes it to `activate`. Upstream does nothing on Wayland. niri reads a token without a serial as a request for attention and marks the window urgent instead of focusing it. Higuma calls it when the bell rings in an unfocused window (#207).
 
 ## Good to know
 

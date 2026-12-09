@@ -165,6 +165,9 @@ pub struct NostrSignerView {
     /// The form's one-line problem (a mismatch, an empty field): shown
     /// under the fields, cleared on the next keystroke.
     form_note: Option<&'static str>,
+    /// All of the active field's text is selected (Ctrl+A): the next
+    /// key replaces it.
+    form_selected: bool,
     /// The keyboard: the form's fields take the typing while a form
     /// is open; without one nothing in this panel wants keys.
     focus_handle: FocusHandle,
@@ -214,6 +217,7 @@ impl NostrSignerView {
             downloads: HashSet::new(),
             form: VaultForm::None,
             form_note: None,
+            form_selected: false,
             focus_handle: cx.focus_handle(),
         }
     }
@@ -541,6 +545,16 @@ impl NostrSignerView {
             return;
         }
         let keystroke = &event.keystroke;
+        // any key drops a selection; only typing::edit keeps or makes one
+        let mut selected = std::mem::take(&mut self.form_selected);
+        if selected {
+            cx.notify();
+            // Escape only drops the selection, leaving the text
+            if keystroke.key == "escape" {
+                cx.stop_propagation();
+                return;
+            }
+        }
         match keystroke.key.as_str() {
             "tab" => {
                 self.cycle_field(cx);
@@ -552,7 +566,9 @@ impl NostrSignerView {
                 let Some(field) = self.field_mut() else {
                     return;
                 };
-                if crate::typing::edit(field, keystroke, cx) {
+                let edited = crate::typing::edit(field, &mut selected, keystroke, cx);
+                self.form_selected = selected;
+                if edited {
                     self.form_note = None;
                     cx.notify();
                 }
@@ -1722,6 +1738,7 @@ fn import_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
             "vault-import-secret",
             secret,
             field == &0,
+            view.form_selected,
             "nsec, hex key, or recovery phrase (an ncryptsec works too)",
             true,
         ))
@@ -1730,6 +1747,7 @@ fn import_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
                 "vault-import-passphrase",
                 passphrase,
                 field == &1,
+                view.form_selected,
                 "the passphrase the ncryptsec was wrapped with",
                 true,
             ))
@@ -1785,6 +1803,7 @@ fn export_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
             "vault-export-passphrase",
             &passphrase,
             field == 0,
+            view.form_selected,
             "a passphrase for the file (16+ characters, letters and digits)",
             true,
         ))
@@ -1792,6 +1811,7 @@ fn export_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
             "vault-export-confirm",
             &confirm,
             field == 1,
+            view.form_selected,
             "the same passphrase again",
             true,
         ))
@@ -1799,6 +1819,7 @@ fn export_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
             "vault-export-path",
             &path,
             field == 2,
+            view.form_selected,
             "where the backup lands",
             false,
         ))
@@ -1916,6 +1937,7 @@ fn vault_field(
     id: &str,
     value: &str,
     focused: bool,
+    selected: bool,
     placeholder: &str,
     masked: bool,
 ) -> gpui::Stateful<Div> {
@@ -1948,7 +1970,7 @@ fn vault_field(
             crate::theme::current().text
         }))
         .truncate()
-        .child(shown)
+        .child(crate::typing::text(shown, selected && focused && !value.is_empty()))
 }
 
 #[cfg(test)]

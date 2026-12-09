@@ -6,8 +6,14 @@
 # host no longer shipped). When the kumaOS image moves its Fedora
 # base, move this line with it, then rebuild both images:
 #
-#   podman build -t localhost/kuma-dev-gcc -f containers/kuma-dev-gcc.containerfile containers/
+#   podman build -t localhost/kumaui-dev-gcc -f containers/kuma-dev-gcc.containerfile containers/
 #   podman build -t localhost/kuma-dev-rust -f containers/kuma-dev-rust.containerfile containers/
+#
+# The image is kumaui-dev-gcc, not kuma-dev-gcc: kumaOS builds its own
+# kuma-dev-gcc on its own Fedora. While the two shared a name, this chain
+# was once built on kumaOS's 44 image and installed a kuma-files that
+# could not start on the 45 host (2026-12-08). build.sh now checks each
+# program's libraries with ldd before it installs anything.
 #
 # The cargo caches are run-time named volumes (see build.sh), so the
 # rebuilds are cheap and the first build after re-derives only toolchains.

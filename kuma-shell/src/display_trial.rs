@@ -195,7 +195,7 @@ pub(crate) fn go_back(niri: &impl Displays, trial: &Trial) -> Result<Ended> {
 
 /// Read the displays until `done` and two reads in a row agree, or time
 /// runs out. The last read, if there was one.
-fn settle(niri: &impl Displays, done: impl Fn(&[Output]) -> bool) -> Option<Vec<Output>> {
+pub(crate) fn settle(niri: &impl Displays, done: impl Fn(&[Output]) -> bool) -> Option<Vec<Output>> {
     let mut last: Option<Vec<Output>> = None;
     for _ in 0..READS {
         niri.wait(READ_EVERY);

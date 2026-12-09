@@ -400,7 +400,7 @@ impl WidgetRef {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WidgetConfig {
     pub kind: WidgetRef,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "choice")]
     pub mode: WidgetMode,
 }
 
@@ -534,9 +534,13 @@ pub struct BarConfig {
     /// Whether panels join the bar, and dock menus the dock. Off, they
     /// are rounded cards a small gap away.
     pub attach_panels: bool,
+    #[serde(deserialize_with = "choice")]
     pub width: BarWidth,
+    #[serde(deserialize_with = "choice")]
     pub align: BarAlign,
+    #[serde(deserialize_with = "choice")]
     pub position: BarPosition,
+    #[serde(deserialize_with = "choice")]
     pub radius: BarRadius,
     pub corners: CornerRounding,
     pub left: Vec<WidgetConfig>,
@@ -596,6 +600,7 @@ impl Default for BackgroundConfig {
 #[serde(default)]
 pub struct ThemeConfig {
     pub wallpaper_derived: bool,
+    #[serde(deserialize_with = "choice")]
     pub flavor: crate::palette::Flavor,
 }
 
@@ -855,6 +860,10 @@ pub struct Settings {
     pub sysinfo: SysInfoSettings,
     #[serde(default)]
     pub weather: WeatherConfig,
+    /// The file as it was read, for saving without losing what this
+    /// version does not know (#201).
+    #[serde(skip)]
+    loaded: Loaded,
 }
 
 /// How the shell shows times. They are always stored in 24-hour form.
@@ -1062,7 +1071,9 @@ impl DockSize {
 #[serde(default)]
 pub struct DockSettings {
     pub enabled: bool,
+    #[serde(deserialize_with = "choice")]
     pub position: DockPosition,
+    #[serde(deserialize_with = "choice")]
     pub size: DockSize,
     /// Out of the way until the pointer reaches its edge.
     pub auto_hide: bool,
@@ -1215,6 +1226,71 @@ fn default_pins(installed: impl Fn(&str) -> bool) -> Vec<String> {
         .collect()
 }
 
+/// One choice from a list, such as a bar width: a value this version
+/// does not know (a newer shell wrote it) falls back to the default for
+/// that setting alone, instead of failing the whole file (#201).
+fn choice<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de> + Default,
+{
+    let value = toml::Value::deserialize(deserializer)?;
+    match T::deserialize(value.clone()) {
+        Ok(known) => Ok(known),
+        Err(err) => {
+            log::warn!("config: {value} is not a choice this version knows, using the default: {err}");
+            Ok(T::default())
+        }
+    }
+}
+
+/// The config file as it was read: the file's own table, and what this
+/// version made of it. A save writes only what changed between that and
+/// the running settings, over the file's own table, so settings and
+/// choices a newer version wrote survive an older one (#201).
+#[derive(Clone, Debug, Default)]
+struct Loaded {
+    file: toml::Table,
+    understood: toml::Table,
+}
+
+/// The snapshot never makes two settings unequal: it is how the file
+/// was, not what the settings are.
+impl PartialEq for Loaded {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+/// `file` with the changes from `understood` to `now`: a key the
+/// running settings changed or added takes the new value, one they
+/// dropped goes, and every other key keeps the file's own value. Arrays
+/// are single values: a changed widget list is written whole.
+fn merge_changes(file: &toml::Table, understood: &toml::Table, now: &toml::Table) -> toml::Table {
+    use toml::Value;
+    let mut merged = file.clone();
+    for key in understood.keys().chain(now.keys()) {
+        match (understood.get(key), now.get(key)) {
+            (Some(before), Some(after)) if before == after => {}
+            (Some(Value::Table(before)), Some(Value::Table(after))) => {
+                let inner = match file.get(key) {
+                    Some(Value::Table(inner)) => inner.clone(),
+                    _ => toml::Table::new(),
+                };
+                merged.insert(key.clone(), Value::Table(merge_changes(&inner, before, after)));
+            }
+            (_, Some(after)) => {
+                merged.insert(key.clone(), after.clone());
+            }
+            (Some(_), None) => {
+                merged.remove(key);
+            }
+            (None, None) => {}
+        }
+    }
+    merged
+}
+
 impl Default for Settings {
     fn default() -> Self {
         fn widget(kind: WidgetKind) -> WidgetConfig {
@@ -1273,6 +1349,7 @@ impl Default for Settings {
             clock: ClockSettings::default(),
             sysinfo: SysInfoSettings::default(),
             weather: WeatherConfig::default(),
+            loaded: Loaded::default(),
         }
     }
 }
@@ -1338,14 +1415,40 @@ impl Settings {
     /// file is the user's hand edit mid-flight, never a reason to
     /// write defaults over it).
     pub fn try_load() -> anyhow::Result<Settings> {
-        let mut settings: Settings = toml::from_str(
-            &fs::read_to_string(config_path()).map_err(anyhow::Error::msg)?,
-        )
-        .map_err(anyhow::Error::msg)?;
+        Settings::from_text(&fs::read_to_string(config_path()).map_err(anyhow::Error::msg)?)
+    }
+
+    /// A config file's text, read. It keeps the file's own table, so a
+    /// save changes only what changed (`to_text`).
+    fn from_text(text: &str) -> anyhow::Result<Settings> {
+        let file: toml::Table = toml::from_str(text).map_err(anyhow::Error::msg)?;
+        let mut settings: Settings = toml::Value::Table(file.clone())
+            .try_into()
+            .map_err(anyhow::Error::msg)?;
         settings.clamp_modes();
         settings.dock.adopt_old_pins();
         settings.part_edges();
+        // after the adjustments: what this version made of the file is
+        // what a save compares against, so an adjustment alone never
+        // rewrites the user's record
+        let understood = settings.table()?;
+        settings.loaded = Loaded { file, understood };
         Ok(settings)
+    }
+
+    fn table(&self) -> anyhow::Result<toml::Table> {
+        match toml::Value::try_from(self).map_err(anyhow::Error::msg)? {
+            toml::Value::Table(table) => Ok(table),
+            other => anyhow::bail!("settings serialized as {}, not a table", other.type_str()),
+        }
+    }
+
+    /// The text a save writes: the file as it was read, with the
+    /// changes made since. Settings and choices this version does not
+    /// know stay as the file had them.
+    fn to_text(&self) -> anyhow::Result<String> {
+        let merged = merge_changes(&self.loaded.file, &self.loaded.understood, &self.table()?);
+        toml::to_string_pretty(&merged).map_err(anyhow::Error::msg)
     }
 
     /// The built-in kinds placed on the bar, first seen, all sections.
@@ -1427,7 +1530,7 @@ impl Settings {
             error!("creating config directory failed: {err:#}");
             return;
         }
-        match toml::to_string_pretty(self) {
+        match self.to_text() {
             Ok(text) => {
                 // one atomic rename: a crash or power loss mid-write
                 // must tear the temp file, never the user's whole
@@ -1949,6 +2052,81 @@ impl Settings {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // #201: a config written by a newer shell, read by this one
+    const NEWER: &str = "[bar]\nheight = 40.0\nwidth = \"two_fifths\"\nfuture_knob = 3\n\n[[bar.left]]\nkind = \"clock\"\nmode = \"sideways\"\n\n[dock]\nsize = \"huge\"\nenabled = true\n\n[future_section]\nanswer = \"yes\"\n";
+
+    #[test]
+    fn an_unknown_choice_falls_back_alone() {
+        let settings = Settings::from_text(NEWER).expect("a newer config still loads");
+        assert_eq!(settings.bar.height, 40.0, "the rest of the file is kept");
+        assert_eq!(settings.bar.width, BarWidth::default());
+        assert_eq!(settings.dock.size, DockSize::default());
+        assert!(settings.dock.enabled);
+        assert!(WidgetKind::Clock.modes().contains(&settings.bar.left[0].mode));
+    }
+
+    fn saved(settings: &Settings) -> toml::Table {
+        toml::from_str(&settings.to_text().unwrap()).unwrap()
+    }
+
+    #[test]
+    fn a_save_keeps_what_this_version_does_not_know() {
+        let mut settings = Settings::from_text(NEWER).unwrap();
+        settings.bar.height = 36.0;
+        let saved = saved(&settings);
+        assert_eq!(saved["bar"]["height"].as_float(), Some(36.0));
+        assert_eq!(saved["bar"]["width"].as_str(), Some("two_fifths"));
+        assert_eq!(saved["bar"]["future_knob"].as_integer(), Some(3));
+        assert_eq!(saved["bar"]["left"][0]["mode"].as_str(), Some("sideways"));
+        assert_eq!(saved["dock"]["size"].as_str(), Some("huge"));
+        assert_eq!(saved["future_section"]["answer"].as_str(), Some("yes"));
+    }
+
+    #[test]
+    fn a_save_with_no_changes_rewrites_nothing() {
+        let settings = Settings::from_text(NEWER).unwrap();
+        let file: toml::Table = toml::from_str(NEWER).unwrap();
+        assert_eq!(saved(&settings), file);
+    }
+
+    #[test]
+    fn a_changed_choice_is_written() {
+        let mut settings = Settings::from_text(NEWER).unwrap();
+        settings.bar.width = BarWidth::Half;
+        settings.dock.size = DockSize::Large;
+        let saved = saved(&settings);
+        assert_eq!(saved["bar"]["width"].as_str(), Some("half"));
+        assert_eq!(saved["dock"]["size"].as_str(), Some("large"));
+        assert_eq!(saved["bar"]["future_knob"].as_integer(), Some(3));
+    }
+
+    #[test]
+    fn a_changed_widget_list_is_written_whole() {
+        let mut settings = Settings::from_text(NEWER).unwrap();
+        settings.bar.left.push(WidgetConfig {
+            kind: WidgetRef::Builtin(WidgetKind::Volume),
+            mode: WidgetMode::Icon,
+        });
+        let saved = saved(&settings);
+        let left = saved["bar"]["left"].as_array().unwrap();
+        assert_eq!(left.len(), 2);
+        assert_ne!(left[0]["mode"].as_str(), Some("sideways"), "the list is this version's now");
+    }
+
+    #[test]
+    fn a_setting_cleared_leaves_the_file() {
+        let mut settings = Settings::from_text("[dock]\nscreens = [\"DP-1\"]\n").unwrap();
+        settings.dock.screens = None;
+        assert!(saved(&settings)["dock"].get("screens").is_none());
+    }
+
+    #[test]
+    fn a_first_save_writes_every_setting() {
+        let settings = Settings::default();
+        let everything: toml::Table = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
+        assert_eq!(saved(&settings), everything);
+    }
 
     #[test]
     fn the_dock_is_never_left_without_a_screen() {

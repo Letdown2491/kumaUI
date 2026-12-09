@@ -6,6 +6,27 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Added
+
+- Higuma opens links to files and folders that programs mark as links, such as `ls --hyperlink=auto`, ripgrep, and compiler messages. Ctrl+click a folder to open it in Koguma, or a file to open it in its default app. A link to another computer, or to something that could run a program, such as an app's launcher file or an executable, does not open.
+- Higuma shows "Ctrl+click to open" when the pointer rests on a link. Right-clicking a link adds Open link and Copy link to the menu. For a file or folder, Copy path copies its path instead of the link.
+- Higuma asks before closing a tab or the window while a program is still running in it, such as an editor, ssh, or a build, and names the program. Press Enter or click Close to close, or Escape or Cancel to keep it. A tab at the shell's prompt closes at once, as before.
+- Dropping files or folders onto Higuma, from Koguma or another app, types their paths at the cursor, quoted so a space or a quote in a name doesn't split it. Nothing runs until you press Enter.
+- Ctrl+Shift+N opens a new Higuma window. It starts in the same folder as the current tab when the shell reports one, and otherwise in your home folder.
+- When a program rings the terminal bell in a tab you're not looking at, such as a finished build or a chat mention, Higuma marks the tab with a dot, in the theme's color 4, until you open it. If the window isn't focused, Higuma asks niri to mark it urgent. If a program already shows a status dot on the tab, that dot stays. There's no sound or flash.
+- Ctrl+A selects all the text in the shell's text fields, such as the launcher's search, the weather location, and password fields. Typing or pasting then replaces it, and Backspace or Delete clears it. Any other key leaves the text as it was, and a first Escape only drops the selection.
+
+### Changed
+
+- Reset on the Displays page asks before it forgets a display's settings, like other display changes. The display tries its default settings for 15 seconds, and goes back to your saved ones unless you keep them, even if the screen went black. A display that only had a saved position, or that is off, is reset at once.
+
+### Fixed
+
+- With more than one screen, Mod+D opens the launcher, and other panels opened by a shortcut, on the screen you're working on. The shell lost track of which screen had focus after you moved to another one, so they could open on a screen you had left. Each bar now also shows its screen's workspace in the quieter style when another screen has focus.
+- Tray apps' menus show their entries. Since tray menus arrived in 0.12.0, every one opened empty and said "No menu".
+- The notification bell counts only what still needs you, and goes dark once it has been dealt with. Opening the notifications panel clears ordinary notifications, but a question waiting on an answer stays counted until you answer it. Nostr Signer keeps one notification for its waiting asks, updates it as you answer them, and removes it when none are left. Tapping it opens the signer panel.
+- The shell keeps your settings when it reads a settings file from a newer version, for example after going back to an older kumaOS. A choice it doesn't know, such as a new bar width, uses the default for that one setting instead of resetting all of them. Saving changes only what you changed, so settings and choices it doesn't know stay in the file for when you update again. This works from this version on.
+
 ## v0.14.0 (2026-12-04)
 
 kuma-shell 0.14.0

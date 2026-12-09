@@ -246,6 +246,9 @@ struct Tab {
     /// a new prompt ends the working and blocked ones, done and error
     /// survive until replaced or cleared. Capped, oldest dropped.
     status_records: Vec<StatusRecord>,
+    /// The bell rang while this tab was in the background, and the tab
+    /// has not been opened since (#207).
+    bell: bool,
     /// The smooth-scroll animation: the fractional scroll position and
     /// its momentum, view-side only (the grid stays integer).
     scroll: ScrollAnim,
@@ -300,6 +303,16 @@ pub struct TerminalView {
     /// The context menu's anchor, window coordinates: a right-click
     /// opens it, an item click or any other press or key closes it.
     menu_at: Option<(f32, f32)>,
+    /// The link under the right-click that opened the menu, if any: the
+    /// menu then offers Open link and Copy link for it (#203).
+    menu_link: Option<String>,
+    /// niri was already asked to mark this window urgent since it was
+    /// last focused, so later bells do not ask again (#207).
+    attention_asked: bool,
+    /// Where to show the "Ctrl+click to open" hint, window coordinates:
+    /// set where the pointer first came over a link without Ctrl held,
+    /// cleared when it leaves the link (#203).
+    link_tip: Option<(f32, f32)>,
     cols: u16,
     lines: u16,
     /// a left-drag is actively stretching the selection
@@ -314,6 +327,8 @@ pub struct TerminalView {
     /// keystroke or a deny timer belongs to, so a stale timer can
     /// never slam a newer card shut.
     clipboard_ask: Option<(u64, String)>,
+    /// A close waiting on the person because a program still runs (#204).
+    close_ask: Option<CloseAsk>,
     /// the monotonic stamp source for `clipboard_ask`
     clipboard_ask_seq: u64,
     /// where the current left-press started, to tell a ctrl+click (open
@@ -355,6 +370,12 @@ impl TerminalView {
     /// kuma-launch'd term runs the verb script instead of a shell.
     /// Tabs opened after that are plain shells.
     pub fn new(command: Option<Vec<String>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // niri closing the window (its close key, the overview) asks
+        // first while a program runs, like the title bar's button
+        let view = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            view.update(cx, |this, cx| this.window_may_close(window, cx)).unwrap_or(true)
+        });
         let theme = Theme::load();
         // the window surface must opt into alpha before anything paints,
         // and subpixel AA is wrong over a translucent background
@@ -476,11 +497,15 @@ impl TerminalView {
             cell_h,
             font_size_px: font_size.as_f32(),
             menu_at: None,
+            menu_link: None,
+            attention_asked: false,
+            link_tip: None,
             cols: 80,
             lines: 24,
             selecting: false,
             hover: None,
             clipboard_ask: None,
+            close_ask: None,
             clipboard_ask_seq: 0,
             down_cell: None,
             row_shapes: FxHashMap::default(),
@@ -565,6 +590,7 @@ impl TerminalView {
             cwd: None,
             marks: Vec::new(),
             status_records: Vec::new(),
+            bell: false,
             scroll: ScrollAnim::default(),
             scroll_generation: 0,
         })
@@ -589,15 +615,7 @@ impl TerminalView {
             cell_width: self.cell_w as u16,
             cell_height: self.cell_h as u16,
         };
-        // the inherited directory must still exist: the report could be
-        // stale (a deleted dir) or from a machine that has one at the
-        // same path (the host check guards, but belt and braces)
-        let cwd = self.active().cwd.as_ref().and_then(|path| {
-            let path = std::path::PathBuf::from(path);
-            std::fs::metadata(&path)
-                .is_ok_and(|meta| meta.is_dir())
-                .then_some(path)
-        });
+        let cwd = existing_dir(self.active().cwd.as_deref());
         // a new tab is a fresh shell: `-e` seeds the initial tab only
         let id = self.next_tab_id;
         let tab = match Self::start_session(&self.theme, id, window_size, cx, None, cwd) {
@@ -619,6 +637,10 @@ impl TerminalView {
         if index >= self.tabs.len() {
             return;
         }
+        let id = self.tabs[index].id;
+        if matches!(self.close_ask, Some(CloseAsk::Tab { id: asked, .. }) if asked == id) {
+            self.close_ask = None;
+        }
         if self.tabs.len() == 1 {
             window.remove_window();
             return;
@@ -638,17 +660,104 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// Ctrl+Shift+N (#206): a new Higuma window, its own process like any
+    /// other, starting in the folder a new tab would, else the home
+    /// folder.
+    fn open_window(&self) {
+        let dir = new_window_dir(
+            existing_dir(self.active().cwd.as_deref()),
+            std::env::var_os("HOME").map(std::path::PathBuf::from),
+        );
+        // after an install replaced the binary, this process's own path
+        // reads as deleted: the installed one on PATH stands in
+        let exe = std::env::current_exe()
+            .ok()
+            .filter(|path| path.exists())
+            .unwrap_or_else(|| "kuma-term".into());
+        let mut command = std::process::Command::new(&exe);
+        if let Some(dir) = &dir {
+            command.current_dir(dir);
+        }
+        match command.spawn() {
+            Ok(mut child) => {
+                std::thread::spawn(move || {
+                    let _ = child.wait();
+                });
+            }
+            Err(err) => log::warn!("kuma-term: cannot open a new window ({}): {err}", exe.display()),
+        }
+    }
+
+    /// Close a tab the person asked to close: first ask when a program
+    /// still runs in it (#204). The shell exiting closes without this.
+    fn request_close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        match tab.engine.foreground_program() {
+            Some(program) => {
+                // a tab other than the one in view is named, so the
+                // question says which tab it means
+                let name = (index != self.active)
+                    .then(|| tab.title.clone().unwrap_or_else(|| "shell".to_string()));
+                self.close_ask = Some(CloseAsk::Tab { id: tab.id, program, name });
+                cx.notify();
+            }
+            None => self.close_tab(index, window, cx),
+        }
+    }
+
+    /// The programs running in front of each tab's shell.
+    fn running_programs(&self) -> Vec<String> {
+        self.tabs.iter().filter_map(|tab| tab.engine.foreground_program()).collect()
+    }
+
+    /// Whether the window may close now; if a program runs, ask instead.
+    fn window_may_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let programs = self.running_programs();
+        if programs.is_empty() {
+            return true;
+        }
+        self.close_ask = Some(CloseAsk::Window { programs, tabs: self.tabs.len() });
+        cx.notify();
+        false
+    }
+
+    /// The title bar's close button: the same question as niri's close.
+    fn request_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_may_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    /// The person's answer to a pending close.
+    fn answer_close(&mut self, close: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ask) = self.close_ask.take() else { return };
+        cx.notify();
+        if !close {
+            return;
+        }
+        match ask {
+            CloseAsk::Tab { id, .. } => {
+                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+                    self.close_tab(index, window, cx);
+                }
+            }
+            CloseAsk::Window { .. } => window.remove_window(),
+        }
+    }
+
     /// Focus a tab by index; a stale search resyncs on the way in.
     fn switch_tab(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.tabs.len() || index == self.active {
             return;
         }
         self.active = index;
+        self.tabs[index].bell = false;
         // a mid-drag tab switch must not stretch the new tab's
         // selection; the old tab keeps its own
         self.selecting = false;
         self.down_cell = None;
         self.hover = None;
+        self.link_tip = None;
         // a search left stale by background output resyncs on the way in
         let needs_rescan = self.tabs[index]
             .search
@@ -748,7 +857,17 @@ impl TerminalView {
                 self.tabs[index].title = None;
                 cx.notify();
             }
-            UiEvent::Bell => log::info!("bell"),
+            UiEvent::Bell => {
+                let ring = bell_ring(index == self.active, window.is_window_active(), self.attention_asked);
+                if ring.mark_tab && !self.tabs[index].bell {
+                    self.tabs[index].bell = true;
+                    cx.notify();
+                }
+                if ring.ask_attention {
+                    self.attention_asked = true;
+                    window.request_attention();
+                }
+            }
             UiEvent::Exit => {
                 // one session's shell exiting closes that tab; the last
                 // one closes the window
@@ -890,6 +1009,20 @@ impl TerminalView {
             bytes.extend_from_slice(&paste_payload(&text));
         }
         self.active().engine.input(bytes);
+    }
+
+    /// Files dropped on the window (#205): their paths, quoted for the
+    /// shell, typed like a paste and never run.
+    fn drop_paths(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        // a pending question owns the keyboard, and a drop is input
+        if self.close_ask.is_some() || self.clipboard_ask.is_some() {
+            return;
+        }
+        if let Some(text) = dropped_paths_text(paths) {
+            self.paste_text(&text);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
     }
 
     /// Open the search bar, prefilled from the selection when it is a
@@ -1105,6 +1238,18 @@ impl TerminalView {
         // exactly what the platform handed the view
         log::debug!("key: {:?} modifiers {:?}", k.key, k.modifiers);
 
+        // a pending close eats the keyboard until answered: Enter or y
+        // closes, Escape or n keeps it open, anything else is swallowed
+        if self.close_ask.is_some() {
+            match k.key.as_str() {
+                "enter" | "y" => self.answer_close(true, window, cx),
+                "escape" | "n" => self.answer_close(false, window, cx),
+                _ => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+
         // the OSC 52 prompt eats the keyboard until answered: y allows,
         // n or escape denies, everything else is swallowed, not
         // forwarded, so the shell never reacts to a keystroke the user
@@ -1135,9 +1280,14 @@ impl TerminalView {
                     cx.stop_propagation();
                     return;
                 }
+                "n" => {
+                    self.open_window();
+                    cx.stop_propagation();
+                    return;
+                }
                 "w" => {
                     let tab = self.active;
-                    self.close_tab(tab, window, cx);
+                    self.request_close_tab(tab, window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -1326,6 +1476,27 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// The menu's Open link item: what Ctrl+click on the link would do.
+    fn menu_open_link(&mut self, _: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.menu_at = None;
+        if let Some(url) = self.menu_link.take() {
+            open_link(&url, cx);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The menu's Copy link item: the address, or for a file link the
+    /// path, which is what a shell wants pasted.
+    fn menu_copy_link(&mut self, _: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.menu_at = None;
+        if let Some(url) = self.menu_link.take() {
+            cx.write_to_clipboard(ClipboardItem::new_string(link_copy_text(&url)));
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     /// The menu's Paste item: paste the clipboard into the shell.
     fn menu_paste(&mut self, _: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.menu_at = None;
@@ -1351,7 +1522,11 @@ impl TerminalView {
         }
         // a right-click opens the context menu at the pointer, unless
         // the program just took the click above
+        self.link_tip = None;
         if event.button == MouseButton::Right {
+            let (row, col, _) =
+                self.cell_at(event.position.x.as_f32(), event.position.y.as_f32());
+            self.menu_link = self.url_at(row, col);
             self.menu_at =
                 Some((event.position.x.as_f32(), event.position.y.as_f32()));
             cx.notify();
@@ -1423,6 +1598,23 @@ impl TerminalView {
             return;
         }
         let (row, col, edge) = self.cell_at(event.position.x.as_f32(), event.position.y.as_f32());
+        // the hint for a plain pointer over a link: Ctrl already shows
+        // the hand, and a press or a drag is not a pointer at rest
+        let tip_wanted = !event.modifiers.control
+            && event.pressed_button.is_none()
+            && self.menu_at.is_none()
+            && self.url_at(row, col).is_some();
+        match (tip_wanted, self.link_tip.is_some()) {
+            (true, false) => {
+                self.link_tip = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+                cx.notify();
+            }
+            (false, true) => {
+                self.link_tip = None;
+                cx.notify();
+            }
+            _ => {}
+        }
         let previous_hover = self.hover;
         // the link affordance rides the modifier: the underline and hand
         // cursor only show while ctrl is held, so a plain drag or stray
@@ -1469,7 +1661,7 @@ impl TerminalView {
             && self.down_cell == Some((row, col, edge))
         {
             if let Some(url) = self.url_at(row, col) {
-                kuma_platform::open::url(&url, cx);
+                open_link(&url, cx);
             }
         }
         self.down_cell = None;
@@ -1614,6 +1806,40 @@ fn mouse_button_code(button: MouseButton) -> Option<u8> {
 /// would end the bracketed block mid-paste and run the rest as
 /// ordinary keystrokes, with the trailing \r executing it at the
 /// prompt. Kitty strips them for the same reason.
+/// One path as a single shell word: bare when every character is safe,
+/// in single quotes otherwise, a `'` closing the quotes for an escaped
+/// `\'`. bash, zsh, and fish all read that the same way. A path with a
+/// control character, such as a newline, has no quoting all three
+/// share, so it gets None.
+fn shell_quote(path: &str) -> Option<String> {
+    if path.chars().any(char::is_control) {
+        return None;
+    }
+    let safe = |c: char| c.is_ascii_alphanumeric() || "/._-+,:@%=".contains(c);
+    if !path.is_empty() && path.chars().all(safe) {
+        return Some(path.to_string());
+    }
+    Some(format!("'{}'", path.replace('\'', r"'\''")))
+}
+
+/// What a drop types: each path quoted, separated by spaces, with a
+/// trailing space so the next word can follow. A path that is not
+/// UTF-8, or holds a control character, is left out, since it cannot be
+/// typed faithfully.
+fn dropped_paths_text(paths: &[std::path::PathBuf]) -> Option<String> {
+    let words: Vec<String> = paths
+        .iter()
+        .filter_map(|path| {
+            let word = path.to_str().and_then(shell_quote);
+            if word.is_none() {
+                log::info!("kuma-term: not typing a dropped path it cannot quote: {}", path.display());
+            }
+            word
+        })
+        .collect();
+    (!words.is_empty()).then(|| format!("{} ", words.join(" ")))
+}
+
 fn paste_payload(text: &str) -> Vec<u8> {
     text.replace("\r\n", "\r")
         .replace('\n', "\r")
@@ -1633,6 +1859,19 @@ impl Focusable for TerminalView {
 /// matches this one. A remote host's report (an ssh session's remote
 /// shell) must not steer a local spawn: the path would name a
 /// directory on the wrong machine.
+/// Open a link: a `file://` one by the local rules (#202), anything
+/// else through the platform's web-only opener.
+fn open_link(url: &str, cx: &App) {
+    if !url.starts_with("file://") {
+        kuma_platform::open::url(url, cx);
+        return;
+    }
+    match crate::links::resolve(url, cwd_host_is_local) {
+        Ok(target) => crate::links::open(&target),
+        Err(why) => log::info!("not opening {url}: {why:?}"),
+    }
+}
+
 fn cwd_host_is_local(host: Option<&str>) -> bool {
     match host {
         None | Some("localhost") | Some("127.0.0.1") | Some("::1") => true,
@@ -1661,6 +1900,28 @@ fn status_dot(records: &[StatusRecord], theme: &Theme) -> Option<crate::palette:
         term_tap::ProgramState::Done => Some(theme.named[2]),
         term_tap::ProgramState::Working => Some(theme.foreground),
         _ => None,
+    }
+}
+
+/// The dot on a tab: a program's own status first, since it says more,
+/// then the bell, in the theme's color 4 (blue in most themes) (#207).
+fn tab_dot(records: &[StatusRecord], bell: bool, theme: &Theme) -> Option<crate::palette::Rgb8> {
+    status_dot(records, theme).or(bell.then_some(theme.named[4]))
+}
+
+/// What one bell does (#207): it marks a tab not in view, and asks niri
+/// to mark an unfocused window urgent, once until it is focused again.
+/// A bell in the tab in view of a focused window does nothing.
+#[derive(Debug, PartialEq)]
+struct BellRing {
+    mark_tab: bool,
+    ask_attention: bool,
+}
+
+fn bell_ring(tab_in_view: bool, window_focused: bool, already_asked: bool) -> BellRing {
+    BellRing {
+        mark_tab: !tab_in_view,
+        ask_attention: !window_focused && !already_asked,
     }
 }
 
@@ -1722,12 +1983,57 @@ fn local_host() -> Option<String> {    let mut buf = [0u8; 256];
 /// skins: y allows the clipboard write, n or escape denies. A short
 /// content preview rides along, so an informed click is possible
 /// before the keystroke is.
-/// The right-click menu: Copy and Paste, anchored at the pointer.
+/// What Copy link puts on the clipboard: a file link's path, any other
+/// link as it is.
+fn link_copy_text(url: &str) -> String {
+    match term_tap::parse_file_uri(url) {
+        Some((_, path)) => path,
+        None => url.to_string(),
+    }
+}
+
+/// The menu label for copying a link: a file link copies its path.
+fn link_copy_label(url: &str) -> &'static str {
+    if url.starts_with("file://") { "Copy path" } else { "Copy link" }
+}
+
+/// The hint over a link that Ctrl+click opens it, just below and right
+/// of where the pointer came onto the link.
+fn link_tip(at: (f32, f32), theme: &Theme) -> Div {
+    let mut bg = hsla_of(theme.background);
+    bg.a = 0.97;
+    let mut ink = hsla_of(theme.foreground);
+    ink.a *= 0.8;
+    let mut border = hsla_of(theme.foreground);
+    border.a *= 0.15;
+    div()
+        .absolute()
+        .left(px(at.0 + 12.))
+        .top(px(at.1 + 18.))
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_size(px(11.))
+        .text_color(ink)
+        .child("Ctrl+click to open")
+}
+
+/// The right-click menu: Open link and Copy link when it opened over a
+/// link, then Copy and Paste, anchored at the pointer.
 /// Copy dims (and no-ops) when the grid holds no selection. The items
 /// act on mouse-down and stop propagation, so the press never
 /// reaches the terminal's own handlers, which would close the menu
 /// under the click.
-fn context_menu(at: (f32, f32), theme: &Theme, has_selection: bool, cx: &Context<TerminalView>) -> Div {
+fn context_menu(
+    at: (f32, f32),
+    theme: &Theme,
+    has_selection: bool,
+    link: Option<&str>,
+    cx: &Context<TerminalView>,
+) -> Div {
     let mut bg = hsla_of(theme.background);
     bg.a = 0.97;
     let ink = hsla_of(theme.foreground);
@@ -1748,6 +2054,29 @@ fn context_menu(at: (f32, f32), theme: &Theme, has_selection: bool, cx: &Context
         .border_1()
         .border_color(border)
         .bg(bg)
+        .when_some(link, |menu, link| {
+            menu.child(
+                div()
+                    .id("menu-open-link")
+                    .px(px(12.))
+                    .py(px(4.))
+                    .text_size(px(12.))
+                    .text_color(ink)
+                    .child("Open link")
+                    .on_mouse_down(MouseButton::Left, cx.listener(TerminalView::menu_open_link)),
+            )
+            .child(
+                div()
+                    .id("menu-copy-link")
+                    .px(px(12.))
+                    .py(px(4.))
+                    .text_size(px(12.))
+                    .text_color(ink)
+                    .child(link_copy_label(link))
+                    .on_mouse_down(MouseButton::Left, cx.listener(TerminalView::menu_copy_link)),
+            )
+            .child(div().my(px(4.)).h(px(1.)).bg(border))
+        })
         .child(
             div()
                 .id("menu-copy")
@@ -1767,6 +2096,109 @@ fn context_menu(at: (f32, f32), theme: &Theme, has_selection: bool, cx: &Context
                 .text_color(ink)
                 .child("Paste")
                 .on_mouse_down(MouseButton::Left, cx.listener(TerminalView::menu_paste)),
+        )
+}
+
+/// A folder a shell reported, if it still exists here: the report could
+/// be stale (a deleted dir) or from a machine that has one at the same
+/// path (the host check guards, but belt and braces).
+fn existing_dir(reported: Option<&str>) -> Option<std::path::PathBuf> {
+    let path = std::path::PathBuf::from(reported?);
+    std::fs::metadata(&path).is_ok_and(|meta| meta.is_dir()).then_some(path)
+}
+
+/// Where a new window starts: the folder a new tab would use, else home.
+fn new_window_dir(
+    inherited: Option<std::path::PathBuf>,
+    home: Option<std::path::PathBuf>,
+) -> Option<std::path::PathBuf> {
+    inherited.or(home)
+}
+
+/// A close the person must confirm because a program still runs (#204).
+#[derive(Clone, Debug, PartialEq)]
+enum CloseAsk {
+    /// One tab, by its session id, what runs in it, and its name when it
+    /// is not the tab in view.
+    Tab { id: u64, program: String, name: Option<String> },
+    /// The whole window: what runs, one name per busy tab, and how many
+    /// tabs the window has.
+    Window { programs: Vec<String>, tabs: usize },
+}
+
+/// The question and the detail line for a pending close.
+fn close_question(ask: &CloseAsk) -> (String, String) {
+    match ask {
+        CloseAsk::Tab { program, name, .. } => {
+            let question = match name {
+                Some(name) => format!("Close the tab \u{201c}{name}\u{201d}?"),
+                None => "Close this tab?".to_string(),
+            };
+            (question, format!("{program} is still running."))
+        }
+        CloseAsk::Window { programs, tabs } => {
+            let detail = match programs.as_slice() {
+                [one] if *tabs == 1 => format!("{one} is still running."),
+                [one] => format!("{one} is still running in a tab."),
+                many => format!("Programs are still running in {} tabs.", many.len()),
+            };
+            ("Close this window?".to_string(), detail)
+        }
+    }
+}
+
+/// The close question: a card like the clipboard's, with Close and
+/// Cancel to click as well as the keys.
+fn close_prompt(ask: &CloseAsk, theme: &Theme, cx: &Context<TerminalView>) -> Div {
+    let mut bg = hsla_of(theme.background);
+    bg.a = 0.97;
+    let ink = hsla_of(theme.foreground);
+    let mut dim = ink;
+    dim.a *= 0.55;
+    let mut border = ink;
+    border.a *= 0.15;
+    let (question, detail) = close_question(ask);
+    let choice = |id: &'static str, label: &'static str, close: bool| {
+        div()
+            .id(id)
+            .px(px(10.))
+            .py(px(3.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(border)
+            .text_size(px(12.))
+            .text_color(ink)
+            .child(label)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.answer_close(close, window, cx);
+                }),
+            )
+    };
+    div()
+        .absolute()
+        .bottom(px(12.))
+        .right(px(12.))
+        .max_w(px(420.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .p(px(10.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .child(div().text_size(px(12.)).text_color(ink).child(question))
+        .child(div().text_size(px(12.)).text_color(dim).child(detail))
+        .child(
+            div()
+                .flex()
+                .gap(px(6.))
+                .justify_end()
+                .child(choice("close-cancel", "Cancel", false))
+                .child(choice("close-confirm", "Close", true)),
         )
 }
 
@@ -1858,6 +2290,10 @@ impl Render for TerminalView {
         // the window cannot see it. The bake decision folds the same
         // facts so the block only restyles its cell when it would paint.
         let focused = window.is_window_active();
+        // seen again: the next bell while away may ask for attention
+        if focused {
+            self.attention_asked = false;
+        }
         let cursor_visible = focused && (!self.cursor_blinking || self.blink_visible);
         let snapshot = self.active_mut().engine.snapshot(cursor_visible);
 
@@ -2045,7 +2481,7 @@ impl Render for TerminalView {
                             })
                         })
                         .child(label)
-                        .children(status_dot(&tab.status_records, &theme).map(|rgb8| {
+                        .children(tab_dot(&tab.status_records, tab.bell, &theme).map(|rgb8| {
                             div().size(px(6.0)).rounded_full().bg(hsla_of(rgb8))
                         }))
                         .on_mouse_down(
@@ -2063,7 +2499,7 @@ impl Render for TerminalView {
                             cx.listener(
                                 move |this, _: &gpui::MouseDownEvent, window, cx| {
                                     cx.stop_propagation();
-                                    this.close_tab(ix, window, cx)
+                                    this.request_close_tab(ix, window, cx)
                                 },
                             ),
                         )
@@ -2073,7 +2509,8 @@ impl Render for TerminalView {
         // the CSD bar, when the window floats: a tile frames the
         // window already and the grid gets the bar's row back
         let titlebar = (!tiled).then(|| {
-            kuma_platform::titlebar::bar(
+            let view = cx.entity().downgrade();
+            kuma_platform::titlebar::bar_with_close(
                 "Higuma".into(),
                 window.window_controls(),
                 kuma_platform::titlebar::TitlebarIcons::default(),
@@ -2084,6 +2521,9 @@ impl Render for TerminalView {
                     ink: bar_ink.into(),
                     hover: bar_hover.into(),
                 },
+                Some(std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+                    view.update(cx, |this, cx| this.request_close_window(window, cx)).ok();
+                })),
             )
         });
 
@@ -2115,12 +2555,15 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 // leaving the window must not leave a stale underline
-                if !hovered && this.hover.take().is_some() {
+                if !hovered && (this.hover.take().is_some() | this.link_tip.take().is_some()) {
                     cx.notify();
                 }
             }))
             .on_click(cx.listener(|this, _event: &gpui::ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
+            }))
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                this.drop_paths(paths.paths(), window, cx);
             }))
             .children(tab_bar)
             .child(
@@ -2128,6 +2571,9 @@ impl Render for TerminalView {
                     .w(px(grid_w))
                     .h(px(grid_h)),
             )
+            .when_some(self.close_ask.as_ref(), |root, ask| {
+                root.child(close_prompt(ask, &self.theme, cx))
+            })
             .when_some(self.clipboard_ask.clone(), |root, ask| {
                 root.child(clipboard_prompt(&ask.1, &self.theme))
             })
@@ -2136,8 +2582,12 @@ impl Render for TerminalView {
                     at,
                     &self.theme,
                     self.active().engine.selection_text().is_some(),
+                    self.menu_link.as_deref(),
                     cx,
                 ))
+            })
+            .when_some(self.link_tip.filter(|_| self.menu_at.is_none()), |root, at| {
+                root.child(link_tip(at, &self.theme))
             })
             .when_some(bar, |root, bar| root.child(bar)),
             )
@@ -4117,5 +4567,312 @@ mod tests {
                 .unwrap_or_default()
         });
         assert_eq!(clipboard, "hello", "copy_on_select did not copy the selection");
+    }
+
+    #[test]
+    fn a_link_offers_its_hint_and_menu_items() {
+        if std::env::var("KUMA_TERM_SKIP_PTY_TEST").is_ok() {
+            return;
+        }
+        let _env = crate::PTY_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 300") };
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
+        drop(_env);
+        app.run_until_parked();
+
+        // the tty echoes the typing onto row 0: "see " then the link
+        window.update(|view, window, cx| {
+            for c in "see https://example.com/x\r".chars() {
+                let event = KeyDownEvent {
+                    keystroke: Keystroke {
+                        key: c.to_string(),
+                        key_char: Some(c.to_string()),
+                        ..Keystroke::parse_with_os(&c.to_string(), gpui::OperatingSystem::Linux).unwrap()
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                view.on_key(&event, window, cx);
+            }
+        });
+        let mut landed = false;
+        for _ in 0..100 {
+            landed = window.update(|view, _, _| view.url_at(0, 6).is_some());
+            if landed {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            app.run_until_parked();
+        }
+        assert!(landed, "the typed link never echoed onto the grid");
+
+        let (cell_w, cell_h) = window.update(|view, _, _| (view.cell_w, view.cell_h));
+        let on_word = (PADDING + 1.0 * cell_w + 1.0, PADDING + cell_h / 2.0);
+        let on_link = (PADDING + 6.0 * cell_w + 1.0, PADDING + cell_h / 2.0);
+        let mv = |at: (f32, f32), control: bool| gpui::MouseMoveEvent {
+            position: gpui::point(px(at.0), px(at.1)),
+            pressed_button: None,
+            modifiers: gpui::Modifiers { control, ..Default::default() },
+        };
+        let right = |at: (f32, f32)| gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            position: gpui::point(px(at.0), px(at.1)),
+            modifiers: gpui::Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+
+        window.update(|view, window, cx| {
+            // the hint shows over the link, not over plain text, and not
+            // while Ctrl already shows the hand
+            view.on_mouse_move(&mv(on_word, false), window, cx);
+            assert!(view.link_tip.is_none(), "plain text showed the link hint");
+            view.on_mouse_move(&mv(on_link, false), window, cx);
+            assert!(view.link_tip.is_some(), "a link showed no hint");
+            view.on_mouse_move(&mv(on_link, true), window, cx);
+            assert!(view.link_tip.is_none(), "the hint stayed with Ctrl held");
+
+            // the menu over plain text has no link items
+            view.on_mouse_down(&right(on_word), window, cx);
+            assert_eq!(view.menu_link, None);
+            view.menu_at = None;
+
+            // over the link it has, and Copy link copies the address
+            view.on_mouse_down(&right(on_link), window, cx);
+            assert_eq!(view.menu_link.as_deref(), Some("https://example.com/x"));
+            view.menu_copy_link(&right(on_link), window, cx);
+            assert!(view.menu_at.is_none(), "Copy link left the menu open");
+        });
+        let clipboard = window.update(|_, _, cx| {
+            cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
+        });
+        assert_eq!(clipboard, "https://example.com/x");
+    }
+
+    #[test]
+    fn a_bell_marks_what_is_out_of_sight() {
+        let ring = |tab, window, asked| bell_ring(tab, window, asked);
+        // in view, focused: nothing
+        assert_eq!(ring(true, true, false), BellRing { mark_tab: false, ask_attention: false });
+        // a background tab of a focused window: the tab only
+        assert_eq!(ring(false, true, false), BellRing { mark_tab: true, ask_attention: false });
+        // an unfocused window asks once
+        assert_eq!(ring(true, false, false), BellRing { mark_tab: false, ask_attention: true });
+        assert_eq!(ring(false, false, true), BellRing { mark_tab: true, ask_attention: false });
+    }
+
+    #[test]
+    fn a_program_status_outranks_the_bell_dot() {
+        let t = theme();
+        assert_eq!(tab_dot(&[], false, &t), None);
+        assert_eq!(tab_dot(&[], true, &t), Some(t.named[4]));
+        let done = [StatusRecord { id: String::new(), state: term_tap::ProgramState::Done }];
+        assert_eq!(tab_dot(&done, true, &t), Some(t.named[2]));
+    }
+
+    #[test]
+    fn a_background_bell_marks_its_tab_until_opened() {
+        if std::env::var("KUMA_TERM_SKIP_PTY_TEST").is_ok() {
+            return;
+        }
+        let _env = crate::PTY_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 300") };
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
+        app.run_until_parked();
+        window.update(|view, _, cx| view.spawn_tab(cx));
+        drop(_env);
+        app.run_until_parked();
+
+        window.update(|view, window, cx| {
+            assert_eq!(view.active, 1);
+            // the first tab rings while the second is in view
+            let (first, second) = (view.tabs[0].id, view.tabs[1].id);
+            view.handle_event(first, UiEvent::Bell, window, cx);
+            assert!(view.tabs[0].bell, "a background bell left no mark");
+            // the tab in view ringing marks nothing
+            view.handle_event(second, UiEvent::Bell, window, cx);
+            assert!(!view.tabs[1].bell);
+            // opening the tab clears its mark
+            view.switch_tab(0, cx);
+            assert!(!view.tabs[0].bell, "opening the tab kept the mark");
+        });
+    }
+
+    #[test]
+    fn a_real_bell_reaches_a_background_tab() {
+        if std::env::var("KUMA_TERM_SKIP_PTY_TEST").is_ok() {
+            return;
+        }
+        let _env = crate::PTY_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        // every tab rings a second after it starts
+        unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 1; printf '\\a'; sleep 300") };
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
+        // the second tab comes to the front before the first one rings
+        window.update(|view, _, cx| view.spawn_tab(cx));
+        drop(_env);
+        let mut marked = false;
+        for _ in 0..60 {
+            app.run_until_parked();
+            marked = window.update(|view, _, _| view.tabs[0].bell);
+            if marked {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(marked, "the first tab's bell never marked it");
+    }
+
+    #[test]
+    fn a_new_window_starts_where_a_new_tab_would() {
+        let dir = std::env::temp_dir().join(format!("kuma-term-window-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let home = Some(std::path::PathBuf::from("/home/me"));
+        let reported = dir.to_str().unwrap();
+        // the shell's reported folder wins when it exists
+        assert_eq!(new_window_dir(existing_dir(Some(reported)), home.clone()), Some(dir.clone()));
+        // a folder that is gone, or no report at all, falls back to home
+        let gone = dir.join("gone");
+        assert_eq!(new_window_dir(existing_dir(gone.to_str()), home.clone()), home);
+        assert_eq!(new_window_dir(existing_dir(None), home.clone()), home);
+        // a file is not a folder to start in
+        let file = dir.join("file");
+        std::fs::write(&file, "").unwrap();
+        assert_eq!(existing_dir(file.to_str()), None);
+    }
+
+    #[test]
+    fn dropped_paths_are_quoted_for_the_shell() {
+        let quote = |path: &str| shell_quote(path).unwrap();
+        assert_eq!(quote("/home/me/notes.txt"), "/home/me/notes.txt");
+        assert_eq!(quote("/home/me/my notes.txt"), "'/home/me/my notes.txt'");
+        assert_eq!(quote("/tmp/it's"), r"'/tmp/it'\''s'");
+        assert_eq!(quote("/tmp/$(rm -rf ~)"), "'/tmp/$(rm -rf ~)'");
+        assert_eq!(quote("/tmp/a;b&c|d*e`f`"), "'/tmp/a;b&c|d*e`f`'");
+        assert_eq!(quote(r"/tmp/back\slash"), r"'/tmp/back\slash'");
+        assert_eq!(quote("/tmp/caf\u{e9}"), "'/tmp/caf\u{e9}'");
+        // a newline has no quoting every shell shares
+        assert_eq!(shell_quote("/tmp/two\nlines"), None);
+    }
+
+    #[test]
+    fn several_dropped_files_become_one_line_of_words() {
+        use std::path::PathBuf;
+        let paths = [PathBuf::from("/a/b.txt"), PathBuf::from("/a/c d.png")];
+        assert_eq!(dropped_paths_text(&paths).as_deref(), Some("/a/b.txt '/a/c d.png' "));
+        assert_eq!(dropped_paths_text(&[]), None);
+        // a path that is not UTF-8 is left out
+        use std::os::unix::ffi::OsStrExt;
+        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/a/\xff"));
+        assert_eq!(dropped_paths_text(&[odd.clone()]), None);
+        assert_eq!(dropped_paths_text(&[odd, paths[0].clone()]).as_deref(), Some("/a/b.txt "));
+        let newline = PathBuf::from("/a/two\nlines");
+        assert_eq!(dropped_paths_text(&[newline, paths[1].clone()]).as_deref(), Some("'/a/c d.png' "));
+    }
+
+    #[test]
+    fn the_close_question_names_what_runs() {
+        let tab = CloseAsk::Tab { id: 1, program: "vim".into(), name: None };
+        assert_eq!(close_question(&tab), ("Close this tab?".into(), "vim is still running.".into()));
+        let other = CloseAsk::Tab { id: 2, program: "ssh".into(), name: Some("server".into()) };
+        assert_eq!(close_question(&other).0, "Close the tab \u{201c}server\u{201d}?");
+        let alone = CloseAsk::Window { programs: vec!["ssh".into()], tabs: 1 };
+        assert_eq!(close_question(&alone).1, "ssh is still running.");
+        let one_of = CloseAsk::Window { programs: vec!["ssh".into()], tabs: 3 };
+        assert_eq!(close_question(&one_of), ("Close this window?".into(), "ssh is still running in a tab.".into()));
+        let many = CloseAsk::Window { programs: vec!["ssh".into(), "cargo".into()], tabs: 3 };
+        assert_eq!(close_question(&many).1, "Programs are still running in 2 tabs.");
+    }
+
+    #[test]
+    fn closing_a_busy_tab_asks_first() {
+        if std::env::var("KUMA_TERM_SKIP_PTY_TEST").is_ok() {
+            return;
+        }
+        let _env = crate::PTY_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        unsafe { std::env::set_var("KUMA_TERM_COMMAND", "exec bash --norc --noprofile -i") };
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
+        drop(_env);
+        app.run_until_parked();
+
+        let key = |k: &str| KeyDownEvent {
+            keystroke: Keystroke::parse_with_os(k, gpui::OperatingSystem::Linux).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let close_chord = || KeyDownEvent {
+            keystroke: Keystroke::parse_with_os("ctrl-shift-w", gpui::OperatingSystem::Linux).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let wait_for = |app: &mut gpui::TestApp, window: &mut gpui::TestAppWindow<TerminalView>, want: Option<&str>| {
+            for _ in 0..100 {
+                let now = window.update(|view, _, _| view.active().engine.foreground_program());
+                if now.as_deref() == want {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                app.run_until_parked();
+            }
+            false
+        };
+
+        // at the prompt nothing asks: the window may close
+        assert!(wait_for(&mut app, &mut window, None), "bash never settled at its prompt");
+        window.update(|view, window, cx| assert!(view.window_may_close(window, cx)));
+
+        // a running program makes the close chord ask instead
+        window.update(|view, window, cx| {
+            for c in "sleep 300\r".chars() {
+                let event = KeyDownEvent {
+                    keystroke: Keystroke {
+                        key: c.to_string(),
+                        key_char: Some(c.to_string()),
+                        ..Keystroke::parse_with_os(&c.to_string(), gpui::OperatingSystem::Linux).unwrap()
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                view.on_key(&event, window, cx);
+            }
+        });
+        assert!(wait_for(&mut app, &mut window, Some("sleep")), "sleep never came to the front");
+        window.update(|view, window, cx| {
+            view.on_key(&close_chord(), window, cx);
+            assert!(matches!(&view.close_ask, Some(CloseAsk::Tab { program, name: None, .. }) if program == "sleep"));
+            assert_eq!(view.tabs.len(), 1, "the tab closed without asking");
+            // Escape keeps it, and the key never reaches the program
+            view.on_key(&key("escape"), window, cx);
+            assert!(view.close_ask.is_none());
+            assert_eq!(view.tabs.len(), 1);
+            // the window close asks too, naming the program
+            assert!(!view.window_may_close(window, cx));
+            assert!(matches!(&view.close_ask, Some(CloseAsk::Window { programs, tabs: 1 }) if programs == &vec!["sleep".to_string()]));
+            view.on_key(&key("n"), window, cx);
+            assert!(view.close_ask.is_none());
+        });
+    }
+
+    #[test]
+    fn copying_a_file_link_copies_its_path() {
+        assert_eq!(link_copy_text("file:///home/me/my%20notes.txt"), "/home/me/my notes.txt");
+        assert_eq!(link_copy_label("file:///home/me/notes.txt"), "Copy path");
+        assert_eq!(link_copy_text("https://example.com/a%20b"), "https://example.com/a%20b");
+        assert_eq!(link_copy_label("https://example.com"), "Copy link");
     }
 }
