@@ -72,7 +72,7 @@ Files are in `kuma-shell/src/` unless an entry says otherwise.
 
 ## Koguma (`kuma-files`)
 
-Most of it is in `kuma-files/src/browser.rs`. It follows common Linux standards, and anything specific to kumaOS is optional (ADR-0013).
+Most of it is the file browser: `kuma-files/src/browser.rs` holds its state and the code that ties it together, and each area (operations, places, Quick Look, menus, keys, drawing and so on) has its own module in `kuma-files/src/browser/`. It follows common Linux standards, and anything specific to kumaOS is optional (ADR-0013).
 
 - **Source**: what a tab shows: a folder, the trash, or recent files.
 - **Op queue**: runs file operations one at a time. It records how to undo them, counts the bytes copied, and can stop between files or partway through a copy. It uses `std::fs` and the `trash` crate, with no file-system code of its own.

@@ -6,6 +6,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Changed
+
+- Koguma's code is split into smaller parts. Its file browser was one file of over 18,000 lines, and each area, such as file operations, Quick Look, and the sidebar, now has a file of its own. Nothing changes in how Koguma works.
+
 ## v0.15.0 (2026-12-08)
 
 kuma-shell 0.15.0
