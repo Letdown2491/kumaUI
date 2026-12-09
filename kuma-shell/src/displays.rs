@@ -574,42 +574,32 @@ fn parse_store(text: &str) -> Result<Vec<OutputBlock>> {
     let mut blocks: Vec<OutputBlock> = Vec::new();
     let mut open: Option<OutputBlock> = None;
     let mut seen: Vec<String> = Vec::new();
-    // lines of a window-rule block being collected for comparison against
-    // the one rule the shell writes
-    let mut rule: Option<Vec<String>> = None;
+    // lines of one of the shell's own fixed blocks (kuma-term's window
+    // rule, the switcher's keys) being collected for comparison against
+    // the block the shell writes
+    let mut rule: Option<(&'static str, Vec<String>)> = None;
     for (no, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with("//") {
             continue;
         }
         let fail = |what: &str| anyhow::anyhow!("local.kdl line {}: {what}", no + 1);
-        if let Some(lines) = &mut rule {
+        if let Some((_, lines)) = &mut rule {
             if line == "}" {
-                let lines = rule.take().expect("checked above");
-                // the interior of the rule: the opening line is consumed
-                // by the match below, comments never reach collection
-                let expected: Vec<String> = KUMA_TERM_RULE
-                    .lines()
-                    .map(|line| line.trim().to_string())
-                    .filter(|line| {
-                        !line.is_empty()
-                            && !line.starts_with("//")
-                            && line != "window-rule {"
-                            && line != "}"
-                    })
-                    .collect();
-                if lines != expected {
-                    return Err(fail(
-                        "unknown window-rule (only the rule kuma-shell writes is understood)",
-                    ));
+                let (opening, lines) = rule.take().expect("checked above");
+                if lines != fixed_interior(opening) {
+                    return Err(fail(&format!(
+                        "unknown {} block (only the one kuma-shell writes is understood)",
+                        opening.trim_end_matches(" {")
+                    )));
                 }
             } else {
                 lines.push(line.to_string());
             }
             continue;
         }
-        if line == "window-rule {" {
-            rule = Some(Vec::new());
+        if let Some((opening, _)) = FIXED_BLOCKS.iter().find(|(opening, _)| line == *opening) {
+            rule = Some((opening, Vec::new()));
             continue;
         }
         if line == "}" {
@@ -699,8 +689,8 @@ fn parse_store(text: &str) -> Result<Vec<OutputBlock>> {
     if open.is_some() {
         bail!("local.kdl ended inside an output block");
     }
-    if rule.is_some() {
-        bail!("local.kdl ended inside a window-rule block");
+    if let Some((opening, _)) = rule {
+        bail!("local.kdl ended inside a {} block", opening.trim_end_matches(" {"));
     }
     Ok(blocks)
 }
@@ -825,11 +815,65 @@ window-rule {
     draw-border-with-background false
 }";
 
+/// The switcher's keys (#198): niri's own switcher off, and its keys
+/// sent to the shell instead. niri's switcher takes Alt+Tab ahead of
+/// any bind, so the bind alone is not enough.
+const SWITCHER_OFF: &str = "\
+// kuma-shell's app switcher replaces niri's: niri's is off, and its keys reach the shell
+recent-windows {
+    off
+}";
+
+const SWITCHER_BINDS: &str = "\
+binds {
+    Alt+Tab { spawn \"kuma-shell\" \"msg\" \"switcher\" \"next\"; }
+    Alt+Shift+Tab { spawn \"kuma-shell\" \"msg\" \"switcher\" \"back\"; }
+    Alt+grave { spawn \"kuma-shell\" \"msg\" \"switcher\" \"windows\"; }
+}";
+
+/// The shell's own fixed blocks, by opening line: each is written whole
+/// and the parser accepts exactly it, so a hand edit is never destroyed
+/// silently.
+const FIXED_BLOCKS: [(&str, &str); 3] = [
+    ("window-rule {", KUMA_TERM_RULE),
+    ("recent-windows {", SWITCHER_OFF),
+    ("binds {", SWITCHER_BINDS),
+];
+
+/// A fixed block's lines between its opening line and its `}`.
+fn fixed_interior(opening: &str) -> Vec<String> {
+    let text = FIXED_BLOCKS
+        .iter()
+        .find(|(line, _)| *line == opening)
+        .map_or("", |(_, text)| *text);
+    text.lines()
+        .map(|line| line.trim().to_string())
+        .filter(|line| !line.is_empty() && !line.starts_with("//") && line != opening && line != "}")
+        .collect()
+}
+
+/// Make sure the store carries the switcher's keys: once, at startup,
+/// for a store written before them. A store that does not parse is
+/// left alone, as `persist` leaves it. Reports whether it wrote.
+pub fn ensure_store() -> Result<bool> {
+    let blocks = load_store()?;
+    let current = std::fs::read_to_string(store_path()).unwrap_or_default();
+    if current == serialize_store(&blocks) {
+        return Ok(false);
+    }
+    write_store(&blocks)?;
+    Ok(true)
+}
+
 fn serialize_store(blocks: &[OutputBlock]) -> String {
     let mut out = String::from(
         "// display settings persisted by kuma-shell; one block per monitor, only the changed fields\n",
     );
     out.push_str(KUMA_TERM_RULE);
+    out.push('\n');
+    out.push_str(SWITCHER_OFF);
+    out.push('\n');
+    out.push_str(SWITCHER_BINDS);
     out.push('\n');
     for block in blocks {
         out.push_str(&block_text(block));
@@ -917,6 +961,23 @@ mod tests {
         assert_eq!(parse_store(&serialize_store(&blocks)).unwrap(), blocks);
     }
 
+    /// A store from before the switcher still reads, and gains its
+    /// keys when written; a hand-edited binds block is refused, not
+    /// overwritten.
+    #[test]
+    fn the_switcher_keys_join_an_older_store() {
+        let older = "// display settings persisted by kuma-shell; one block per monitor, only the changed fields\n\
+                     output \"eDP-1\" {\n    scale 1\n}\n";
+        let blocks = parse_store(older).unwrap();
+        assert_eq!(blocks.len(), 1);
+        let written = serialize_store(&blocks);
+        assert!(written.contains("recent-windows {\n    off\n}"));
+        assert!(written.contains("Alt+Tab { spawn \"kuma-shell\" \"msg\" \"switcher\" \"next\"; }"));
+        assert_eq!(parse_store(&written).unwrap(), blocks, "it reads back");
+        let edited = written.replace("\"next\"", "\"launcher-toggle\"");
+        assert!(parse_store(&edited).unwrap_err().to_string().contains("binds"));
+    }
+
     #[test]
     fn serialized_store_is_canonical_kdl() {
         let mut pinned = block("DP-1");
@@ -930,6 +991,15 @@ mod tests {
              window-rule {\n    \
              match app-id=\"kuma-term\"\n    \
              draw-border-with-background false\n\
+             }\n\
+             // kuma-shell's app switcher replaces niri's: niri's is off, and its keys reach the shell\n\
+             recent-windows {\n    \
+             off\n\
+             }\n\
+             binds {\n    \
+             Alt+Tab { spawn \"kuma-shell\" \"msg\" \"switcher\" \"next\"; }\n    \
+             Alt+Shift+Tab { spawn \"kuma-shell\" \"msg\" \"switcher\" \"back\"; }\n    \
+             Alt+grave { spawn \"kuma-shell\" \"msg\" \"switcher\" \"windows\"; }\n\
              }\n\
              output \"DP-1\" {\n    \
              scale 1.25\n    \

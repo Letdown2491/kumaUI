@@ -53,6 +53,7 @@ pub mod settings;
 pub mod settings_view;
 pub mod slider_panel;
 pub mod surfaces;
+pub mod switcher;
 pub mod sway;
 pub mod sysinfo_panel;
 pub mod quick_panel;

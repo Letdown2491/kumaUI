@@ -127,6 +127,12 @@ This is based on reading niri 26.04's code:
 
 Reset asks only when a display that is on would change its mode, scale, rotation, or VRR. A display with only a saved position, one that is off, or one that is not connected is reset at once. If the display's block was edited during the countdown, Keep and Go back both leave the file and the screen alone.
 
+## Addendum (2026-12-09): the switcher's keys are a third tenant
+
+The app switcher (#198) replaces niri's own. niri's switcher takes Alt+Tab ahead of any bind, so the store now also carries `recent-windows { off }` and a `binds` block that sends Alt+Tab, Alt+Shift+Tab and Alt+` to `kuma-shell msg switcher`. Like the kuma-term rule, both are written whole on every write, and the parser accepts exactly them, so a hand-edited `binds` block stops saving rather than being lost. At startup under niri the shell writes them into a store from before them, if it parses.
+
+Going back to a shell older than this needs the two blocks taken out of `local.kdl` by hand: an older parser refuses them and stops saving display settings, and Alt+Tab would send a command it does not know.
+
 ## Consequences
 
 - Display choices survive reboot because niri reads them as its own config,
