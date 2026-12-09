@@ -256,20 +256,26 @@ impl SessionState {
         match event {
             SessionEvent::Workspaces(workspaces) => self.workspaces = workspaces,
             SessionEvent::WorkspaceActivated { id, focused } => {
-                let output = self
-                    .workspaces
-                    .iter()
-                    .find(|workspace| workspace.id == id)
-                    .and_then(|workspace| workspace.output.clone());
+                // a workspace this mirror has not heard of yet changes
+                // nothing: the next full report brings it
+                let Some(known) = self.workspaces.iter().find(|workspace| workspace.id == id) else {
+                    return;
+                };
+                let output = known.output.clone();
+                // niri: a focused activation makes this "the single
+                // focused workspace" on every output, while each other
+                // output keeps its own active workspace
                 for workspace in &mut self.workspaces {
                     if workspace.id == id {
                         workspace.is_active = true;
                         workspace.is_focused = focused || workspace.is_focused;
-                    } else if workspace.output == output {
+                        continue;
+                    }
+                    if workspace.output == output {
                         workspace.is_active = false;
-                        if focused {
-                            workspace.is_focused = false;
-                        }
+                    }
+                    if focused {
+                        workspace.is_focused = false;
                     }
                 }
             }
@@ -814,12 +820,12 @@ mod tests {
     }
 
     #[test]
-    fn focused_activation_switches_focus_within_an_output_only() {
+    fn focused_activation_moves_the_single_focus_across_outputs() {
         let mut state = SessionState::default();
         state.apply(SessionEvent::Workspaces(vec![
             workspace(1, 1, "eDP-1", true, true),
             workspace(2, 2, "eDP-1", false, false),
-            workspace(3, 1, "DP-1", true, true),
+            workspace(3, 1, "DP-1", true, false),
         ]));
         state.apply(SessionEvent::WorkspaceActivated {
             id: 2,
@@ -849,15 +855,18 @@ mod tests {
                 .unwrap()
                 .is_focused
         );
-        // the other output's focus is untouched
-        assert!(
-            state
-                .workspaces
-                .iter()
-                .find(|w| w.id == 3)
-                .unwrap()
-                .is_focused
-        );
+        // the other output keeps its active workspace, unfocused
+        let other = state.workspaces.iter().find(|w| w.id == 3).unwrap();
+        assert!(other.is_active && !other.is_focused);
+        assert_eq!(state.focused_output(), Some("eDP-1"));
+
+        // focus moving to the other output leaves eDP-1's workspace
+        // active but no longer focused: one focused workspace in all
+        state.apply(SessionEvent::WorkspaceActivated { id: 3, focused: true });
+        let laptop = state.workspaces.iter().find(|w| w.id == 2).unwrap();
+        assert!(laptop.is_active && !laptop.is_focused);
+        assert_eq!(state.workspaces.iter().filter(|w| w.is_focused).count(), 1);
+        assert_eq!(state.focused_output(), Some("DP-1"));
     }
 
     #[test]
