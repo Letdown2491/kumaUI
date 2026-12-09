@@ -300,6 +300,13 @@ pub struct TerminalView {
     /// The context menu's anchor, window coordinates: a right-click
     /// opens it, an item click or any other press or key closes it.
     menu_at: Option<(f32, f32)>,
+    /// The link under the right-click that opened the menu, if any: the
+    /// menu then offers Open link and Copy link for it (#203).
+    menu_link: Option<String>,
+    /// Where to show the "Ctrl+click to open" hint, window coordinates:
+    /// set where the pointer first came over a link without Ctrl held,
+    /// cleared when it leaves the link (#203).
+    link_tip: Option<(f32, f32)>,
     cols: u16,
     lines: u16,
     /// a left-drag is actively stretching the selection
@@ -476,6 +483,8 @@ impl TerminalView {
             cell_h,
             font_size_px: font_size.as_f32(),
             menu_at: None,
+            menu_link: None,
+            link_tip: None,
             cols: 80,
             lines: 24,
             selecting: false,
@@ -649,6 +658,7 @@ impl TerminalView {
         self.selecting = false;
         self.down_cell = None;
         self.hover = None;
+        self.link_tip = None;
         // a search left stale by background output resyncs on the way in
         let needs_rescan = self.tabs[index]
             .search
@@ -1326,6 +1336,27 @@ impl TerminalView {
         cx.notify();
     }
 
+    /// The menu's Open link item: what Ctrl+click on the link would do.
+    fn menu_open_link(&mut self, _: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.menu_at = None;
+        if let Some(url) = self.menu_link.take() {
+            open_link(&url, cx);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The menu's Copy link item: the address, or for a file link the
+    /// path, which is what a shell wants pasted.
+    fn menu_copy_link(&mut self, _: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.menu_at = None;
+        if let Some(url) = self.menu_link.take() {
+            cx.write_to_clipboard(ClipboardItem::new_string(link_copy_text(&url)));
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     /// The menu's Paste item: paste the clipboard into the shell.
     fn menu_paste(&mut self, _: &gpui::MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.menu_at = None;
@@ -1351,7 +1382,11 @@ impl TerminalView {
         }
         // a right-click opens the context menu at the pointer, unless
         // the program just took the click above
+        self.link_tip = None;
         if event.button == MouseButton::Right {
+            let (row, col, _) =
+                self.cell_at(event.position.x.as_f32(), event.position.y.as_f32());
+            self.menu_link = self.url_at(row, col);
             self.menu_at =
                 Some((event.position.x.as_f32(), event.position.y.as_f32()));
             cx.notify();
@@ -1423,6 +1458,23 @@ impl TerminalView {
             return;
         }
         let (row, col, edge) = self.cell_at(event.position.x.as_f32(), event.position.y.as_f32());
+        // the hint for a plain pointer over a link: Ctrl already shows
+        // the hand, and a press or a drag is not a pointer at rest
+        let tip_wanted = !event.modifiers.control
+            && event.pressed_button.is_none()
+            && self.menu_at.is_none()
+            && self.url_at(row, col).is_some();
+        match (tip_wanted, self.link_tip.is_some()) {
+            (true, false) => {
+                self.link_tip = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+                cx.notify();
+            }
+            (false, true) => {
+                self.link_tip = None;
+                cx.notify();
+            }
+            _ => {}
+        }
         let previous_hover = self.hover;
         // the link affordance rides the modifier: the underline and hand
         // cursor only show while ctrl is held, so a plain drag or stray
@@ -1735,12 +1787,57 @@ fn local_host() -> Option<String> {    let mut buf = [0u8; 256];
 /// skins: y allows the clipboard write, n or escape denies. A short
 /// content preview rides along, so an informed click is possible
 /// before the keystroke is.
-/// The right-click menu: Copy and Paste, anchored at the pointer.
+/// What Copy link puts on the clipboard: a file link's path, any other
+/// link as it is.
+fn link_copy_text(url: &str) -> String {
+    match term_tap::parse_file_uri(url) {
+        Some((_, path)) => path,
+        None => url.to_string(),
+    }
+}
+
+/// The menu label for copying a link: a file link copies its path.
+fn link_copy_label(url: &str) -> &'static str {
+    if url.starts_with("file://") { "Copy path" } else { "Copy link" }
+}
+
+/// The hint over a link that Ctrl+click opens it, just below and right
+/// of where the pointer came onto the link.
+fn link_tip(at: (f32, f32), theme: &Theme) -> Div {
+    let mut bg = hsla_of(theme.background);
+    bg.a = 0.97;
+    let mut ink = hsla_of(theme.foreground);
+    ink.a *= 0.8;
+    let mut border = hsla_of(theme.foreground);
+    border.a *= 0.15;
+    div()
+        .absolute()
+        .left(px(at.0 + 12.))
+        .top(px(at.1 + 18.))
+        .px(px(8.))
+        .py(px(3.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .text_size(px(11.))
+        .text_color(ink)
+        .child("Ctrl+click to open")
+}
+
+/// The right-click menu: Open link and Copy link when it opened over a
+/// link, then Copy and Paste, anchored at the pointer.
 /// Copy dims (and no-ops) when the grid holds no selection. The items
 /// act on mouse-down and stop propagation, so the press never
 /// reaches the terminal's own handlers, which would close the menu
 /// under the click.
-fn context_menu(at: (f32, f32), theme: &Theme, has_selection: bool, cx: &Context<TerminalView>) -> Div {
+fn context_menu(
+    at: (f32, f32),
+    theme: &Theme,
+    has_selection: bool,
+    link: Option<&str>,
+    cx: &Context<TerminalView>,
+) -> Div {
     let mut bg = hsla_of(theme.background);
     bg.a = 0.97;
     let ink = hsla_of(theme.foreground);
@@ -1761,6 +1858,29 @@ fn context_menu(at: (f32, f32), theme: &Theme, has_selection: bool, cx: &Context
         .border_1()
         .border_color(border)
         .bg(bg)
+        .when_some(link, |menu, link| {
+            menu.child(
+                div()
+                    .id("menu-open-link")
+                    .px(px(12.))
+                    .py(px(4.))
+                    .text_size(px(12.))
+                    .text_color(ink)
+                    .child("Open link")
+                    .on_mouse_down(MouseButton::Left, cx.listener(TerminalView::menu_open_link)),
+            )
+            .child(
+                div()
+                    .id("menu-copy-link")
+                    .px(px(12.))
+                    .py(px(4.))
+                    .text_size(px(12.))
+                    .text_color(ink)
+                    .child(link_copy_label(link))
+                    .on_mouse_down(MouseButton::Left, cx.listener(TerminalView::menu_copy_link)),
+            )
+            .child(div().my(px(4.)).h(px(1.)).bg(border))
+        })
         .child(
             div()
                 .id("menu-copy")
@@ -2128,7 +2248,7 @@ impl Render for TerminalView {
             .on_mouse_up(MouseButton::Right, cx.listener(Self::on_mouse_up))
             .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
                 // leaving the window must not leave a stale underline
-                if !hovered && this.hover.take().is_some() {
+                if !hovered && (this.hover.take().is_some() | this.link_tip.take().is_some()) {
                     cx.notify();
                 }
             }))
@@ -2149,8 +2269,12 @@ impl Render for TerminalView {
                     at,
                     &self.theme,
                     self.active().engine.selection_text().is_some(),
+                    self.menu_link.as_deref(),
                     cx,
                 ))
+            })
+            .when_some(self.link_tip.filter(|_| self.menu_at.is_none()), |root, at| {
+                root.child(link_tip(at, &self.theme))
             })
             .when_some(bar, |root, bar| root.child(bar)),
             )
@@ -4130,5 +4254,97 @@ mod tests {
                 .unwrap_or_default()
         });
         assert_eq!(clipboard, "hello", "copy_on_select did not copy the selection");
+    }
+
+    #[test]
+    fn a_link_offers_its_hint_and_menu_items() {
+        if std::env::var("KUMA_TERM_SKIP_PTY_TEST").is_ok() {
+            return;
+        }
+        let _env = crate::PTY_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 300") };
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
+        drop(_env);
+        app.run_until_parked();
+
+        // the tty echoes the typing onto row 0: "see " then the link
+        window.update(|view, window, cx| {
+            for c in "see https://example.com/x\r".chars() {
+                let event = KeyDownEvent {
+                    keystroke: Keystroke {
+                        key: c.to_string(),
+                        key_char: Some(c.to_string()),
+                        ..Keystroke::parse_with_os(&c.to_string(), gpui::OperatingSystem::Linux).unwrap()
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                view.on_key(&event, window, cx);
+            }
+        });
+        let mut landed = false;
+        for _ in 0..100 {
+            landed = window.update(|view, _, _| view.url_at(0, 6).is_some());
+            if landed {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            app.run_until_parked();
+        }
+        assert!(landed, "the typed link never echoed onto the grid");
+
+        let (cell_w, cell_h) = window.update(|view, _, _| (view.cell_w, view.cell_h));
+        let on_word = (PADDING + 1.0 * cell_w + 1.0, PADDING + cell_h / 2.0);
+        let on_link = (PADDING + 6.0 * cell_w + 1.0, PADDING + cell_h / 2.0);
+        let mv = |at: (f32, f32), control: bool| gpui::MouseMoveEvent {
+            position: gpui::point(px(at.0), px(at.1)),
+            pressed_button: None,
+            modifiers: gpui::Modifiers { control, ..Default::default() },
+        };
+        let right = |at: (f32, f32)| gpui::MouseDownEvent {
+            button: gpui::MouseButton::Right,
+            position: gpui::point(px(at.0), px(at.1)),
+            modifiers: gpui::Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        };
+
+        window.update(|view, window, cx| {
+            // the hint shows over the link, not over plain text, and not
+            // while Ctrl already shows the hand
+            view.on_mouse_move(&mv(on_word, false), window, cx);
+            assert!(view.link_tip.is_none(), "plain text showed the link hint");
+            view.on_mouse_move(&mv(on_link, false), window, cx);
+            assert!(view.link_tip.is_some(), "a link showed no hint");
+            view.on_mouse_move(&mv(on_link, true), window, cx);
+            assert!(view.link_tip.is_none(), "the hint stayed with Ctrl held");
+
+            // the menu over plain text has no link items
+            view.on_mouse_down(&right(on_word), window, cx);
+            assert_eq!(view.menu_link, None);
+            view.menu_at = None;
+
+            // over the link it has, and Copy link copies the address
+            view.on_mouse_down(&right(on_link), window, cx);
+            assert_eq!(view.menu_link.as_deref(), Some("https://example.com/x"));
+            view.menu_copy_link(&right(on_link), window, cx);
+            assert!(view.menu_at.is_none(), "Copy link left the menu open");
+        });
+        let clipboard = window.update(|_, _, cx| {
+            cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
+        });
+        assert_eq!(clipboard, "https://example.com/x");
+    }
+
+    #[test]
+    fn copying_a_file_link_copies_its_path() {
+        assert_eq!(link_copy_text("file:///home/me/my%20notes.txt"), "/home/me/my notes.txt");
+        assert_eq!(link_copy_label("file:///home/me/notes.txt"), "Copy path");
+        assert_eq!(link_copy_text("https://example.com/a%20b"), "https://example.com/a%20b");
+        assert_eq!(link_copy_label("https://example.com"), "Copy link");
     }
 }

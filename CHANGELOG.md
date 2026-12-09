@@ -9,6 +9,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 ### Added
 
 - Higuma opens links to files and folders that programs mark as links, such as `ls --hyperlink=auto`, ripgrep, and compiler messages. Ctrl+click a folder to open it in Koguma, or a file to open it in its default app. A link to another computer, or to something that could run a program, such as an app's launcher file or an executable, does not open.
+- Higuma shows "Ctrl+click to open" when the pointer rests on a link. Right-clicking a link adds Open link and Copy link to the menu. For a file or folder, Copy path copies its path instead of the link.
 - Ctrl+A selects all the text in the shell's text fields, such as the launcher's search, the weather location, and password fields. Typing or pasting then replaces it, and Backspace or Delete clears it. Any other key leaves the text as it was, and a first Escape only drops the selection.
 
 ### Changed
