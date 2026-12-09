@@ -11,9 +11,11 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - Koguma shows which files are cut and which are hidden. A cut file gets a dashed outline until you paste it, and hidden files, shown with Ctrl+H, are drawn at half strength. Both work in list and icon view.
 - Koguma's Trash icon in the sidebar shows when the trash has something in it, including files trashed from other apps or on a removable drive. Empty Trash is greyed out while the trash is empty.
 - Koguma's details pane can show a file's checksum. Click Compute SHA-256, or paste the value a download page lists to compare: Koguma reads its type (MD5, SHA-1, SHA-256 or SHA-512) from its length, hashes the file, and says whether they match. Big files hash in the background with progress, and moving to another file cancels. Copy puts the value on the clipboard.
+- Koguma lists this session's recent file operations. Click the history button at the right end of the status bar to see what was copied, moved, renamed, trashed or deleted, when, and how much. The newest operation that can be undone has an Undo button, and a running one shows its progress with Cancel.
 
 ### Changed
 
+- In Koguma, Ctrl+Z undoes a whole operation, such as every file of a paste, instead of one file at a time. Pressing it again goes further back, rather than redoing what was just undone.
 - Koguma's code is split into smaller parts. Its file browser was one file of over 18,000 lines, and each area, such as file operations, Quick Look, and the sidebar, now has a file of its own. Nothing changes in how Koguma works.
 
 ## v0.15.0 (2026-12-08)

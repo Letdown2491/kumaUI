@@ -767,7 +767,20 @@ impl Browser {
         cx.notify();
     }
 
-    pub(super) fn enqueue(&mut self, mut ops: Vec<Op>, cx: &mut Context<Self>) -> bool {
+    pub(super) fn enqueue(&mut self, ops: Vec<Op>, cx: &mut Context<Self>) -> bool {
+        self.enqueue_run(ops, RunOrigin::User, cx)
+    }
+
+    /// Run ops on the queue. A user run gets a record in the recent
+    /// operations and, if any of it can be reversed, one undo step for
+    /// the whole run; an undo run gets neither and marks the record it
+    /// reverses (#125).
+    pub(super) fn enqueue_run(
+        &mut self,
+        mut ops: Vec<Op>,
+        origin: RunOrigin,
+        cx: &mut Context<Self>,
+    ) -> bool {
         ops.retain(|op| !matches!(op, Op::Nop));
         if ops.is_empty() {
             return false;
@@ -777,6 +790,10 @@ impl Browser {
             cx.notify();
             return false;
         }
+        let record = match origin {
+            RunOrigin::User => Some(self.open_record(&ops)),
+            RunOrigin::Undo(_) => None,
+        };
         self.busy = true;
         self.disarm();
         let total = ops.len();
@@ -818,6 +835,7 @@ impl Browser {
             let mut undo = Vec::new();
             let mut failure: Option<String> = None;
             let mut cancelled = false;
+            let mut ran = 0;
             // the walk for a total is one background stat pass; until
             // it lands (and for extract/compress, which have nothing
             // to count) the line stays count-only
@@ -848,8 +866,11 @@ impl Browser {
                     cx.background_spawn(async move { run_op.run(&run_state) }).await
                 };
                 match outcome {
-                    Ok(Some(inverse)) => undo.push(inverse),
-                    Ok(None) => {}
+                    Ok(Some(inverse)) => {
+                        ran += 1;
+                        undo.push(inverse);
+                    }
+                    Ok(None) => ran += 1,
                     Err(err) => {
                         // an error while the flag is set is the
                         // cancellation surfacing from inside the op
@@ -868,14 +889,47 @@ impl Browser {
                 // the inverses of what succeeded are kept even on
                 // failure: the three files a five-file paste moved
                 // before the conflict happened are real moves, and
-                // undo must know about them
-                this.undo.extend(undo);
-                // a session of big pastes would grow this
-                // forever; past the cap the oldest steps
-                // stop being undoable
-                if this.undo.len() > UNDO_MAX_OPS {
-                    let drop = this.undo.len() - UNDO_MAX_OPS;
-                    this.undo.drain(..drop);
+                // undo must know about them. They are one step, so
+                // one Undo reverses the whole run.
+                match origin {
+                    RunOrigin::User => {
+                        let undoable = !undo.is_empty();
+                        if let Some(id) = record {
+                            if undoable {
+                                this.undo.push(UndoStep { record: id, ops: undo });
+                            }
+                            let bytes = state.done.load(Ordering::Relaxed);
+                            if let Some(entry) = this.record_mut(id) {
+                                entry.bytes = bytes;
+                                entry.outcome = if cancelled {
+                                    Outcome::Cancelled { ran, of: total }
+                                } else if let Some(err) = &failure {
+                                    Outcome::Failed(err.clone())
+                                } else {
+                                    Outcome::Done
+                                };
+                                entry.undo = if undoable {
+                                    UndoState::Undoable
+                                } else {
+                                    UndoState::None
+                                };
+                            }
+                        }
+                        // a session of big pastes would grow this
+                        // forever; past the cap the oldest steps stop
+                        // being undoable
+                        this.trim_undo();
+                    }
+                    RunOrigin::Undo(id) => {
+                        let clean = !cancelled && failure.is_none();
+                        if let Some(entry) = this.record_mut(id) {
+                            entry.undo = if clean {
+                                UndoState::Undone
+                            } else {
+                                UndoState::UndoFailed
+                            };
+                        }
+                    }
                 }
                 if cancelled {
                     this.status =
@@ -1216,11 +1270,20 @@ impl Browser {
         if self.busy {
             return;
         }
-        let Some(op) = self.undo.pop() else {
+        let Some(step) = self.undo.pop() else {
             return;
         };
-        log::info!("undo: {op:?}");
-        self.enqueue(vec![op], cx);
+        log::info!("undo: {:?}", step.ops);
+        // the inverses run newest first, so a move then a rename of
+        // the same file unwind in the right order
+        let ops: Vec<Op> = step.ops.into_iter().rev().collect();
+        if !self.enqueue_run(ops.clone(), RunOrigin::Undo(step.record), cx) {
+            // refused (busy): the step stays for the next try
+            self.undo.push(UndoStep {
+                record: step.record,
+                ops: ops.into_iter().rev().collect(),
+            });
+        }
     }
 
     pub(super) fn trash_selection(&mut self, cx: &mut Context<Self>) {

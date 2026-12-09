@@ -1213,7 +1213,8 @@ impl Render for Browser {
                                     .text_color(theme::text_dim())
                                     .child(text.clone()),
                                 None => div(),
-                            }),
+                            })
+                            .child(self.history_button(cx)),
                     ),
             )
             .child(if show_panel && !inspector_docked_bottom {
@@ -1230,6 +1231,7 @@ impl Render for Browser {
             .children(self.quicklook_overlay(window, cx))
             .children(self.accent_overlay(cx))
             .children(self.keys_overlay(cx))
+            .children(self.history_overlay(cx))
             .children(self.menu_overlay(window, cx)),
             )
     }

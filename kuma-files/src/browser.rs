@@ -46,6 +46,7 @@ mod archive;
 mod checksum;
 mod connect;
 mod drag;
+mod history;
 mod inspector;
 mod keys;
 mod markdown;
@@ -67,6 +68,7 @@ use archive::*;
 use checksum::*;
 use connect::*;
 use drag::*;
+use history::*;
 use inspector::*;
 use markdown::*;
 use menu::*;
@@ -223,7 +225,13 @@ pub(crate) struct Browser {
     /// cheaply whether it is cut and draw it so (#127). Kept in step
     /// with `clipboard` by `set_clipboard`.
     cut_paths: HashSet<PathBuf>,
-    undo: Vec<Op>,
+    /// One step per operation, newest last: Undo and Ctrl+Z reverse
+    /// a whole step (#125).
+    undo: Vec<UndoStep>,
+    /// The recent operations, newest first, and the popover's state.
+    history: VecDeque<OpRecord>,
+    next_record: u64,
+    history_open: bool,
     conflict_dialog: Option<ConflictDialog>,
     connect: Option<ConnectDialog>,
     /// Compress dialog state: target name, caret, and format.
@@ -514,6 +522,9 @@ impl Browser {
             clipboard: None,
             cut_paths: HashSet::new(),
             undo: Vec::new(),
+            history: VecDeque::new(),
+            next_record: 0,
+            history_open: false,
             conflict_dialog: None,
             connect: None,
             compress: None,
