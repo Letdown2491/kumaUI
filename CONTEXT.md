@@ -9,8 +9,8 @@ Files are in `kuma-shell/src/` unless an entry says otherwise.
 ### The basics
 
 - **Shell**: the whole running `kuma-shell` program: the wallpaper, bar, dock, panels, notifications, and lock screen.
-- **Settings** (`settings.rs`): what the user has chosen, saved in `~/.config/kuma-shell/config.toml`. The functions that change a setting also save it and tell the rest of the shell. Code that calls them never does either itself.
-- **Session state** (`session.rs`): the shell's copy of the compositor's workspaces, windows, and focus. An adapter for each compositor (`niri.rs`, `sway.rs`) keeps it up to date, and the shell picks one by which IPC socket exists. Nothing else needs to know which compositor is running, except for features that only one has, such as display settings on niri (ADR-0012).
+- **Settings** (`settings.rs`): what the user has chosen, saved in `~/.config/kuma-shell/config.toml`. The functions that change a setting also save it and tell the rest of the shell. Code that calls them never does either itself. Saving writes only the settings that changed, and a value the shell does not know, such as one a newer version saved, falls back to its default without being lost from the file.
+- **Session state** (`session.rs`): the shell's copy of the compositor's workspaces, windows, and focus. An adapter for each compositor (`niri.rs`, `sway.rs`) keeps it up to date, and the shell picks one by which IPC socket exists. One workspace is focused across all displays, and panels opened by a shortcut, such as the launcher on Mod+D, open on its display. Nothing else needs to know which compositor is running, except for features that only one has, such as display settings on niri (ADR-0012).
 - **Persistent surfaces** (`surfaces.rs`): the wallpaper, bar, lock screens, and dock. `SurfaceHost` opens them on the right displays and replaces any that go missing. It follows display changes from the compositor, and checks every 2 seconds in case it missed one. The shell keeps running with no displays, and exits when its connection to the compositor breaks (ADR-0018).
 - **MSG CLI** (`msg.rs`, `main.rs`): `kuma-shell msg <command>`, which sends a command to the running shell over `$XDG_RUNTIME_DIR/kuma-shell.sock`. Volume, microphone, brightness, and media commands also work without the shell. Workspace and layout commands go straight to the compositor.
 
@@ -88,6 +88,7 @@ Most of it is in `kuma-files/src/browser.rs`. It follows common Linux standards,
 
 - **Engine** (`term.rs`): runs the shell or program, and tracks what is on the screen using `alacritty_terminal`. The view (`view.rs`) draws snapshots of it.
 - **Tap** (`term-tap/`): reads shell integration messages from the program's output, such as where each prompt starts, the current folder, a program's status, and notifications.
+- **File links** (`links.rs`): what Ctrl+click does with a `file://` link a program printed. A folder opens in Koguma and a plain file in its default app. A link to another host, an executable, a desktop entry (by name or by content), or anything else is refused, since any program can print a link. Web links go through kuma-platform's opener, which allows only http and https.
 
 ## Kamuy (`kuma-monitor`)
 

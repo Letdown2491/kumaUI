@@ -3,7 +3,8 @@
 //! a program printed, a file span looked like, or a config carried,
 //! only a web address leaves: a `file://` is link-shaped text, not a
 //! license to hand the opener a local path (a .desktop file would
-//! execute).
+//! execute). Higuma opens local `file://` links through its own
+//! narrower rules (`kuma-term/src/links.rs`), never through here.
 //!
 //! The launch itself is gpui's (`open_uri`): the desktop portal
 //! first, the activation token so the browser does not steal focus

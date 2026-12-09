@@ -93,3 +93,7 @@ on it already, so the tree grows nothing).
 ## Update (2026-12-03): how the crate's version moves
 
 The crate stayed at 0.2.0 from 480d07e (2026-11-21) through three releases that changed it, because `release.sh` only asked about the apps and the changelog guard does not cover a path dependency (#186). `release.sh` now asks about kuma-platform when anything under `kuma-platform/` changed since the newest `v*` tag, and offers a minor bump whatever the apps' bump is: the changelog describes what users see, and a release that only fixes things for them can still change the library's API. The crate still gets no changelog bullets or version line, since its readers are developers, and a change to it alone does not make a release.
+
+## Update (2026-12-08): an app can run its own close
+
+Higuma needed to ask before closing a window with a program still running (#204), but the title bar's close button called `remove_window` directly. `titlebar::bar_with_close` takes an optional `CloseHandler` that the button runs instead, and the handler closes the window itself when it should. `bar` is unchanged and still closes at once, so Koguma and Kamuy needed nothing. The platform still owns the button and its placement; only the decision to close moved to the app.
