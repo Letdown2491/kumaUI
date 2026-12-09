@@ -285,11 +285,17 @@ impl Browser {
 
     /// The details pane's checksum section, for a file it makes sense
     /// for.
-    pub(super) fn checksum_section(&self, cx: &mut Context<Self>) -> Option<Div> {
-        self.checksum_target()?;
+    /// The checksum as two rows of the details list (#122): the value,
+    /// with its action beside it, and the field to compare against.
+    pub(super) fn checksum_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
+        if self.checksum_target().is_none() {
+            return Vec::new();
+        }
         let button = |id: &'static str, primary: bool| {
             div()
                 .id(id)
+                .min_w_0()
+                .truncate()
                 .px_2()
                 .rounded_sm()
                 .border_1()
@@ -304,45 +310,8 @@ impl Browser {
                 .cursor_pointer()
                 .hover(|this| this.bg(theme::row_hover()))
         };
-        let mono = |text: String| {
-            div()
-                .font_family("monospace")
-                .text_size(px(12.))
-                .text_color(theme::text())
-                .child(text)
-        };
 
-        let header_button = match self.checksum.as_ref().map(|sum| &sum.job) {
-            Some(SumJob::Running { .. }) => Some(
-                button("sum-cancel", false)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.cancel_checksum();
-                        cx.notify();
-                    }))
-                    .child("Cancel"),
-            ),
-            Some(SumJob::Done(hex)) => {
-                let hex = hex.clone();
-                Some(
-                    button("sum-copy", false)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(hex.clone()));
-                            this.status = "checksum copied".into();
-                            cx.notify();
-                        }))
-                        .child("Copy"),
-                )
-            }
-            _ => None,
-        };
-        let header = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(div().text_color(theme::text_dim()).child("checksum"))
-            .children(header_button);
-
-        let body = match &self.checksum {
+        let value: Div = match &self.checksum {
             None => div().flex().child(
                 button("sum-compute", true)
                     .on_click(cx.listener(|this, _, _, cx| {
@@ -364,12 +333,28 @@ impl Browser {
                 div()
                     .flex()
                     .flex_col()
-                    .gap_1p5()
-                    .child(format!(
-                        "{} · hashing… {}%",
-                        algo.label(),
-                        (fraction * 100.) as u32
-                    ))
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(format!("{} · {}%", algo.label(), (fraction * 100.) as u32)),
+                            )
+                            .child(
+                                button("sum-cancel", false)
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.cancel_checksum();
+                                        cx.notify();
+                                    }))
+                                    .child("Cancel"),
+                            ),
+                    )
                     .child(
                         div()
                             .h(px(4.))
@@ -377,45 +362,70 @@ impl Browser {
                             .bg(theme::row())
                             .child(div().h(px(4.)).w(relative(fraction)).rounded_sm().bg(theme::accent())),
                     )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(theme::text_dim())
-                            .child(format!("{} of {}", human_size(read), human_size(*total))),
-                    )
             }
             Some(Checksum {
                 algo,
                 job: SumJob::Done(hex),
                 ..
-            }) => div()
-                .flex()
-                .flex_col()
-                .gap_1p5()
-                .child(
-                    div()
-                        .text_size(px(12.))
-                        .text_color(theme::text_dim())
-                        .child(algo.label()),
-                )
-                .child(mono(hex.clone())),
+            }) => {
+                let copy = hex.clone();
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .debug_selector(|| "sum-value".into())
+                            .child(
+                                div()
+                                    .flex()
+                                    .gap_1p5()
+                                    .child(div().flex_none().text_color(theme::text_dim()).child(algo.label()))
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .truncate()
+                                            .font_family("monospace")
+                                            .text_size(px(12.))
+                                            .child(short_hex(hex)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        button("sum-copy", false)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
+                                this.status = "checksum copied".into();
+                                cx.notify();
+                            }))
+                            .child("Copy"),
+                    )
+            }
             Some(Checksum {
                 job: SumJob::Failed(err),
                 ..
             }) => div()
                 .flex()
-                .flex_col()
-                .gap_1p5()
-                .child(div().text_color(theme::error()).child(err.clone()))
+                .items_center()
+                .gap_2()
                 .child(
-                    div().flex().child(
-                        button("sum-retry", false)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let algo = this.checksum.as_ref().map_or(Algo::Sha256, |s| s.algo);
-                                this.compute_checksum(algo, cx)
-                            }))
-                            .child("Try again"),
-                    ),
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme::error())
+                        .child(err.clone()),
+                )
+                .child(
+                    button("sum-retry", false)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            let algo = this.checksum.as_ref().map_or(Algo::Sha256, |s| s.algo);
+                            this.compute_checksum(algo, cx)
+                        }))
+                        .child("Try again"),
                 ),
         };
 
@@ -449,7 +459,7 @@ impl Browser {
                 &self.sum_field,
                 false,
                 self.sum_editing,
-                "Paste a checksum to compare",
+                "Paste a checksum",
             ));
         let verdict_line = verdict.map(|verdict| {
             let (color, text) = match verdict {
@@ -462,25 +472,58 @@ impl Browser {
                 .child(text)
         });
 
-        Some(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2()
-                .pt(px(10.))
-                .border_t_1()
-                .border_color(theme::border())
-                .child(header)
-                .child(body)
-                .child(field)
-                .children(verdict_line),
-        )
+        let mut rows = vec![row_with("checksum", value)];
+        // compare only once there is something to compare with: while
+        // hashing, or done. A pasted value in another algorithm then
+        // recomputes in that one (see sum_field_changed)
+        if matches!(
+            self.checksum.as_ref().map(|sum| &sum.job),
+            Some(SumJob::Running { .. } | SumJob::Done(_))
+        ) {
+            rows.push(row_with(
+                "compare",
+                div().flex().flex_col().gap_1().child(field).children(verdict_line),
+            ));
+        }
+        rows
     }
+}
+
+/// A long hash, shortened in the middle for the row: the full value
+/// is what Copy puts on the clipboard and what Compare checks.
+pub(super) fn short_hex(hex: &str) -> String {
+    if hex.len() <= 24 {
+        return hex.to_string();
+    }
+    format!("{}…{}", &hex[..12], &hex[hex.len() - 8..])
+}
+
+/// A details row whose value is an element, not text: the label column
+/// matches `prop_row`'s.
+fn row_with(label: &str, value: Div) -> Div {
+    div()
+        .flex()
+        .gap_3()
+        .child(
+            div()
+                .w(px(LABEL_W))
+                .flex_none()
+                .text_color(theme::text_dim())
+                .child(label.to_string()),
+        )
+        .child(div().flex_1().min_w_0().overflow_hidden().text_color(theme::text()).child(value))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_long_hash_shortens_in_the_middle() {
+        let sha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
+        assert_eq!(short_hex(sha), "9f86d081884c…b0f00a08");
+        assert_eq!(short_hex("d41d8cd9"), "d41d8cd9");
+    }
 
     #[test]
     fn pasted_values_name_their_algorithm() {
@@ -556,6 +599,7 @@ mod tests {
         window.update(|browser, _, cx| {
             let ix = browser.tab().entries.iter().position(|e| e.path == a).unwrap();
             browser.tab_mut().cursor = Some(ix);
+            assert_eq!(browser.checksum_rows(cx).len(), 1, "no compare row before a checksum");
             browser.compute_checksum(Algo::Sha256, cx);
         });
         app.run_until_parked();
@@ -566,6 +610,7 @@ mod tests {
             };
             let hex = hex.clone();
             assert_eq!(hex.len(), 64);
+            assert_eq!(browser.checksum_rows(cx).len(), 2, "the compare row once it is done");
             assert_ne!(hex, want);
             browser.sum_field = input::Field::new(hex.to_ascii_uppercase());
             browser.sum_field_changed(cx);

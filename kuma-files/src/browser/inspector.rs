@@ -56,13 +56,16 @@ pub(super) fn dir_size_tree(dir: &Path, depth: usize) -> io::Result<u64> {
 }
 
 /// One label/value line in the properties card.
+/// The details' label column: wide enough for "permissions".
+pub(super) const LABEL_W: f32 = 80.;
+
 pub(super) fn prop_row(label: &str, value: String) -> Div {
     div()
         .flex()
         .gap_3()
         .child(
             div()
-                .w(px(90.))
+                .w(px(LABEL_W))
                 .flex_none()
                 .text_color(theme::text_dim())
                 .child(label.to_string()),
@@ -585,36 +588,41 @@ impl Browser {
                     .child("×"),
             );
 
-        let rows = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .min_w_0()
-            .children(entry.map(|e| prop_row("name", e.name.clone())))
-            .children(entry.map(|e| prop_row("kind", friendly_kind(&e.name, e.is_dir))))
-            .children(entry.map(|e| prop_row("path", e.path.display().to_string())))
-            .children(entry.map(|_| {
+        // the details, in reading order; the bottom dock splits them
+        // into two columns, the side dock stacks them
+        let first: Vec<Div> = [
+            entry.map(|e| prop_row("name", e.name.clone())),
+            entry.map(|e| prop_row("kind", friendly_kind(&e.name, e.is_dir))),
+            entry.map(|e| prop_row("path", e.path.display().to_string())),
+            entry.map(|_| {
                 prop_row(
                     "size",
                     size.map(human_size)
                         .or(dir_size)
                         .unwrap_or_else(|| if is_dir { "…".into() } else { "0 B".into() }),
                 )
-            }))
-            .children(entry.map(|_| {
+            }),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        let mut second: Vec<Div> = [
+            entry.map(|_| {
                 prop_row(
                     "modified",
                     modified
                         .map(|secs| relative_time(secs, now_secs()))
                         .unwrap_or_default(),
                 )
-            }))
-            .children(entry.and_then(|e| self.video_len_label(&e)).map(|len| {
-                prop_row("length", len)
-            }))
-            .children(entry.map(|_| prop_row("permissions", mode.map(mode_string).unwrap_or_default())));
-
-        let sum = self.checksum_section(cx);
+            }),
+            entry.and_then(|e| self.video_len_label(&e)).map(|len| prop_row("length", len)),
+            entry.map(|_| prop_row("permissions", mode.map(mode_string).unwrap_or_default())),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        second.extend(self.checksum_rows(cx));
+        let column = || div().flex().flex_col().gap_2().min_w_0();
         if bottom {
             div()
                 .w_full()
@@ -629,7 +637,7 @@ impl Browser {
                 .bg(theme::sidebar())
                 .border_t_1()
                 .border_color(theme::border())
-                .child(preview_box.w(px(280.)).h_full())
+                .child(preview_box.w(relative(0.3)).max_w(px(280.)).flex_none().h_full())
                 .child(
                     div()
                         .flex_1()
@@ -640,11 +648,15 @@ impl Browser {
                         .flex_col()
                         .gap_3()
                         .child(header)
-                        .child(rows),
+                        .child(
+                            div()
+                                .flex()
+                                .gap_6()
+                                .min_w_0()
+                                .child(column().flex_1().children(first))
+                                .child(column().flex_1().children(second)),
+                        ),
                 )
-                // the checksum gets a column of its own: the bottom
-                // dock is too short to stack it under the properties
-                .children(sum.map(|sum| sum.w(px(280.)).flex_none().pt_0().border_t_0()))
         } else {
             div()
                 .w(px(280.))
@@ -661,8 +673,7 @@ impl Browser {
                 .border_color(theme::border())
                 .child(header)
                 .child(preview_box.w_full().h(px(200.)))
-                .child(rows)
-                .children(sum)
+                .child(column().children(first).children(second))
         }
     }
 }
