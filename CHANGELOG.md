@@ -12,6 +12,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - Koguma's Trash icon in the sidebar shows when the trash has something in it, including files trashed from other apps or on a removable drive. Empty Trash is greyed out while the trash is empty.
 - Koguma's details pane can show a file's checksum. Click Compute SHA-256, or paste the value a download page lists to compare: Koguma reads its type (MD5, SHA-1, SHA-256 or SHA-512) from its length, hashes the file, and says whether they match. Big files hash in the background with progress, and moving to another file cancels. Copy puts the value on the clipboard.
 - Koguma lists this session's recent file operations. Click the history button at the right end of the status bar to see what was copied, moved, renamed, trashed or deleted, when, and how much. The newest operation that can be undone has an Undo button, and a running one shows its progress with Cancel.
+- Koguma can filter a folder by type, size, and date modified. The funnel button in the toolbar shows a row of filters: pick several types at once (each shows how many the folder holds), a size, or a date preset or range from a calendar. They combine with typing to filter and with searches, show how many items are left, and reset when you open another folder.
 
 ### Changed
 

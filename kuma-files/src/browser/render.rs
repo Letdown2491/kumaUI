@@ -726,6 +726,7 @@ impl Render for Browser {
                             } else {
                                 self.path_crumbs(cx)
                             })
+                            .child(self.filter_button(cx))
                             .child(
                                 div()
                                     .id("view-list")
@@ -932,6 +933,7 @@ impl Render for Browser {
                                 )
                         }),
                     )
+                    .children(self.filter_row(cx))
                     .children(self.snapshot_banner(cx))
                     .child({
                         // list flows as rows under sortable headers, icons
@@ -947,7 +949,8 @@ impl Render for Browser {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .track_scroll(&self.list_scroll);
+                            .track_scroll(&self.list_scroll)
+                            .children(self.filter_empty_state(cx));
                         let clear_on_click = cx.listener(
                             |this, event: &ClickEvent, _, cx| {
                                 if event.click_count() >= 2 {
@@ -2020,6 +2023,7 @@ impl Browser {
             .hover(|this| this.text_color(theme::text()))
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.active = ix;
+                this.clear_filters();
                 this.refresh_if_stale();
                 this.save_state(cx);
                 cx.notify();

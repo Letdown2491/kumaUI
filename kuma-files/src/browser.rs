@@ -46,6 +46,7 @@ mod archive;
 mod checksum;
 mod connect;
 mod drag;
+mod filters;
 mod history;
 mod inspector;
 mod keys;
@@ -68,6 +69,7 @@ use archive::*;
 use checksum::*;
 use connect::*;
 use drag::*;
+use filters::*;
 use history::*;
 use inspector::*;
 use markdown::*;
@@ -275,7 +277,7 @@ pub(crate) struct Browser {
     /// `visible_indices`.
     visible_cache: std::cell::RefCell<Option<(
         std::sync::Arc<Vec<Entry>>,
-        String,
+        (String, Filters),
         std::sync::Arc<Vec<usize>>,
     )>>,
     /// Monotonic counter stamped on each background rescan request:
@@ -469,6 +471,11 @@ pub(crate) struct Browser {
     snapshots: crate::snapshots::KumaSnapshots,
     /// Current-name filter, typed straight into the listing.
     filter: String,
+    /// The type, size, and date filters (#120), the chip row's
+    /// visibility, and which chip's menu is open.
+    filters: Filters,
+    filter_bar: bool,
+    filter_menu: Option<FilterMenu>,
     /// Where the icon-grid rubber band started and now sits, in window
     /// coordinates, plus the grid's own bounds for local conversion.
     rubber_origin: Option<Point<Pixels>>,
@@ -616,6 +623,9 @@ impl Browser {
             watched: None,
             snapshots: crate::snapshots::KumaSnapshots::discover(),
             filter: String::new(),
+            filters: Filters::default(),
+            filter_bar: false,
+            filter_menu: None,
             rubber_origin: None,
             rubber_current: None,
             rubber_bounds: None,
@@ -897,7 +907,10 @@ impl Browser {
         // a new folder reads from its top; the handle persists across
         // renders, so the stale offset must go explicitly
         self.reset_list_scroll();
-        // the filter survives navigation; search the new tree too
+        // the type, size, and date filters belong to the folder they
+        // were set in; the name filter survives navigation, so search
+        // the new tree too
+        self.clear_filters();
         self.filter_changed(cx);
         self.save_state(cx);
         cx.notify();
@@ -919,6 +932,7 @@ impl Browser {
         let count = self.tabs.len() as isize;
         let next = (self.active as isize + step).rem_euclid(count);
         self.active = next as usize;
+        self.clear_filters();
         // the incoming tab may owe its hidden-toggle reload
         self.refresh_if_stale();
         // the incoming tab needs its own deep rows for a live filter
@@ -939,6 +953,7 @@ impl Browser {
         tab.sort_asc = current.sort_asc;
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
+        self.clear_filters();
         self.tabs.last_mut().unwrap().reload(self.show_hidden);
         self.reset_list_scroll();
         self.status.clear();
@@ -961,6 +976,7 @@ impl Browser {
         tab.sort_asc = current.sort_asc;
         self.tabs.push(tab);
         self.active = self.tabs.len() - 1;
+        self.clear_filters();
         self.tabs.last_mut().unwrap().reload(self.show_hidden);
         self.reset_list_scroll();
         self.save_state(cx);
@@ -968,6 +984,10 @@ impl Browser {
     }
 
     fn close_tab(&mut self, ix: usize, cx: &mut Context<Self>) {
+        // the listing on show changes only when the active tab closes
+        if ix == self.active {
+            self.clear_filters();
+        }
         if self.tabs.len() == 1 {
             // the last tab becomes a fresh home tab rather than closing
             let home = dirs::home_dir().unwrap_or_else(|| PathBuf::from("."));

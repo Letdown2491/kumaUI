@@ -267,12 +267,22 @@ impl Browser {
         let mut cache = self.visible_cache.borrow_mut();
         if let Some((cached_entries, cached_filter, cached)) = cache.as_ref()
             && std::sync::Arc::ptr_eq(cached_entries, &entries)
-            && *cached_filter == self.filter
+            && cached_filter.0 == self.filter
+            && cached_filter.1 == self.filters
         {
             return cached.clone();
         }
-        let list = std::sync::Arc::new(self.score_visible_indices());
-        *cache = Some((entries, self.filter.clone(), list.clone()));
+        let mut list = self.score_visible_indices();
+        // the type, size, and date filters narrow whatever the name
+        // filter let through (#120)
+        if self.filters.is_active() {
+            let offset = local_offset();
+            let today = local_day(now_secs(), offset);
+            let tab = self.tab();
+            list.retain(|&ix| self.filters.matches(&tab.entries[ix], today, offset));
+        }
+        let list = std::sync::Arc::new(list);
+        *cache = Some((entries, (self.filter.clone(), self.filters.clone()), list.clone()));
         list
     }
 

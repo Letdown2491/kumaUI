@@ -336,6 +336,12 @@ impl Browser {
             return;
         }
 
+        if self.filter_menu.is_some() && keystroke.key == "escape" {
+            self.filter_menu = None;
+            cx.notify();
+            return;
+        }
+
         if self.history_open {
             if keystroke.key == "escape" {
                 self.history_open = false;

@@ -40,6 +40,9 @@ impl AssetSource for Assets {
             "icons/trash.svg" => Some(include_bytes!("../icons/trash.svg")),
             "icons/trash_full.svg" => Some(include_bytes!("../icons/trash_full.svg")),
             "icons/history.svg" => Some(include_bytes!("../icons/history.svg")),
+            "icons/filter.svg" => Some(include_bytes!("../icons/filter.svg")),
+            "icons/check.svg" => Some(include_bytes!("../icons/check.svg")),
+            "icons/chevron_left.svg" => Some(include_bytes!("../icons/chevron_left.svg")),
             // the titlebar's window controls: the family's set, the
             // platform's copy
             _ => return kuma_platform::titlebar::Assets.load(path),
