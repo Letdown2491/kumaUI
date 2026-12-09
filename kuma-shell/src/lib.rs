@@ -69,6 +69,7 @@ pub mod tray;
 pub mod tray_menu;
 pub mod typing;
 pub mod uevent;
+pub mod firmware;
 pub mod updates;
 pub mod updates_panel;
 pub mod wallpaper;

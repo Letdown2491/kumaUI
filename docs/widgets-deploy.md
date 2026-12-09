@@ -21,11 +21,11 @@ their copy, installs the widget again, and adds it back to the bar.
 This widget is part of the shell. It appears only if the `kuma` command is
 available.
 
-**Checking:** at startup and every 4 hours, the shell runs `kuma upgrade --check --json` for kumaOS releases and `kuma update --check --json` for Fedora updates. Neither should need a password, and neither changes anything. The widget shows how many packages have updates, and is highlighted if a new release is out or any updates are for security. When kuma says the computer has no published release to follow (no desktop), the panel shows Fedora updates alone.
+**Checking:** at startup and every 4 hours, the shell runs `kuma upgrade --check --json` for kumaOS releases and `kuma update --check --json` for Fedora updates. Neither should need a password, and neither changes anything. The widget shows how many packages have updates, and is highlighted if a new release is out or any updates are for security. When kuma says the computer has no published release to follow (no desktop), the panel shows Fedora updates alone. With the same checks, the shell asks fwupd over D-Bus (`org.freedesktop.fwupd`) for its updatable devices and their upgrades, and counts them in the widget.
 
-**Installing:** the panel has a button for each. Install runs `pkexec kuma upgrade --yes --json`, and Update runs `pkexec kuma update --yes --json`. The shell's password prompt asks for a password, and the panel shows the progress. On a computer that uses the published image, Update first warns that the build moves the computer off it. The panel offers Restart now only when kuma's closing document says `staged: true`. When kuma fails, the panel shows the `error` from its document.
+**Installing:** the panel has a button for each. Install runs `pkexec kuma upgrade --yes --json`, and Update runs `pkexec kuma update --yes --json`. The shell's password prompt asks for a password, and the panel shows the progress. On a computer that uses the published image, Update first warns that the build moves the computer off it. The panel offers Restart now only when kuma's closing document says `staged: true`. When kuma fails, the panel shows the `error` from its document. A firmware Install, after a warning that firmware can't be rolled back, runs `pkexec fwupdmgr update <device-id> --json --no-reboot-check --no-unreported-check --no-metadata-check`, one device at a time; a failure shows fwupd's own message.
 
-kumaOS needs to provide three things:
+kumaOS needs to provide three things (and fwupd, which it ships, for the firmware section):
 
 - A polkit rule that lets `kuma update` and `kuma upgrade` run as root after asking for a password. pkexec's default rule is enough. A `com.kuma.update` action would also allow a clearer message.
 - `kuma update` has to use the same system settings as root as it does for the check (`source: machine`).

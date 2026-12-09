@@ -5,6 +5,8 @@
 //! reports, and builds them in. Building Fedora updates moves a
 //! computer off the published image, so on such a computer the panel
 //! asks first. A restart is offered only when something was staged.
+//! **Firmware** lists fwupd's offers per device and installs one at a
+//! time, after a warning that firmware can't be rolled back (#187).
 
 use kuma_platform::design;
 use std::time::Instant;
@@ -16,6 +18,7 @@ use gpui::{
 
 use crate::panel::PanelGeometry;
 use crate::panel_kit as kit;
+use crate::firmware::{DeviceKind, FirmwareUpdate, InstallOutcome};
 use crate::updates::{
     ApplyOutcome, Job, Lane, PackageUpdate, ReleaseCheck, ReleaseStatus, UpdatesState,
 };
@@ -36,6 +39,8 @@ pub struct UpdatesPanelView {
     /// The warning before Fedora updates move this computer off the
     /// published image is open.
     confirming: bool,
+    /// The device whose firmware install is being confirmed.
+    confirming_firmware: Option<String>,
 }
 
 impl UpdatesPanelView {
@@ -49,6 +54,7 @@ impl UpdatesPanelView {
             geometry,
             state,
             confirming: false,
+            confirming_firmware: None,
         }
     }
 }
@@ -86,6 +92,7 @@ impl Render for UpdatesPanelView {
             content = content.child(self.release_section(state, busy));
         }
         content = content.child(self.fedora_section(state, busy, &this));
+        content = content.children(self.firmware_section(state, &this));
         if state.reboot_refused {
             content = content.child(
                 div()
@@ -431,6 +438,351 @@ impl UpdatesPanelView {
                         None,
                         kit::ButtonVariant::Primary,
                         build,
+                    )),
+            )
+    }
+
+    /// The Firmware section: hidden where fwupd updates nothing, and
+    /// before its first answer unless that answer failed.
+    fn firmware_section(&self, state: &UpdatesState, this: &WeakEntity<Self>) -> Option<Div> {
+        let list = state.firmware.as_ref();
+        if list.is_none_or(|list| list.devices.is_empty()) && state.firmware_error.is_none() {
+            return None;
+        }
+        let count = state.firmware_count();
+        let waiting = state.firmware_waiting();
+        let aside = if let Some(id) = &state.firmware_installing {
+            let ix = list
+                .and_then(|list| list.updates.iter().position(|u| &u.device_id == id))
+                .map_or(1, |ix| ix + 1);
+            Some(format!("installing {ix} of {}", count.max(1)))
+        } else if count > 0 {
+            let mut text = if count == 1 { "1 update".to_string() } else { format!("{count} updates") };
+            if state.firmware_error.is_some()
+                && let Some(at) = state.firmware_checked
+            {
+                text = format!("{text}, as of {}", ago(at, Instant::now()));
+            }
+            Some(text)
+        } else {
+            None
+        };
+        let mut section = section("icons/cpu.svg", "Firmware", aside);
+
+        if let Some(err) = &state.firmware_error {
+            let kept = if list.is_some_and(|list| !list.updates.is_empty()) {
+                " Showing what it listed before."
+            } else {
+                ""
+            };
+            section = section.child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        gpui::svg()
+                            .path("icons/alert.svg")
+                            .size(px(14.))
+                            .flex_none()
+                            .mt(px(1.5))
+                            .text_color(rgb(crate::theme::URGENT)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(design::TEXT_SMALL))
+                            .text_color(rgb(crate::theme::URGENT))
+                            .child(SharedString::from(format!("Couldn't check firmware: {err}.{kept}"))),
+                    ),
+            );
+        } else if let Some(stale) = list.and_then(|list| list.stale.clone()) {
+            section = section.child(line(stale));
+        }
+
+        if !waiting.is_empty() {
+            let names = waiting.join(", ");
+            let installed = match &state.firmware_outcome {
+                Some((name, InstallOutcome::Installed)) if waiting.contains(name) => {
+                    format!("{name} is installed")
+                }
+                _ if waiting.len() == 1 => format!("{names} is installed"),
+                _ => "Firmware is installed".to_string(),
+            };
+            section = section.child(
+                boxed()
+                    .child(status(
+                        Some("icons/circle-check.svg"),
+                        installed,
+                        if waiting.len() == 1 {
+                            "It takes effect when you restart.".to_string()
+                        } else {
+                            format!("{names} take effect when you restart.")
+                        },
+                    ))
+                    .child(action_row(self.restart_button("restart-firmware"))),
+            );
+        }
+
+        let updates = list.map(|list| list.updates.clone()).unwrap_or_default();
+        if updates.is_empty() && state.firmware_error.is_none() {
+            if waiting.is_empty() {
+                let devices = list.map(|list| list.devices.clone()).unwrap_or_default();
+                let summary = match devices.len() {
+                    1 => format!("{} is up to date.", devices[0]),
+                    n => format!("{n} devices are up to date."),
+                };
+                section = section.child(boxed().child(status(
+                    Some("icons/circle-check.svg"),
+                    "Firmware is current",
+                    summary,
+                )));
+            }
+        } else {
+            let failed_check = state.firmware_error.is_some();
+            let mut rows = div().flex().flex_col().gap(px(4.)).when(failed_check, |el| el.opacity(0.6));
+            for (ix, update) in updates.iter().enumerate() {
+                rows = rows.child(self.firmware_row(ix, update, state, failed_check, this));
+                if state.firmware_installing.as_deref() == Some(update.device_id.as_str()) {
+                    let progress = match state.firmware_progress {
+                        Some(percent) => format!("Writing to the device · {percent}%. Don't turn the computer off."),
+                        None => "Starting the install. Don't turn the computer off.".to_string(),
+                    };
+                    let fraction = state.firmware_progress.unwrap_or(0) as f32 / 100.;
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.))
+                            .pl(px(42.))
+                            .child(
+                                div()
+                                    .h(px(4.))
+                                    .rounded(px(2.))
+                                    .bg(rgb(crate::theme::current().surface))
+                                    .child(
+                                        div()
+                                            .h(px(4.))
+                                            .rounded(px(2.))
+                                            .w(gpui::relative(fraction))
+                                            .bg(rgb(crate::theme::current().accent)),
+                                    ),
+                            )
+                            .child(line(progress)),
+                    );
+                }
+                if self.confirming_firmware.as_deref() == Some(update.device_id.as_str()) {
+                    rows = rows.child(self.firmware_confirm(update, this));
+                }
+            }
+            section = section.child(rows);
+            if failed_check {
+                let updates_state = self.state.clone();
+                section = section.child(action_row(kit::button(
+                    "firmware-check-again",
+                    "Check again",
+                    Some("icons/refresh.svg"),
+                    kit::ButtonVariant::Ghost,
+                    move |_, _, cx| updates_state.update(cx, |state, cx| state.check_firmware(cx)),
+                )));
+            } else {
+                section = section.child(note_line(
+                    "Firmware is written to the device itself, so unlike kumaOS it can't be rolled \
+                     back by restarting into the old version. Keep a laptop plugged in while it installs.",
+                ));
+            }
+        }
+        if updates.is_empty() && state.firmware_error.is_some() {
+            let updates_state = self.state.clone();
+            section = section.child(action_row(kit::button(
+                "firmware-check-again",
+                "Check again",
+                Some("icons/refresh.svg"),
+                kit::ButtonVariant::Ghost,
+                move |_, _, cx| updates_state.update(cx, |state, cx| state.check_firmware(cx)),
+            )));
+        }
+
+        match &state.firmware_outcome {
+            Some((name, InstallOutcome::Failed(err))) => {
+                section = section.child(
+                    boxed()
+                        .child(
+                            div()
+                                .text_size(px(design::TEXT_HEADING))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(crate::theme::URGENT))
+                                .child(SharedString::from(format!("{name}'s firmware didn't install"))),
+                        )
+                        .child(error_text(err.clone())),
+                );
+            }
+            Some((_, InstallOutcome::Cancelled)) => {
+                section = section.child(line("Cancelled. Nothing was changed."));
+            }
+            Some((name, InstallOutcome::Installed)) if !waiting.contains(name) => {
+                section = section.child(line(format!("{name}'s new firmware is installed and in use.")));
+            }
+            _ => {}
+        }
+        Some(section)
+    }
+
+    /// One device: its icon, name, and versions, and its own Install.
+    fn firmware_row(
+        &self,
+        ix: usize,
+        update: &FirmwareUpdate,
+        state: &UpdatesState,
+        failed_check: bool,
+        this: &WeakEntity<Self>,
+    ) -> Div {
+        let theme = crate::theme::current();
+        let icon = match update.kind {
+            DeviceKind::Storage => "icons/drive.svg",
+            DeviceKind::System => "icons/shield.svg",
+            DeviceKind::Other => "icons/cpu.svg",
+        };
+        let installing = state.firmware_installing.as_deref();
+        let action: AnyElement = if installing == Some(update.device_id.as_str()) {
+            div().into_any_element()
+        } else if installing.is_some() {
+            line("Waiting").flex_none().into_any_element()
+        } else if failed_check || self.confirming_firmware.is_some() {
+            div().into_any_element()
+        } else {
+            let confirm_id = update.device_id.clone();
+            let view = this.clone();
+            kit::button(
+                SharedString::from(format!("firmware-install-{ix}")),
+                "Install",
+                None,
+                kit::ButtonVariant::Ghost,
+                move |_, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.confirming_firmware = Some(confirm_id.clone());
+                        cx.notify();
+                    });
+                },
+            )
+            .into_any_element()
+        };
+        let mut detail = format!("{} → {}", update.current, update.new);
+        if update.needs_restart {
+            detail.push_str(" · applied when you restart");
+        }
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .py(px(4.))
+            .child(
+                div()
+                    .flex_none()
+                    .size(px(32.))
+                    .rounded(px(8.))
+                    .bg(rgb(theme.surface))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(gpui::svg().path(icon).size(px(16.)).text_color(rgb(theme.text_dim))),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(design::TEXT_BODY))
+                            .text_color(rgb(theme.text))
+                            .child(SharedString::from(update.name.clone())),
+                    )
+                    .child(line(detail).truncate()),
+            )
+            .child(action)
+    }
+
+    /// The question before a firmware install: it can't be undone.
+    fn firmware_confirm(&self, update: &FirmwareUpdate, this: &WeakEntity<Self>) -> Div {
+        let source = match &update.vendor {
+            Some(vendor) => format!(
+                "Version {} → {}, from {vendor} through the Linux Vendor Firmware Service.",
+                update.current, update.new
+            ),
+            None => format!("Version {} → {}.", update.current, update.new),
+        };
+        let cancel = {
+            let view = this.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.confirming_firmware = None;
+                    cx.notify();
+                });
+            }
+        };
+        let install = {
+            let view = this.clone();
+            let updates = self.state.clone();
+            let update = update.clone();
+            move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
+                let _ = view.update(cx, |this, cx| {
+                    this.confirming_firmware = None;
+                    cx.notify();
+                });
+                updates.update(cx, |state, cx| state.install_firmware(update.clone(), cx));
+            }
+        };
+        let warning = crate::theme::WARNING;
+        boxed()
+            .child(title(format!("Install firmware on the {}?", update.name)))
+            .child(line(source))
+            .child(
+                div()
+                    .flex()
+                    .items_start()
+                    .gap_2()
+                    .child(
+                        gpui::svg()
+                            .path("icons/alert.svg")
+                            .size(px(14.))
+                            .flex_none()
+                            .mt(px(1.5))
+                            .text_color(rgb(warning)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(design::TEXT_SMALL))
+                            .text_color(rgb(warning))
+                            .child(
+                                "This can't be undone. Don't turn the computer off until it finishes. \
+                                 You'll be asked for your password.",
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(kit::button(
+                        "firmware-cancel",
+                        "Cancel",
+                        None,
+                        kit::ButtonVariant::Ghost,
+                        cancel,
+                    ))
+                    .child(kit::button(
+                        "firmware-confirm",
+                        "Install firmware",
+                        Some("icons/updates.svg"),
+                        kit::ButtonVariant::Primary,
+                        install,
                     )),
             )
     }
