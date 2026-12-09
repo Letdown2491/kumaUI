@@ -695,9 +695,17 @@ fn parse_release(doc: &serde_json::Value) -> Result<ReleaseCheck, String> {
     let status = match json.status.as_str() {
         "current" => ReleaseStatus::Current,
         "behind" => ReleaseStatus::Behind,
-        // anything newer kuma adds is a reason to say "can't tell", the
-        // one verdict that claims nothing
-        _ => ReleaseStatus::Unknown,
+        // kuma says "unknown" when it can't compare images, as on a
+        // computer built here, even while it names both versions; the
+        // versions then decide, and anything else claims nothing
+        _ => match (json.running.version.as_deref(), json.release.version.as_deref()) {
+            (Some(running), Some(latest)) => match (version_parts(running), version_parts(latest)) {
+                (Some(running), Some(latest)) if latest > running => ReleaseStatus::Behind,
+                (Some(running), Some(latest)) if latest == running => ReleaseStatus::Current,
+                _ => ReleaseStatus::Unknown,
+            },
+            _ => ReleaseStatus::Unknown,
+        },
     };
     Ok(ReleaseCheck {
         lane,
@@ -705,6 +713,12 @@ fn parse_release(doc: &serde_json::Value) -> Result<ReleaseCheck, String> {
         running: json.running.version,
         latest: json.release.version,
     })
+}
+
+/// A kumaOS version as numbers ("45.12.0" is [45, 12, 0]), or None when
+/// any part is not a number.
+fn version_parts(version: &str) -> Option<Vec<u64>> {
+    version.split('.').map(|part| part.parse().ok()).collect()
 }
 
 /// Run one action under `pkexec` and the generous timeout. Its step
@@ -1171,6 +1185,20 @@ mod tests {
             release_answer(&doc(r#"{"lane":"fetch","status":"current"}"#)),
             Ok(ReleaseAnswer::Checked(_))
         ));
+        // kuma 45.12.0 on a computer built here: "unknown", yet both
+        // versions are named, and they say a release is out (live)
+        let named = r#"{"actions":[{"cmd":"kuma upgrade --yes","rel":"upgrade","why":"x"}],"check":true,
+            "current":false,"lane":"delta","ok":true,"origin":"ghcr.io/letdown2491/kuma:niri",
+            "release":{"digest":"sha256:bea8","version":"45.12.0"},
+            "running":{"digest":"sha256:1925","version":"45.11.0"},"status":"unknown"}"#;
+        assert_eq!(parse_release(&doc(named)).unwrap().status, ReleaseStatus::Behind);
+        let same = named.replace("45.11.0", "45.12.0");
+        assert_eq!(parse_release(&doc(&same)).unwrap().status, ReleaseStatus::Current);
+        // 45.9.0 is older than 45.10.0, by number, not by text
+        let older = named.replace("45.11.0", "45.9.0");
+        assert_eq!(parse_release(&doc(&older)).unwrap().status, ReleaseStatus::Behind);
+        let odd = named.replace("45.11.0", "45.11.0-dev");
+        assert_eq!(parse_release(&doc(&odd)).unwrap().status, ReleaseStatus::Unknown);
         // a verdict this shell does not know claims nothing
         let newer = r#"{"lane":"fetch","status":"sideways"}"#;
         assert_eq!(parse_release(&doc(newer)).unwrap().status, ReleaseStatus::Unknown);

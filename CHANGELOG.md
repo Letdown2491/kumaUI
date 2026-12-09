@@ -20,6 +20,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - In Koguma, Ctrl+Z undoes a whole operation, such as every file of a paste, instead of one file at a time. Pressing it again goes further back, rather than redoing what was just undone.
 - Koguma's code is split into smaller parts. Its file browser was one file of over 18,000 lines, and each area, such as file operations, Quick Look, and the sidebar, now has a file of its own. Nothing changes in how Koguma works.
 
+### Fixed
+
+- Kuma Updates now shows a new kumaOS release on a computer that builds its own system. kuma can't compare the images there, so it called the release unknown and the widget stayed hidden, even though kuma named both versions. The shell now compares the versions.
+
 ## v0.15.0 (2026-12-08)
 
 kuma-shell 0.15.0
