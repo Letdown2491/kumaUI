@@ -150,7 +150,7 @@ Higuma works with any shell. It has tabs, smooth scrolling, clickable links, and
 
 You can also select text and middle-click to paste it, or right-click to copy and paste. Right-click a link to open it or copy it. For a file or folder, Copy path copies its path. Drop files or folders onto the window to type their paths, quoted so the shell reads each as one word.
 
-With [shell integration](docs/handoffs/kumaos-term-shell-integration.md), Higuma can also jump between prompts and show a program's status on its tab. It supports the kitty keyboard protocol and notifications from programs. If a program tries to change your clipboard, Higuma shows you the text and asks first. Closing a tab or the window while a program such as an editor or ssh is still running asks first too. When a program rings the bell in a tab you can't see, the tab gets a blue dot until you open it, and an unfocused window is marked urgent in niri.
+With [shell integration](docs/handoffs/kumaos-term-shell-integration.md), Higuma can also jump between prompts and show a program's status on its tab. It supports the kitty keyboard protocol and notifications from programs. If a program tries to change your clipboard, Higuma shows you the text and asks first. Closing a tab or the window while a program such as an editor or ssh is still running asks first too. When a program rings the bell in a tab you can't see, the tab gets a dot until you open it, and an unfocused window is marked urgent in niri.
 
 `kuma-term -e <command>` runs a command instead of your shell, and closes when it ends. Programs can check for `KUMA_TERM=1` to see that they are running in Higuma.
 

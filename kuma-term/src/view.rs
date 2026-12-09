@@ -1904,7 +1904,7 @@ fn status_dot(records: &[StatusRecord], theme: &Theme) -> Option<crate::palette:
 }
 
 /// The dot on a tab: a program's own status first, since it says more,
-/// then the bell, in the theme's blue (#207).
+/// then the bell, in the theme's color 4 (blue in most themes) (#207).
 fn tab_dot(records: &[StatusRecord], bell: bool, theme: &Theme) -> Option<crate::palette::Rgb8> {
     status_dot(records, theme).or(bell.then_some(theme.named[4]))
 }
@@ -4704,6 +4704,34 @@ mod tests {
             view.switch_tab(0, cx);
             assert!(!view.tabs[0].bell, "opening the tab kept the mark");
         });
+    }
+
+    #[test]
+    fn a_real_bell_reaches_a_background_tab() {
+        if std::env::var("KUMA_TERM_SKIP_PTY_TEST").is_ok() {
+            return;
+        }
+        let _env = crate::PTY_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        // every tab rings a second after it starts
+        unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 1; printf '\\a'; sleep 300") };
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
+        // the second tab comes to the front before the first one rings
+        window.update(|view, _, cx| view.spawn_tab(cx));
+        drop(_env);
+        let mut marked = false;
+        for _ in 0..60 {
+            app.run_until_parked();
+            marked = window.update(|view, _, _| view.tabs[0].bell);
+            if marked {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        assert!(marked, "the first tab's bell never marked it");
     }
 
     #[test]
