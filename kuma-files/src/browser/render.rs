@@ -935,7 +935,23 @@ impl Render for Browser {
                     )
                     .children(self.filter_row(cx))
                     .children(self.snapshot_banner(cx))
-                    .child({
+                    // the listing, with the side details pane beside it:
+                    // the pane sits under the tab bar and toolbar, the
+                    // way the bottom dock sits under the listing
+                    .child(
+                        div()
+                            .flex()
+                            .flex_1()
+                            .min_h_0()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .min_h_0()
+                                    .child({
                         // list flows as rows under sortable headers, icons
                         // as a wrapping grid. Empty space is a dedicated
                         // sibling spacer, never a handler on this ancestor:
@@ -1159,7 +1175,14 @@ impl Render for Browser {
                                     }))
                             }
                         }
-                    })
+                    }),
+                            )
+                            .child(if show_panel && !inspector_docked_bottom {
+                                self.inspector_panel(false, cx)
+                            } else {
+                                div()
+                            }),
+                    )
                     .child(if show_panel && inspector_docked_bottom {
                         self.inspector_panel(true, cx)
                     } else {
@@ -1220,11 +1243,6 @@ impl Render for Browser {
                             .child(self.history_button(cx)),
                     ),
             )
-            .child(if show_panel && !inspector_docked_bottom {
-                self.inspector_panel(false, cx)
-            } else {
-                div()
-            })
             // overlays paint last so they land on top of the listing:
             // gpui paints children in tree order and absolute position
             // does not lift an element above later siblings

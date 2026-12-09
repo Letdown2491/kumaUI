@@ -22,6 +22,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ### Fixed
 
+- Koguma's details pane on the right now sits beside the files, under the tab bar and toolbar. It used to run the full height of the window and squeeze them, cutting off the path.
 - Kuma Updates now shows a new kumaOS release on a computer that builds its own system. kuma can't compare the images there, so it called the release unknown and the widget stayed hidden, even though kuma named both versions. The shell now compares the versions.
 
 ## v0.15.0 (2026-12-08)
