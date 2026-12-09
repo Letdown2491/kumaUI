@@ -309,6 +309,9 @@ pub struct TerminalView {
     /// niri was already asked to mark this window urgent since it was
     /// last focused, so later bells do not ask again (#207).
     attention_asked: bool,
+    /// The title the window was last given, so it is set only when it
+    /// changes.
+    window_title: String,
     /// Where to show the "Ctrl+click to open" hint, window coordinates:
     /// set where the pointer first came over a link without Ctrl held,
     /// cleared when it leaves the link (#203).
@@ -499,6 +502,7 @@ impl TerminalView {
             menu_at: None,
             menu_link: None,
             attention_asked: false,
+            window_title: String::new(),
             link_tip: None,
             cols: 80,
             lines: 24,
@@ -2257,6 +2261,16 @@ fn clipboard_preview(text: &str) -> String {
 
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // the window is named after its active tab, so the dock's
+        // window menu and the shell's switcher can tell terminals apart
+        if let Some(tab) = self.tabs.get(self.active) {
+            let home = std::env::var("HOME").ok();
+            let title = window_title(tab.title.as_deref(), tab.cwd.as_deref(), home.as_deref());
+            if title != self.window_title {
+                window.set_window_title(&title);
+                self.window_title = title;
+            }
+        }
         // the tab bar exists only while more than one session is open;
         // its height comes out of the grid's viewport, so opening the
         // first tab reflows the grid like a window resize would
@@ -3533,6 +3547,22 @@ fn paint_row(
             }
             Underline::None | Underline::Straight | Underline::Curly => {},
         }
+    }
+}
+
+/// A window's title: the title the shell set, else its folder with the
+/// home folder as `~`, else the app's name.
+fn window_title(title: Option<&str>, cwd: Option<&str>, home: Option<&str>) -> String {
+    if let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) {
+        return title.to_string();
+    }
+    let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) else {
+        return "Higuma".to_string();
+    };
+    match home.and_then(|home| cwd.strip_prefix(home)) {
+        Some("") => "~".to_string(),
+        Some(rest) if rest.starts_with('/') => format!("~{rest}"),
+        _ => cwd.to_string(),
     }
 }
 
@@ -4874,5 +4904,16 @@ mod tests {
         assert_eq!(link_copy_label("file:///home/me/notes.txt"), "Copy path");
         assert_eq!(link_copy_text("https://example.com/a%20b"), "https://example.com/a%20b");
         assert_eq!(link_copy_label("https://example.com"), "Copy link");
+    }
+
+    #[test]
+    fn the_window_is_named_after_its_tab() {
+        let home = Some("/home/ann");
+        assert_eq!(window_title(Some("nvim notes.md"), Some("/home/ann"), home), "nvim notes.md");
+        assert_eq!(window_title(Some("  "), Some("/home/ann/src"), home), "~/src", "a blank title falls back");
+        assert_eq!(window_title(None, Some("/home/ann"), home), "~");
+        assert_eq!(window_title(None, Some("/home/annie"), home), "/home/annie", "only the home folder itself");
+        assert_eq!(window_title(None, Some("/etc"), home), "/etc");
+        assert_eq!(window_title(None, None, home), "Higuma");
     }
 }

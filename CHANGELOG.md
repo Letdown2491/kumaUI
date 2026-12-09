@@ -18,6 +18,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ### Changed
 
+- Higuma's window is named after its active tab: the title your shell sets, such as the running program, or else the folder it is in. The dock's window menu, niri, and the app switcher can now tell terminals apart, where every window used to be called Higuma.
 - In Koguma, Ctrl+Z undoes a whole operation, such as every file of a paste, instead of one file at a time. Pressing it again goes further back, rather than redoing what was just undone.
 - Koguma's code is split into smaller parts. Its file browser was one file of over 18,000 lines, and each area, such as file operations, Quick Look, and the sidebar, now has a file of its own. Nothing changes in how Koguma works.
 
