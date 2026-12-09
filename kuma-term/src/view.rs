@@ -666,7 +666,11 @@ impl TerminalView {
         let Some(tab) = self.tabs.get(index) else { return };
         match tab.engine.foreground_program() {
             Some(program) => {
-                self.close_ask = Some(CloseAsk::Tab { id: tab.id, program });
+                // a tab other than the one in view is named, so the
+                // question says which tab it means
+                let name = (index != self.active)
+                    .then(|| tab.title.clone().unwrap_or_else(|| "shell".to_string()));
+                self.close_ask = Some(CloseAsk::Tab { id: tab.id, program, name });
                 cx.notify();
             }
             None => self.close_tab(index, window, cx),
@@ -1984,24 +1988,31 @@ fn context_menu(
 /// A close the person must confirm because a program still runs (#204).
 #[derive(Clone, Debug, PartialEq)]
 enum CloseAsk {
-    /// One tab, by its session id, and what runs in it.
-    Tab { id: u64, program: String },
+    /// One tab, by its session id, what runs in it, and its name when it
+    /// is not the tab in view.
+    Tab { id: u64, program: String, name: Option<String> },
     /// The whole window: what runs, one name per busy tab, and how many
     /// tabs the window has.
     Window { programs: Vec<String>, tabs: usize },
 }
 
 /// The question and the detail line for a pending close.
-fn close_question(ask: &CloseAsk) -> (&'static str, String) {
+fn close_question(ask: &CloseAsk) -> (String, String) {
     match ask {
-        CloseAsk::Tab { program, .. } => ("Close this tab?", format!("{program} is still running.")),
+        CloseAsk::Tab { program, name, .. } => {
+            let question = match name {
+                Some(name) => format!("Close the tab \u{201c}{name}\u{201d}?"),
+                None => "Close this tab?".to_string(),
+            };
+            (question, format!("{program} is still running."))
+        }
         CloseAsk::Window { programs, tabs } => {
             let detail = match programs.as_slice() {
                 [one] if *tabs == 1 => format!("{one} is still running."),
                 [one] => format!("{one} is still running in a tab."),
                 many => format!("Programs are still running in {} tabs.", many.len()),
             };
-            ("Close this window?", detail)
+            ("Close this window?".to_string(), detail)
         }
     }
 }
@@ -4507,12 +4518,14 @@ mod tests {
 
     #[test]
     fn the_close_question_names_what_runs() {
-        let tab = CloseAsk::Tab { id: 1, program: "vim".into() };
-        assert_eq!(close_question(&tab), ("Close this tab?", "vim is still running.".into()));
+        let tab = CloseAsk::Tab { id: 1, program: "vim".into(), name: None };
+        assert_eq!(close_question(&tab), ("Close this tab?".into(), "vim is still running.".into()));
+        let other = CloseAsk::Tab { id: 2, program: "ssh".into(), name: Some("server".into()) };
+        assert_eq!(close_question(&other).0, "Close the tab \u{201c}server\u{201d}?");
         let alone = CloseAsk::Window { programs: vec!["ssh".into()], tabs: 1 };
         assert_eq!(close_question(&alone).1, "ssh is still running.");
         let one_of = CloseAsk::Window { programs: vec!["ssh".into()], tabs: 3 };
-        assert_eq!(close_question(&one_of), ("Close this window?", "ssh is still running in a tab.".into()));
+        assert_eq!(close_question(&one_of), ("Close this window?".into(), "ssh is still running in a tab.".into()));
         let many = CloseAsk::Window { programs: vec!["ssh".into(), "cargo".into()], tabs: 3 };
         assert_eq!(close_question(&many).1, "Programs are still running in 2 tabs.");
     }
@@ -4576,7 +4589,7 @@ mod tests {
         assert!(wait_for(&mut app, &mut window, Some("sleep")), "sleep never came to the front");
         window.update(|view, window, cx| {
             view.on_key(&close_chord(), window, cx);
-            assert!(matches!(&view.close_ask, Some(CloseAsk::Tab { program, .. }) if program == "sleep"));
+            assert!(matches!(&view.close_ask, Some(CloseAsk::Tab { program, name: None, .. }) if program == "sleep"));
             assert_eq!(view.tabs.len(), 1, "the tab closed without asking");
             // Escape keeps it, and the key never reaches the program
             view.on_key(&key("escape"), window, cx);
