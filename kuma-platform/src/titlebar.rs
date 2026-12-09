@@ -17,7 +17,7 @@ use std::{
 };
 
 use gpui::{
-    div, px, svg, Div, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Point,
+    div, px, svg, App, Div, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Point,
     Pixels, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Tiling, Window,
     WindowControls,
 };
@@ -153,6 +153,22 @@ pub fn bar(
     icons: TitlebarIcons,
     colors: TitlebarColors,
 ) -> Div {
+    bar_with_close(title, controls, icons, colors, None)
+}
+
+/// What the close button runs instead of closing the window at once,
+/// such as asking first. The handler closes the window itself when it
+/// should (`window.remove_window()`).
+pub type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
+
+/// The bar, with the close button running `on_close` when there is one.
+pub fn bar_with_close(
+    title: SharedString,
+    controls: WindowControls,
+    icons: TitlebarIcons,
+    colors: TitlebarColors,
+    on_close: Option<CloseHandler>,
+) -> Div {
     // Fn closures cannot carry mutable state, so the last press rides
     // a Cell shared by every drag region (double-click detection
     // reads and clears it wherever the press lands).
@@ -160,7 +176,7 @@ pub fn bar(
 
     let mut buttons = div().flex().h_full();
     for control in buttons_for(controls) {
-        buttons = buttons.child(button(control, &icons, colors));
+        buttons = buttons.child(button(control, &icons, colors, on_close.clone()));
     }
 
     div()
@@ -234,7 +250,12 @@ fn draggable<E: InteractiveElement>(check: &LastPress, zone: E) -> E {
     })
 }
 
-fn button(control: Control, icons: &TitlebarIcons, colors: TitlebarColors) -> Stateful<Div> {
+fn button(
+    control: Control,
+    icons: &TitlebarIcons,
+    colors: TitlebarColors,
+    on_close: Option<CloseHandler>,
+) -> Stateful<Div> {
     let (id, selector) = match control {
         Control::Minimize => ("kuma-titlebar-minimize", "kuma-titlebar-minimize"),
         Control::Maximize => ("kuma-titlebar-maximize", "kuma-titlebar-maximize"),
@@ -249,10 +270,13 @@ fn button(control: Control, icons: &TitlebarIcons, colors: TitlebarColors) -> St
         .items_center()
         .justify_center()
         .hover(|style| style.bg(colors.hover))
-        .on_click(move |_, window, _| match control {
+        .on_click(move |_, window, cx| match control {
             Control::Minimize => window.minimize_window(),
             Control::Maximize => window.zoom_window(),
-            Control::Close => window.remove_window(),
+            Control::Close => match &on_close {
+                Some(on_close) => on_close(window, cx),
+                None => window.remove_window(),
+            },
         })
         .child(
             // the tint must sit on the svg itself: a leaf element does

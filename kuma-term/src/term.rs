@@ -1233,6 +1233,35 @@ fn hash_color(hasher: &mut FxHasher, color: Color) {
     }
 }
 
+/// The program in front of the shell, by name (#204): the terminal's
+/// foreground process group, when it is not the shell's own. None at a
+/// prompt, or when the name cannot be read (the program just ended).
+pub fn running_program(
+    shell: i32,
+    foreground: i32,
+    name_of: impl Fn(i32) -> Option<String>,
+) -> Option<String> {
+    if foreground <= 0 || foreground == shell {
+        return None;
+    }
+    let name = name_of(foreground)?;
+    let name = name.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+impl Engine {
+    /// What runs in front of the shell, if anything (#204): asked
+    /// before a tab or window closes.
+    pub fn foreground_program(&self) -> Option<String> {
+        let shell = self.pty.as_ref()?.child().id() as i32;
+        use std::os::fd::AsRawFd;
+        let foreground = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
+        running_program(shell, foreground, |pid| {
+            std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()
+        })
+    }
+}
+
 impl Drop for Engine {
     fn drop(&mut self) {
         // The pty's drop sends SIGHUP and then blocks in wait() until
@@ -1433,6 +1462,22 @@ fn bakes_block(shape: CursorShape, visible: bool) -> bool {
 mod tests {
     use super::*;
     use alacritty_terminal::vte::ansi::Processor;
+
+    #[test]
+    fn only_a_program_in_front_of_the_shell_counts() {
+        let names = |pid: i32| match pid {
+            20 => Some("vim\n".to_string()),
+            30 => Some("  ".to_string()),
+            _ => None,
+        };
+        // at the prompt the shell's own group is in front
+        assert_eq!(running_program(10, 10, names), None);
+        assert_eq!(running_program(10, 20, names), Some("vim".to_string()));
+        // a group that already ended, an empty name, a failed read
+        assert_eq!(running_program(10, 40, names), None);
+        assert_eq!(running_program(10, 30, names), None);
+        assert_eq!(running_program(10, -1, names), None);
+    }
     use futures::StreamExt;
 
     /// A term wired to a dead channel: events are fire-and-forget in tests.

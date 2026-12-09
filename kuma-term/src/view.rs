@@ -321,6 +321,8 @@ pub struct TerminalView {
     /// keystroke or a deny timer belongs to, so a stale timer can
     /// never slam a newer card shut.
     clipboard_ask: Option<(u64, String)>,
+    /// A close waiting on the person because a program still runs (#204).
+    close_ask: Option<CloseAsk>,
     /// the monotonic stamp source for `clipboard_ask`
     clipboard_ask_seq: u64,
     /// where the current left-press started, to tell a ctrl+click (open
@@ -362,6 +364,12 @@ impl TerminalView {
     /// kuma-launch'd term runs the verb script instead of a shell.
     /// Tabs opened after that are plain shells.
     pub fn new(command: Option<Vec<String>>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        // niri closing the window (its close key, the overview) asks
+        // first while a program runs, like the title bar's button
+        let view = cx.entity().downgrade();
+        window.on_window_should_close(cx, move |window, cx| {
+            view.update(cx, |this, cx| this.window_may_close(window, cx)).unwrap_or(true)
+        });
         let theme = Theme::load();
         // the window surface must opt into alpha before anything paints,
         // and subpixel AA is wrong over a translucent background
@@ -490,6 +498,7 @@ impl TerminalView {
             selecting: false,
             hover: None,
             clipboard_ask: None,
+            close_ask: None,
             clipboard_ask_seq: 0,
             down_cell: None,
             row_shapes: FxHashMap::default(),
@@ -628,6 +637,10 @@ impl TerminalView {
         if index >= self.tabs.len() {
             return;
         }
+        let id = self.tabs[index].id;
+        if matches!(self.close_ask, Some(CloseAsk::Tab { id: asked, .. }) if asked == id) {
+            self.close_ask = None;
+        }
         if self.tabs.len() == 1 {
             window.remove_window();
             return;
@@ -645,6 +658,59 @@ impl TerminalView {
             self.active -= 1;
         }
         cx.notify();
+    }
+
+    /// Close a tab the person asked to close: first ask when a program
+    /// still runs in it (#204). The shell exiting closes without this.
+    fn request_close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(index) else { return };
+        match tab.engine.foreground_program() {
+            Some(program) => {
+                self.close_ask = Some(CloseAsk::Tab { id: tab.id, program });
+                cx.notify();
+            }
+            None => self.close_tab(index, window, cx),
+        }
+    }
+
+    /// The programs running in front of each tab's shell.
+    fn running_programs(&self) -> Vec<String> {
+        self.tabs.iter().filter_map(|tab| tab.engine.foreground_program()).collect()
+    }
+
+    /// Whether the window may close now; if a program runs, ask instead.
+    fn window_may_close(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let programs = self.running_programs();
+        if programs.is_empty() {
+            return true;
+        }
+        self.close_ask = Some(CloseAsk::Window { programs, tabs: self.tabs.len() });
+        cx.notify();
+        false
+    }
+
+    /// The title bar's close button: the same question as niri's close.
+    fn request_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.window_may_close(window, cx) {
+            window.remove_window();
+        }
+    }
+
+    /// The person's answer to a pending close.
+    fn answer_close(&mut self, close: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ask) = self.close_ask.take() else { return };
+        cx.notify();
+        if !close {
+            return;
+        }
+        match ask {
+            CloseAsk::Tab { id, .. } => {
+                if let Some(index) = self.tabs.iter().position(|tab| tab.id == id) {
+                    self.close_tab(index, window, cx);
+                }
+            }
+            CloseAsk::Window { .. } => window.remove_window(),
+        }
     }
 
     /// Focus a tab by index; a stale search resyncs on the way in.
@@ -1115,6 +1181,18 @@ impl TerminalView {
         // exactly what the platform handed the view
         log::debug!("key: {:?} modifiers {:?}", k.key, k.modifiers);
 
+        // a pending close eats the keyboard until answered: Enter or y
+        // closes, Escape or n keeps it open, anything else is swallowed
+        if self.close_ask.is_some() {
+            match k.key.as_str() {
+                "enter" | "y" => self.answer_close(true, window, cx),
+                "escape" | "n" => self.answer_close(false, window, cx),
+                _ => {}
+            }
+            cx.stop_propagation();
+            return;
+        }
+
         // the OSC 52 prompt eats the keyboard until answered: y allows,
         // n or escape denies, everything else is swallowed, not
         // forwarded, so the shell never reacts to a keystroke the user
@@ -1147,7 +1225,7 @@ impl TerminalView {
                 }
                 "w" => {
                     let tab = self.active;
-                    self.close_tab(tab, window, cx);
+                    self.request_close_tab(tab, window, cx);
                     cx.stop_propagation();
                     return;
                 }
@@ -1903,6 +1981,86 @@ fn context_menu(
         )
 }
 
+/// A close the person must confirm because a program still runs (#204).
+#[derive(Clone, Debug, PartialEq)]
+enum CloseAsk {
+    /// One tab, by its session id, and what runs in it.
+    Tab { id: u64, program: String },
+    /// The whole window: what runs, one name per busy tab, and how many
+    /// tabs the window has.
+    Window { programs: Vec<String>, tabs: usize },
+}
+
+/// The question and the detail line for a pending close.
+fn close_question(ask: &CloseAsk) -> (&'static str, String) {
+    match ask {
+        CloseAsk::Tab { program, .. } => ("Close this tab?", format!("{program} is still running.")),
+        CloseAsk::Window { programs, tabs } => {
+            let detail = match programs.as_slice() {
+                [one] if *tabs == 1 => format!("{one} is still running."),
+                [one] => format!("{one} is still running in a tab."),
+                many => format!("Programs are still running in {} tabs.", many.len()),
+            };
+            ("Close this window?", detail)
+        }
+    }
+}
+
+/// The close question: a card like the clipboard's, with Close and
+/// Cancel to click as well as the keys.
+fn close_prompt(ask: &CloseAsk, theme: &Theme, cx: &Context<TerminalView>) -> Div {
+    let mut bg = hsla_of(theme.background);
+    bg.a = 0.97;
+    let ink = hsla_of(theme.foreground);
+    let mut dim = ink;
+    dim.a *= 0.55;
+    let mut border = ink;
+    border.a *= 0.15;
+    let (question, detail) = close_question(ask);
+    let choice = |id: &'static str, label: &'static str, close: bool| {
+        div()
+            .id(id)
+            .px(px(10.))
+            .py(px(3.))
+            .rounded(px(5.))
+            .border_1()
+            .border_color(border)
+            .text_size(px(12.))
+            .text_color(ink)
+            .child(label)
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _: &gpui::MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.answer_close(close, window, cx);
+                }),
+            )
+    };
+    div()
+        .absolute()
+        .bottom(px(12.))
+        .right(px(12.))
+        .max_w(px(420.))
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .p(px(10.))
+        .rounded(px(6.))
+        .border_1()
+        .border_color(border)
+        .bg(bg)
+        .child(div().text_size(px(12.)).text_color(ink).child(question))
+        .child(div().text_size(px(12.)).text_color(dim).child(detail))
+        .child(
+            div()
+                .flex()
+                .gap(px(6.))
+                .justify_end()
+                .child(choice("close-cancel", "Cancel", false))
+                .child(choice("close-confirm", "Close", true)),
+        )
+}
+
 fn clipboard_prompt(text: &str, theme: &Theme) -> Div {
     let mut bg = hsla_of(theme.background);
     bg.a = 0.97;
@@ -2196,7 +2354,7 @@ impl Render for TerminalView {
                             cx.listener(
                                 move |this, _: &gpui::MouseDownEvent, window, cx| {
                                     cx.stop_propagation();
-                                    this.close_tab(ix, window, cx)
+                                    this.request_close_tab(ix, window, cx)
                                 },
                             ),
                         )
@@ -2206,7 +2364,8 @@ impl Render for TerminalView {
         // the CSD bar, when the window floats: a tile frames the
         // window already and the grid gets the bar's row back
         let titlebar = (!tiled).then(|| {
-            kuma_platform::titlebar::bar(
+            let view = cx.entity().downgrade();
+            kuma_platform::titlebar::bar_with_close(
                 "Higuma".into(),
                 window.window_controls(),
                 kuma_platform::titlebar::TitlebarIcons::default(),
@@ -2217,6 +2376,9 @@ impl Render for TerminalView {
                     ink: bar_ink.into(),
                     hover: bar_hover.into(),
                 },
+                Some(std::rc::Rc::new(move |window: &mut Window, cx: &mut App| {
+                    view.update(cx, |this, cx| this.request_close_window(window, cx)).ok();
+                })),
             )
         });
 
@@ -2261,6 +2423,9 @@ impl Render for TerminalView {
                     .w(px(grid_w))
                     .h(px(grid_h)),
             )
+            .when_some(self.close_ask.as_ref(), |root, ask| {
+                root.child(close_prompt(ask, &self.theme, cx))
+            })
             .when_some(self.clipboard_ask.clone(), |root, ask| {
                 root.child(clipboard_prompt(&ask.1, &self.theme))
             })
@@ -4338,6 +4503,91 @@ mod tests {
             cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
         });
         assert_eq!(clipboard, "https://example.com/x");
+    }
+
+    #[test]
+    fn the_close_question_names_what_runs() {
+        let tab = CloseAsk::Tab { id: 1, program: "vim".into() };
+        assert_eq!(close_question(&tab), ("Close this tab?", "vim is still running.".into()));
+        let alone = CloseAsk::Window { programs: vec!["ssh".into()], tabs: 1 };
+        assert_eq!(close_question(&alone).1, "ssh is still running.");
+        let one_of = CloseAsk::Window { programs: vec!["ssh".into()], tabs: 3 };
+        assert_eq!(close_question(&one_of), ("Close this window?", "ssh is still running in a tab.".into()));
+        let many = CloseAsk::Window { programs: vec!["ssh".into(), "cargo".into()], tabs: 3 };
+        assert_eq!(close_question(&many).1, "Programs are still running in 2 tabs.");
+    }
+
+    #[test]
+    fn closing_a_busy_tab_asks_first() {
+        if std::env::var("KUMA_TERM_SKIP_PTY_TEST").is_ok() {
+            return;
+        }
+        let _env = crate::PTY_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        unsafe { std::env::set_var("KUMA_TERM_COMMAND", "exec bash --norc --noprofile -i") };
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
+        drop(_env);
+        app.run_until_parked();
+
+        let key = |k: &str| KeyDownEvent {
+            keystroke: Keystroke::parse_with_os(k, gpui::OperatingSystem::Linux).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let close_chord = || KeyDownEvent {
+            keystroke: Keystroke::parse_with_os("ctrl-shift-w", gpui::OperatingSystem::Linux).unwrap(),
+            is_held: false,
+            prefer_character_input: false,
+        };
+        let wait_for = |app: &mut gpui::TestApp, window: &mut gpui::TestAppWindow<TerminalView>, want: Option<&str>| {
+            for _ in 0..100 {
+                let now = window.update(|view, _, _| view.active().engine.foreground_program());
+                if now.as_deref() == want {
+                    return true;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+                app.run_until_parked();
+            }
+            false
+        };
+
+        // at the prompt nothing asks: the window may close
+        assert!(wait_for(&mut app, &mut window, None), "bash never settled at its prompt");
+        window.update(|view, window, cx| assert!(view.window_may_close(window, cx)));
+
+        // a running program makes the close chord ask instead
+        window.update(|view, window, cx| {
+            for c in "sleep 300\r".chars() {
+                let event = KeyDownEvent {
+                    keystroke: Keystroke {
+                        key: c.to_string(),
+                        key_char: Some(c.to_string()),
+                        ..Keystroke::parse_with_os(&c.to_string(), gpui::OperatingSystem::Linux).unwrap()
+                    },
+                    is_held: false,
+                    prefer_character_input: false,
+                };
+                view.on_key(&event, window, cx);
+            }
+        });
+        assert!(wait_for(&mut app, &mut window, Some("sleep")), "sleep never came to the front");
+        window.update(|view, window, cx| {
+            view.on_key(&close_chord(), window, cx);
+            assert!(matches!(&view.close_ask, Some(CloseAsk::Tab { program, .. }) if program == "sleep"));
+            assert_eq!(view.tabs.len(), 1, "the tab closed without asking");
+            // Escape keeps it, and the key never reaches the program
+            view.on_key(&key("escape"), window, cx);
+            assert!(view.close_ask.is_none());
+            assert_eq!(view.tabs.len(), 1);
+            // the window close asks too, naming the program
+            assert!(!view.window_may_close(window, cx));
+            assert!(matches!(&view.close_ask, Some(CloseAsk::Window { programs, tabs: 1 }) if programs == &vec!["sleep".to_string()]));
+            view.on_key(&key("n"), window, cx);
+            assert!(view.close_ask.is_none());
+        });
     }
 
     #[test]
