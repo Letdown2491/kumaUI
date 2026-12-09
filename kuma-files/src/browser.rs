@@ -400,6 +400,9 @@ pub(crate) struct Browser {
     busy: bool,
     focus: FocusHandle,
     places: Vec<Place>,
+    /// Whether any trash folder holds an item: the sidebar's Trash
+    /// icon and the Empty Trash button follow it (#200).
+    trash_full: bool,
     purge_armed: Option<Instant>,
     delete_armed: Option<Instant>,
     /// Armed confirm for the trash tab's Empty Trash button.
@@ -563,6 +566,7 @@ impl Browser {
             busy: false,
             focus,
             places: Self::places(),
+            trash_full: false,
             purge_armed: None,
             delete_armed: None,
             empty_armed: None,
@@ -641,6 +645,7 @@ impl Browser {
         // the gvfs-FUSE bridge, so mounts made anywhere in the session
         // (ours or gio's CLI) turn into browsable folders
         ensure_gvfs_fuse();
+        browser.refresh_trash_full();
         // the idle tick: palette republishes and mount changes land
         // without any input, and render cannot tick (an idle window
         // draws no frames). Check on a timer, wake the UI only when
@@ -658,6 +663,9 @@ impl Browser {
                 let update = this.update(cx, |this, cx| {
                     let palette = this.refresh_palette(cx);
                     let places = this.refresh_places();
+                    // after places, so a drive that just mounted has its
+                    // trash looked at in the same tick
+                    let trash = this.refresh_trash_full();
                     // a running connect shows its elapsed seconds: a
                     // silent server (slow banner, filtered port) looks
                     // alive instead of hung
@@ -738,7 +746,7 @@ impl Browser {
                         })
                         .detach();
                     }
-                    if palette || places || connect_tick {
+                    if palette || places || connect_tick || trash {
                         cx.notify();
                     }
                 });

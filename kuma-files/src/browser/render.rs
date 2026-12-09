@@ -309,7 +309,12 @@ impl Render for Browser {
             .gap_2()
             .child(
                 svg()
-                    .path("icons/trash.svg")
+                    // the full icon while any trash folder holds an item
+                    .path(if self.trash_full {
+                        "icons/trash_full.svg"
+                    } else {
+                        "icons/trash.svg"
+                    })
                     .size(px(14.))
                     .flex_none()
                     .text_color(if in_trash {
@@ -805,10 +810,16 @@ impl Render for Browser {
                                     } else {
                                         theme::clear()
                                     })
-                                    .hover(|this| this.text_color(theme::text()))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.run_menu_action(MenuAction::EmptyTrash, cx)
-                                    }))
+                                    // greyed out with nothing to empty (#200)
+                                    .when(self.trash_full, |this| {
+                                        this.hover(|this| this.text_color(theme::text()))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.run_menu_action(MenuAction::EmptyTrash, cx)
+                                            }))
+                                    })
+                                    .when(!self.trash_full, |this| {
+                                        this.cursor_default().opacity(0.5)
+                                    })
                                     .child(if armed {
                                         "Are you sure?"
                                     } else {

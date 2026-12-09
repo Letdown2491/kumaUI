@@ -9,6 +9,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 ### Added
 
 - Koguma shows which files are cut and which are hidden. A cut file gets a dashed outline until you paste it, and hidden files, shown with Ctrl+H, are drawn at half strength. Both work in list and icon view.
+- Koguma's Trash icon in the sidebar shows when the trash has something in it, including files trashed from other apps or on a removable drive. Empty Trash is greyed out while the trash is empty.
 
 ### Changed
 

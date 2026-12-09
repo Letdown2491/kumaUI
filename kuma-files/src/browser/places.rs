@@ -3,6 +3,26 @@
 
 use super::*;
 
+/// The home trash, `$XDG_DATA_HOME/Trash`.
+pub(super) fn home_trash() -> Option<PathBuf> {
+    dirs::data_dir().map(|data| data.join("Trash"))
+}
+
+/// Does any trash folder hold an item (#200)? Looks in the home trash
+/// and in each drive's trash (`.Trash/<uid>` and `.Trash-<uid>` at its
+/// top), and stops at the first entry it finds, so it costs a few
+/// directory reads however full the trash is. A missing folder counts
+/// as empty.
+pub(super) fn trash_has_items(home_trash: Option<&Path>, drives: &[PathBuf], uid: u32) -> bool {
+    let has_entry =
+        |trash: PathBuf| fs::read_dir(trash.join("files")).is_ok_and(|mut d| d.any(|e| e.is_ok()));
+    home_trash.is_some_and(|trash| has_entry(trash.to_path_buf()))
+        || drives.iter().any(|top| {
+            has_entry(top.join(".Trash").join(uid.to_string()))
+                || has_entry(top.join(format!(".Trash-{uid}")))
+        })
+}
+
 pub(super) struct Place {
     pub(super) name: String,
     pub(super) path: PathBuf,
@@ -264,6 +284,25 @@ impl Browser {
         changed
     }
 
+    /// Check the trash folders again, and report whether the answer
+    /// changed. The drives are the removable places the sidebar lists;
+    /// network shares are left out, as a remote server's trash is not
+    /// ours to show and asking it could stall.
+    pub(super) fn refresh_trash_full(&mut self) -> bool {
+        let drives: Vec<PathBuf> = self
+            .places
+            .iter()
+            .filter(|place| place.mount == Some(MountKind::Removable))
+            .map(|place| place.path.clone())
+            .collect();
+        // SAFETY: getuid has no preconditions and cannot fail
+        let uid = unsafe { libc::getuid() };
+        let full = trash_has_items(home_trash().as_deref(), &drives, uid);
+        let changed = full != self.trash_full;
+        self.trash_full = full;
+        changed
+    }
+
     /// Is this dir already pinned? Menus consult this so "Add
     /// Bookmark" never offers a duplicate.
     pub(super) fn dir_is_bookmarked(path: &Path) -> bool {
@@ -507,6 +546,35 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_trash_check_finds_an_item_in_any_trash_folder() {
+        let root = test_dir("trash-check");
+        let home = root.join("home-trash");
+        let drive = root.join("drive");
+        // nothing there at all: empty, not an error
+        assert!(!trash_has_items(Some(&home), &[drive.clone()], 1000));
+        assert!(!trash_has_items(None, &[], 1000));
+        // folders without entries are empty too
+        fs::create_dir_all(home.join("files")).unwrap();
+        fs::create_dir_all(drive.join(".Trash-1000/files")).unwrap();
+        assert!(!trash_has_items(Some(&home), &[drive.clone()], 1000));
+        // an item in the home trash
+        fs::write(home.join("files/a.txt"), "a").unwrap();
+        assert!(trash_has_items(Some(&home), &[drive.clone()], 1000));
+        fs::remove_file(home.join("files/a.txt")).unwrap();
+        // an item in a drive's .Trash-<uid>
+        fs::write(drive.join(".Trash-1000/files/b.txt"), "b").unwrap();
+        assert!(trash_has_items(Some(&home), &[drive.clone()], 1000));
+        // another user's trash on the drive is not ours
+        assert!(!trash_has_items(Some(&home), &[drive.clone()], 1001));
+        fs::remove_file(drive.join(".Trash-1000/files/b.txt")).unwrap();
+        // and the shared .Trash/<uid> form
+        fs::create_dir_all(drive.join(".Trash/1000/files")).unwrap();
+        fs::write(drive.join(".Trash/1000/files/c.txt"), "c").unwrap();
+        assert!(trash_has_items(Some(&home), &[drive], 1000));
+        let _ = fs::remove_dir_all(&root);
+    }
 
     #[test]
     fn bookmarks_parse_custom_names_and_uris() {

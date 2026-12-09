@@ -889,6 +889,9 @@ impl Browser {
                         None => {}
                     }
                 }
+                // trashing, restoring and emptying change the sidebar's
+                // Trash icon at once, not on the next tick
+                this.refresh_trash_full();
                 let show_hidden = this.show_hidden;
                 this.tab_mut().reload(show_hidden);
                 cx.notify();
@@ -1000,7 +1003,8 @@ impl Browser {
     /// Empty the trash: purge every item. Armed like row purges:
     /// first click asks, second click within the arm window does it.
     pub(super) fn empty_trash(&mut self, cx: &mut Context<Self>) {
-        if self.tab().source != Source::Trash {
+        // the button is greyed out then, and does nothing
+        if self.tab().source != Source::Trash || !self.trash_full {
             return;
         }
         let armed = self
