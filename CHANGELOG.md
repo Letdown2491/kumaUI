@@ -6,6 +6,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Added
+
+- Koguma shows which files are cut and which are hidden. A cut file gets a dashed outline until you paste it, and hidden files, shown with Ctrl+H, are drawn at half strength. Both work in list and icon view.
+
 ### Changed
 
 - Koguma's code is split into smaller parts. Its file browser was one file of over 18,000 lines, and each area, such as file operations, Quick Look, and the sidebar, now has a file of its own. Nothing changes in how Koguma works.

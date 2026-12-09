@@ -217,6 +217,10 @@ pub(crate) struct Browser {
     tabs: Vec<Tab>,
     active: usize,
     clipboard: Option<(bool, Vec<PathBuf>)>,
+    /// The paths of a cut clipboard as a set, so each row can tell
+    /// cheaply whether it is cut and draw it so (#127). Kept in step
+    /// with `clipboard` by `set_clipboard`.
+    cut_paths: HashSet<PathBuf>,
     undo: Vec<Op>,
     conflict_dialog: Option<ConflictDialog>,
     connect: Option<ConnectDialog>,
@@ -496,6 +500,7 @@ impl Browser {
             )))],
             active: 0,
             clipboard: None,
+            cut_paths: HashSet::new(),
             undo: Vec::new(),
             conflict_dialog: None,
             connect: None,

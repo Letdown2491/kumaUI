@@ -4,6 +4,11 @@
 
 use super::*;
 
+/// A hidden file, by the Unix rule: its name starts with a dot.
+pub(super) fn is_hidden(name: &str) -> bool {
+    name.starts_with('.')
+}
+
 /// The list row's estimated pitch (content height plus the row gap),
 /// scaled: the windowing math's unit. Real heights come from paint;
 /// the estimate only chooses which rows build and how tall the
@@ -1371,6 +1376,19 @@ impl Browser {
             .contains(&vis_pos)
     }
 
+    /// Mark a list row or icon cell (#127): a hidden file is drawn at
+    /// half strength, and a cut file gets a dashed outline until it is
+    /// pasted. Every row and cell has the 1px border, clear unless the
+    /// file is cut, so marking one never moves anything.
+    fn mark_cut_and_hidden(&self, element: Stateful<Div>, entry: &Entry) -> Stateful<Div> {
+        let cut = self.cut_paths.contains(&entry.path);
+        element
+            .border_1()
+            .border_color(if cut { theme::text_dim() } else { theme::clear() })
+            .when(cut, |this| this.border_dashed())
+            .when(is_hidden(&entry.name), |this| this.opacity(0.5))
+    }
+
     pub(super) fn row(&self, ix: usize, entry: &Entry, cx: &mut Context<Self>) -> Stateful<Div> {
         let s = self.scale;
         let selected = self.tab().selection.contains(&entry.key);
@@ -1390,8 +1408,10 @@ impl Browser {
             .flex()
             .items_center()
             .justify_between()
-            .px_3()
-            .py_1()
+            // the 1px border is always there, so a cut row's dashed
+            // outline takes no room and nothing shifts
+            .px(px(11.))
+            .py(px(3.))
             .rounded_sm()
             .text_size(px(14. * s))
             .cursor_pointer()
@@ -1400,6 +1420,7 @@ impl Browser {
             } else {
                 theme::row()
             })
+            .map(|row| self.mark_cut_and_hidden(row, entry))
             .hover(|this| this.bg(theme::row_hover()))
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if event.click_count() >= 2 && !in_trash {
@@ -1727,7 +1748,9 @@ impl Browser {
             .flex_col()
             .items_center()
             .gap(px(4. * s))
-            .p(px(8. * s))
+            // 1px less padding for the border every cell has, so the
+            // pinned geometry above still holds
+            .p(px(8. * s - 1.))
             .rounded_sm()
             .cursor_pointer()
             .bg(if selected {
@@ -1735,6 +1758,7 @@ impl Browser {
             } else {
                 theme::clear()
             })
+            .map(|cell| self.mark_cut_and_hidden(cell, entry))
             .hover(|this| this.bg(theme::row_hover()))
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if event.click_count() >= 2 && !in_trash {
@@ -2008,6 +2032,14 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hidden_names_start_with_a_dot() {
+        assert!(is_hidden(".git"));
+        assert!(is_hidden(".editorconfig"));
+        assert!(!is_hidden("notes.txt"));
+        assert!(!is_hidden("a.b"));
+    }
 
     #[test]
     fn a_shrunk_listing_never_panics_the_windowed_render() {

@@ -926,9 +926,18 @@ impl Browser {
         if paths.is_empty() {
             return;
         }
-        self.clipboard = Some((true, paths));
+        self.set_clipboard(Some((true, paths)));
         self.status = "copied; Ctrl+V to paste".into();
         cx.notify();
+    }
+
+    /// Set the clipboard, and the cut set the rows draw from with it.
+    pub(super) fn set_clipboard(&mut self, clipboard: Option<(bool, Vec<PathBuf>)>) {
+        self.cut_paths = match &clipboard {
+            Some((false, paths)) => paths.iter().cloned().collect(),
+            _ => HashSet::new(),
+        };
+        self.clipboard = clipboard;
     }
 
     pub(super) fn cut_selection(&mut self, cx: &mut Context<Self>) {
@@ -949,7 +958,7 @@ impl Browser {
         if paths.is_empty() {
             return;
         }
-        self.clipboard = Some((false, paths));
+        self.set_clipboard(Some((false, paths)));
         self.status = "cut; Ctrl+V to paste".into();
         cx.notify();
     }
@@ -1122,7 +1131,7 @@ impl Browser {
             // busy refusal or a plan that skips everything must leave
             // the clipboard holding the cut
             if self.enqueue(ops.into_iter().map(PlannedOp::into_op).collect(), cx) && is_cut {
-                self.clipboard = None;
+                self.set_clipboard(None);
             }
         } else {
             self.conflict_dialog = Some(ConflictDialog {
@@ -1175,7 +1184,7 @@ impl Browser {
             if self.enqueue(dialog.ops.into_iter().map(PlannedOp::into_op).collect(), cx)
                 && is_cut
             {
-                self.clipboard = None;
+                self.set_clipboard(None);
             }
         }
         cx.notify();
@@ -1195,7 +1204,7 @@ impl Browser {
         if self.enqueue(dialog.ops.into_iter().map(PlannedOp::into_op).collect(), cx)
             && dialog.is_cut
         {
-            self.clipboard = None;
+            self.set_clipboard(None);
         }
     }
 
@@ -1810,6 +1819,33 @@ mod tests {
         app.advance_clock(std::time::Duration::from_secs(2));
         app.run_until_parked();
         assert!(lab.dir.join("a.txt").exists(), "undo never restored a.txt");
+    }
+
+    /// The rows draw their cut outline from the cut set, so it must
+    /// follow the clipboard: filled by a cut, empty after a copy, and
+    /// emptied when the cut is pasted.
+    #[test]
+    fn the_cut_set_follows_the_clipboard() {
+        let lab = Lab::new("cut-set");
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(icons::Assets),
+        );
+        let mut window = open_browser(&mut app, &lab.dir);
+        let a = lab.dir.join("a.txt");
+        window.update(|browser, _, cx| {
+            let key = browser.tab().entries.iter().find(|e| e.path == a).unwrap().key.clone();
+            browser.tab_mut().selection.insert(key);
+            browser.cut_selection(cx);
+            assert!(browser.cut_paths.contains(&a), "a cut file is in the cut set");
+            browser.copy_selection(cx);
+            assert!(browser.cut_paths.is_empty(), "a copy leaves nothing marked cut");
+            browser.cut_selection(cx);
+            browser.paste_into(lab.dir.join("sub"), cx);
+            assert!(browser.cut_paths.is_empty(), "a pasted cut is no longer marked");
+        });
+        app.run_until_parked();
+        assert!(lab.dir.join("sub").join("a.txt").exists());
     }
 
     #[test]
