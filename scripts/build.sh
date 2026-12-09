@@ -23,8 +23,10 @@ if [ ! -d vendor/zed ]; then
 fi
 
 if ! podman image exists "$IMAGE"; then
-  if ! podman image exists localhost/kuma-dev-gcc; then
-    podman build -t localhost/kuma-dev-gcc \
+  # kumaui-, not kuma-: kumaOS builds its own kuma-dev-gcc on another
+  # Fedora, and a shared name once built this chain on the wrong one
+  if ! podman image exists localhost/kumaui-dev-gcc; then
+    podman build -t localhost/kumaui-dev-gcc \
       -f containers/kuma-dev-gcc.containerfile containers/
   fi
   podman build -t "$IMAGE" -f containers/kuma-dev-rust.containerfile containers/
@@ -48,6 +50,18 @@ podman run --rm \
 # keep the binary niri's `spawn` finds fresh, and install kuma-files
 # for the session: binary, menu entry, icon, directory-handler binding
 if [ "${1:-}" = "build" ] && [ "${KUMA_INSTALL:-1}" != 0 ]; then
+  # a program built against libraries this computer lacks (a container
+  # on another Fedora than the host's) cannot start: install nothing
+  for app in kuma-shell kuma-term kuma-greeter kuma-files kuma-monitor; do
+    [ -f "target/release/$app" ] || continue
+    missing=$(ldd "target/release/$app" 2>/dev/null | grep "not found" || true)
+    if [ -n "$missing" ]; then
+      echo "build: $app needs libraries this computer does not have, so nothing was installed:" >&2
+      echo "$missing" >&2
+      echo "build: the container's Fedora must match this computer's; see containers/kuma-dev-gcc.containerfile" >&2
+      exit 1
+    fi
+  done
   mkdir -p ~/.local/bin
   # rename(2) over a running binary works where cp fails with Text file busy
   cp target/release/kuma-shell ~/.local/bin/kuma-shell.new

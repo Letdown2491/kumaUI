@@ -14,8 +14,11 @@ Then always build with:
     ./scripts/build.sh build --release
 
 This runs cargo in the `localhost/kuma-dev-rust` Podman container. The
-first run builds that image and the one it is based on, from
-`containers/`. Rustup and cargo's downloads are kept in named volumes, so
+first run builds that image and the one it is based on
+(`localhost/kumaui-dev-gcc`, not kumaOS's `kuma-dev-gcc`), from
+`containers/`. The base must use this computer's Fedora, or Koguma's
+FFmpeg libraries will not match, so `build` checks each program with
+`ldd` and installs nothing if a library is missing. Rustup and cargo's downloads are kept in named volumes, so
 later builds are incremental.
 
 **`build` also installs all five programs** in `~/.local/bin`, with menu
