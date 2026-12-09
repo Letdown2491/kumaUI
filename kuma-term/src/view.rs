@@ -972,6 +972,20 @@ impl TerminalView {
         self.active().engine.input(bytes);
     }
 
+    /// Files dropped on the window (#205): their paths, quoted for the
+    /// shell, typed like a paste and never run.
+    fn drop_paths(&mut self, paths: &[std::path::PathBuf], window: &mut Window, cx: &mut Context<Self>) {
+        // a pending question owns the keyboard, and a drop is input
+        if self.close_ask.is_some() || self.clipboard_ask.is_some() {
+            return;
+        }
+        if let Some(text) = dropped_paths_text(paths) {
+            self.paste_text(&text);
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
     /// Open the search bar, prefilled from the selection when it is a
     /// single line; closing clears the highlights. No grid row is
     /// reserved either way: the bar floats over the bottom row.
@@ -1748,6 +1762,40 @@ fn mouse_button_code(button: MouseButton) -> Option<u8> {
 /// would end the bracketed block mid-paste and run the rest as
 /// ordinary keystrokes, with the trailing \r executing it at the
 /// prompt. Kitty strips them for the same reason.
+/// One path as a single shell word: bare when every character is safe,
+/// in single quotes otherwise, a `'` closing the quotes for an escaped
+/// `\'`. bash, zsh, and fish all read that the same way. A path with a
+/// control character, such as a newline, has no quoting all three
+/// share, so it gets None.
+fn shell_quote(path: &str) -> Option<String> {
+    if path.chars().any(char::is_control) {
+        return None;
+    }
+    let safe = |c: char| c.is_ascii_alphanumeric() || "/._-+,:@%=".contains(c);
+    if !path.is_empty() && path.chars().all(safe) {
+        return Some(path.to_string());
+    }
+    Some(format!("'{}'", path.replace('\'', r"'\''")))
+}
+
+/// What a drop types: each path quoted, separated by spaces, with a
+/// trailing space so the next word can follow. A path that is not
+/// UTF-8, or holds a control character, is left out, since it cannot be
+/// typed faithfully.
+fn dropped_paths_text(paths: &[std::path::PathBuf]) -> Option<String> {
+    let words: Vec<String> = paths
+        .iter()
+        .filter_map(|path| {
+            let word = path.to_str().and_then(shell_quote);
+            if word.is_none() {
+                log::info!("kuma-term: not typing a dropped path it cannot quote: {}", path.display());
+            }
+            word
+        })
+        .collect();
+    (!words.is_empty()).then(|| format!("{} ", words.join(" ")))
+}
+
 fn paste_payload(text: &str) -> Vec<u8> {
     text.replace("\r\n", "\r")
         .replace('\n', "\r")
@@ -2427,6 +2475,9 @@ impl Render for TerminalView {
             }))
             .on_click(cx.listener(|this, _event: &gpui::ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
+            }))
+            .on_drop(cx.listener(|this, paths: &gpui::ExternalPaths, window, cx| {
+                this.drop_paths(paths.paths(), window, cx);
             }))
             .children(tab_bar)
             .child(
@@ -4514,6 +4565,35 @@ mod tests {
             cx.read_from_clipboard().and_then(|item| item.text()).unwrap_or_default()
         });
         assert_eq!(clipboard, "https://example.com/x");
+    }
+
+    #[test]
+    fn dropped_paths_are_quoted_for_the_shell() {
+        let quote = |path: &str| shell_quote(path).unwrap();
+        assert_eq!(quote("/home/me/notes.txt"), "/home/me/notes.txt");
+        assert_eq!(quote("/home/me/my notes.txt"), "'/home/me/my notes.txt'");
+        assert_eq!(quote("/tmp/it's"), r"'/tmp/it'\''s'");
+        assert_eq!(quote("/tmp/$(rm -rf ~)"), "'/tmp/$(rm -rf ~)'");
+        assert_eq!(quote("/tmp/a;b&c|d*e`f`"), "'/tmp/a;b&c|d*e`f`'");
+        assert_eq!(quote(r"/tmp/back\slash"), r"'/tmp/back\slash'");
+        assert_eq!(quote("/tmp/caf\u{e9}"), "'/tmp/caf\u{e9}'");
+        // a newline has no quoting every shell shares
+        assert_eq!(shell_quote("/tmp/two\nlines"), None);
+    }
+
+    #[test]
+    fn several_dropped_files_become_one_line_of_words() {
+        use std::path::PathBuf;
+        let paths = [PathBuf::from("/a/b.txt"), PathBuf::from("/a/c d.png")];
+        assert_eq!(dropped_paths_text(&paths).as_deref(), Some("/a/b.txt '/a/c d.png' "));
+        assert_eq!(dropped_paths_text(&[]), None);
+        // a path that is not UTF-8 is left out
+        use std::os::unix::ffi::OsStrExt;
+        let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/a/\xff"));
+        assert_eq!(dropped_paths_text(&[odd.clone()]), None);
+        assert_eq!(dropped_paths_text(&[odd, paths[0].clone()]).as_deref(), Some("/a/b.txt "));
+        let newline = PathBuf::from("/a/two\nlines");
+        assert_eq!(dropped_paths_text(&[newline, paths[1].clone()]).as_deref(), Some("'/a/c d.png' "));
     }
 
     #[test]

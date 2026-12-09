@@ -147,7 +147,7 @@ Higuma works with any shell. It has tabs, smooth scrolling, clickable links, and
 | Ctrl+=, Ctrl+-, Ctrl+0 | Make the text bigger, smaller, or the normal size |
 | Ctrl+click | Open a link, or a file or folder that a program shows as a link |
 
-You can also select text and middle-click to paste it, or right-click to copy and paste. Right-click a link to open it or copy it. For a file or folder, Copy path copies its path.
+You can also select text and middle-click to paste it, or right-click to copy and paste. Right-click a link to open it or copy it. For a file or folder, Copy path copies its path. Drop files or folders onto the window to type their paths, quoted so the shell reads each as one word.
 
 With [shell integration](docs/handoffs/kumaos-term-shell-integration.md), Higuma can also jump between prompts and show a program's status on its tab. It supports the kitty keyboard protocol and notifications from programs. If a program tries to change your clipboard, Higuma shows you the text and asks first. Closing a tab or the window while a program such as an editor or ssh is still running asks first too.
 
