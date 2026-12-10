@@ -1655,9 +1655,9 @@ impl ShellBar {
                 }
                 // firmware counts with the packages, and firmware that
                 // waits for the restart is a staged result like any other
-                let count = state.updates.len() + state.firmware_count();
+                let count = state.pending_count();
                 let release = state.release_behind();
-                let staged = state.staged.is_some() || !state.firmware_waiting().is_empty();
+                let staged = state.restart_waiting();
                 if count == 0 && !release && !state.stale && !staged {
                     return None;
                 }

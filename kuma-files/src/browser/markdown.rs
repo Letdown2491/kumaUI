@@ -342,7 +342,7 @@ mod tests {
         // crashed the preview when a cell's en dash straddled the cap
         let blocks = parse_markdown(
             "| Phase | Weeks |\n|---|---|\n\
-             | 4 — Half | Half marathon month 6–7, add running volume |",
+             | 4 \u{2014} Half | Half marathon month 6\u{2013}7, add running volume |",
         );
         assert!(blocks
             .iter()

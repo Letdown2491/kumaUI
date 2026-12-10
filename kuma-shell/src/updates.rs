@@ -225,6 +225,18 @@ impl Default for UpdatesState {
 
 impl UpdatesState {
     /// Firmware updates waiting to be installed.
+    /// Everything waiting to install: package updates and firmware.
+    /// The bar's count; a new kind of update joins here, not there.
+    pub fn pending_count(&self) -> usize {
+        self.updates.len() + self.firmware_count()
+    }
+
+    /// Whether something installed waits for the restart: a staged
+    /// update, or firmware that needs one.
+    pub fn restart_waiting(&self) -> bool {
+        self.staged.is_some() || !self.firmware_waiting().is_empty()
+    }
+
     pub fn firmware_count(&self) -> usize {
         self.firmware.as_ref().map_or(0, |list| list.updates.len())
     }
@@ -634,6 +646,13 @@ fn parse_check(doc: &serde_json::Value) -> Result<CheckResult, String> {
     }
     #[derive(Deserialize)]
     struct UpdatesJson {
+        /// False when kuma could not check (no network, a dnf
+        /// failure): then `error` says why and there is no `moved`
+        /// (#212). Older kuma left it out on success.
+        #[serde(default = "checked_default")]
+        checked: bool,
+        #[serde(default)]
+        error: Option<String>,
         #[serde(default)]
         moved: Vec<MovedJson>,
         #[serde(default)]
@@ -653,6 +672,15 @@ fn parse_check(doc: &serde_json::Value) -> Result<CheckResult, String> {
     let updates = json
         .updates
         .ok_or_else(|| "kuma's answer had no updates in it".to_string())?;
+    // a check that could not run is a failure, never "no updates"
+    if !updates.checked {
+        // clipped like every other kuma error: dnf's can run long
+        return Err(updates
+            .error
+            .map(|err| clip(err.trim()))
+            .filter(|err| !err.is_empty())
+            .unwrap_or_else(|| "kuma could not check for package updates".to_string()));
+    }
     Ok(CheckResult {
         updates: updates
             .moved
@@ -666,6 +694,10 @@ fn parse_check(doc: &serde_json::Value) -> Result<CheckResult, String> {
             .collect(),
         security: updates.security,
     })
+}
+
+fn checked_default() -> bool {
+    true
 }
 
 /// The release check's document. `status` tells "behind" from "can't
@@ -716,9 +748,17 @@ fn parse_release(doc: &serde_json::Value) -> Result<ReleaseCheck, String> {
 }
 
 /// A kumaOS version as numbers ("45.12.0" is [45, 12, 0]), or None when
-/// any part is not a number.
+/// any part is not a number. Missing trailing parts count as zero, so
+/// "45.12" and "45.12.0" are the same version.
 fn version_parts(version: &str) -> Option<Vec<u64>> {
-    version.split('.').map(|part| part.parse().ok()).collect()
+    let mut parts: Vec<u64> = version
+        .split('.')
+        .map(|part| part.parse().ok())
+        .collect::<Option<_>>()?;
+    while parts.len() > 1 && parts.last() == Some(&0) {
+        parts.pop();
+    }
+    Some(parts)
 }
 
 /// Run one action under `pkexec` and the generous timeout. Its step
@@ -837,12 +877,21 @@ fn progress_note(line: &str) -> Option<String> {
     (!note.is_empty()).then_some(note)
 }
 
+/// Whether pkexec never ran the command: its own codes for a dismissed
+/// password question (126) and an authorization it could not get (127),
+/// with nothing printed, since a command that ran could exit with the
+/// same codes after saying something. Shared by every privileged
+/// install, so they agree on what "cancelled" means.
+pub(crate) fn pkexec_refused(code: Option<i32>, stdout: &str) -> bool {
+    matches!(code, Some(126 | 127)) && stdout.trim().is_empty()
+}
+
 /// What a finished action means. pkexec's own codes for a dismissed
 /// dialog (126) and an authorization it could not get (127) mean the
 /// action never started. Otherwise kuma's document decides: staged,
 /// nothing new, or its error.
 fn action_outcome(code: Option<i32>, stdout: &str, stderr: &str) -> ApplyOutcome {
-    if matches!(code, Some(126) | Some(127)) {
+    if pkexec_refused(code, stdout) {
         return ApplyOutcome::Cancelled;
     }
     match document(code, stdout, stderr) {
@@ -1076,6 +1125,33 @@ mod tests {
         let result = parse_check(&doc(json)).unwrap();
         assert!(result.updates.is_empty());
         assert_eq!(result.security, 0);
+    }
+
+    #[test]
+    fn versions_compare_by_number_whatever_their_length() {
+        assert_eq!(version_parts("45.12"), version_parts("45.12.0"));
+        assert!(version_parts("45.12.1") > version_parts("45.12"));
+        assert!(version_parts("45.10.0") > version_parts("45.9.0"));
+        assert_eq!(version_parts("45.x"), None);
+    }
+
+    #[test]
+    fn a_check_that_could_not_run_is_a_failure_with_kumas_reason() {
+        // kumaOS docs/agents.md: checked false means error says why and
+        // there is no moved list (#212)
+        let json = r#"{"ok":true,"updates":{"checked":false,"source":"machine",
+            "error":"Curl error (6): Couldn't resolve host name"}}"#;
+        assert_eq!(
+            parse_check(&doc(json)).unwrap_err(),
+            "Curl error (6): Couldn't resolve host name"
+        );
+        let long = format!(r#"{{"ok":true,"updates":{{"checked":false,"error":"{}"}}}}"#, "x".repeat(2000));
+        assert!(parse_check(&doc(&long)).unwrap_err().ends_with("..."), "a long error is clipped");
+        let bare = r#"{"ok":true,"updates":{"checked":false}}"#;
+        assert!(parse_check(&doc(bare)).unwrap_err().contains("could not check"));
+        // older kuma said nothing about checked on success
+        let older = r#"{"ok":true,"updates":{"moved":[],"security":0}}"#;
+        assert!(parse_check(&doc(older)).unwrap().updates.is_empty());
     }
 
     #[test]

@@ -245,20 +245,6 @@ pub fn count_hint(window: usize, windows: usize) -> Option<(String, String)> {
     })
 }
 
-/// "Just now", "12 minutes ago", "3 hours ago".
-pub fn ago(age: Duration) -> String {
-    let minutes = age.as_secs() / 60;
-    match minutes {
-        0 => "Just now".into(),
-        1 => "1 minute ago".into(),
-        2..60 => format!("{minutes} minutes ago"),
-        60..120 => "1 hour ago".into(),
-        120..1440 => format!("{} hours ago", minutes / 60),
-        1440..2880 => "Yesterday".into(),
-        _ => format!("{} days ago", minutes / 1440),
-    }
-}
-
 // ---- the host: what the keys reach ----
 
 /// The switcher's state for the session: the apps and their icons, and
@@ -670,7 +656,7 @@ impl Render for SwitcherView {
                 .bg(rgb(theme.inset));
             for (ix, item) in group.windows.iter().enumerate() {
                 let on = ix == switch.window;
-                let used = item.used.map(|at| ago(at.elapsed())).unwrap_or_default();
+                let used = item.used.map(|at| crate::relative_time::ago_capitalized(at.elapsed())).unwrap_or_default();
                 let host = self.host.clone();
                 list = list.child(
                     div()
@@ -921,14 +907,5 @@ mod tests {
         assert_eq!(count_hint(0, 1), None, "one window needs no hint");
         assert_eq!(count_hint(0, 2), Some(("1 of 2 windows".into(), "both".into())));
         assert_eq!(count_hint(2, 3), Some(("3 of 3 windows".into(), "all 3".into())));
-    }
-
-    #[test]
-    fn ages_read_as_people_say_them() {
-        assert_eq!(ago(Duration::from_secs(20)), "Just now");
-        assert_eq!(ago(Duration::from_secs(12 * 60)), "12 minutes ago");
-        assert_eq!(ago(Duration::from_secs(90 * 60)), "1 hour ago");
-        assert_eq!(ago(Duration::from_secs(5 * 3600)), "5 hours ago");
-        assert_eq!(ago(Duration::from_secs(3 * 86_400)), "3 days ago");
     }
 }

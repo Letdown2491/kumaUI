@@ -63,7 +63,7 @@ impl Render for UpdatesPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let state = self.state.read(cx);
-        let checked_ago = state.checked_at.map(|at| ago(at, Instant::now()));
+        let checked_ago = state.checked_at.map(|at| crate::relative_time::ago(Instant::now().duration_since(at)));
         let subtitle = match (state.checking, &checked_ago) {
             (true, _) => "Checking...".to_string(),
             (false, Some(ago)) => format!("Checked {ago}"),
@@ -461,7 +461,7 @@ impl UpdatesPanelView {
             if state.firmware_error.is_some()
                 && let Some(at) = state.firmware_checked
             {
-                text = format!("{text}, as of {}", ago(at, Instant::now()));
+                text = format!("{text}, as of {}", crate::relative_time::ago(Instant::now().duration_since(at)));
             }
             Some(text)
         } else {
@@ -1125,21 +1125,6 @@ fn severity_badge(ix: usize, severity: Option<&str>) -> AnyElement {
             gpui::svg().path(icon).size(px(14.)).text_color(rgb(color)),
         )
         .into_any_element()
-}
-
-/// Wall-clock "how long ago", coarse on purpose: the panel refreshes
-/// when it opens, not on a clock.
-fn ago(then: Instant, now: Instant) -> String {
-    let secs = now.duration_since(then).as_secs();
-    match secs {
-        0..=59 => "just now".to_string(),
-        60..=119 => "1 minute ago".to_string(),
-        120..=3599 => format!("{} minutes ago", secs / 60),
-        3600..=7199 => "1 hour ago".to_string(),
-        7200..=86399 => format!("{} hours ago", secs / 3600),
-        86400..=172_799 => "1 day ago".to_string(),
-        _ => format!("{} days ago", secs / 86400),
-    }
 }
 
 #[cfg(test)]

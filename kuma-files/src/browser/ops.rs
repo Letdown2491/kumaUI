@@ -931,12 +931,18 @@ impl Browser {
                         }
                     }
                 }
-                if cancelled {
+                // after an undo, Ctrl+Z would reach the operation before
+                // this one, so it is not offered as the way back
+                let undoing = matches!(origin, RunOrigin::Undo(_));
+                if cancelled && undoing {
+                    this.status = "undo cancelled; part of it was undone".into();
+                } else if cancelled {
                     this.status =
                         "cancelled; the files that landed stay (Ctrl+Z to undo)".into();
                 } else {
                     match failure {
                         Some(err) => this.status = err,
+                        None if undoing => this.status = "undone".into(),
                         None if !this.undo.is_empty() => {
                             this.status = "done; Ctrl+Z to undo".into();
                         }

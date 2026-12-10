@@ -419,6 +419,17 @@ fn store_path() -> PathBuf {
 /// Read the store. A missing file is an empty store (the include is
 /// optional by design); anything unparseable is an error the caller
 /// must show rather than rewrite over.
+/// Held across every read-then-write of the store: the switcher's
+/// startup write and a display change run on different threads, and
+/// each writes the whole file, so one could drop what the other wrote.
+static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+fn store_lock() -> std::sync::MutexGuard<'static, ()> {
+    // nothing is left half-done under the lock: a panic in one writer
+    // leaves the file as the atomic rename left it
+    STORE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 fn load_store() -> Result<Vec<OutputBlock>> {
     let path = store_path();
     let text = match std::fs::read_to_string(&path) {
@@ -433,6 +444,7 @@ fn load_store() -> Result<Vec<OutputBlock>> {
 /// update the one output's block, write, never append. A parse failure
 /// comes back as an Err and the file is left alone.
 pub fn persist(output: &str, pin: &Pin) -> Result<()> {
+    let _guard = store_lock();
     let mut blocks = load_store()?;
     upsert(&mut blocks, output, pin);
     write_store(&blocks)
@@ -501,6 +513,7 @@ pub fn saved_pins(output: &str) -> Result<Vec<Pin>> {
 /// flow again with no reboot. False, and the file left alone, when the
 /// block changed since it was read, such as by a hand edit.
 pub fn forget(output: &str, expected: &[Pin]) -> Result<bool> {
+    let _guard = store_lock();
     let mut blocks = load_store()?;
     let now = blocks
         .iter()
@@ -577,16 +590,16 @@ fn parse_store(text: &str) -> Result<Vec<OutputBlock>> {
     // lines of one of the shell's own fixed blocks (kuma-term's window
     // rule, the switcher's keys) being collected for comparison against
     // the block the shell writes
-    let mut rule: Option<(&'static str, Vec<String>)> = None;
+    let mut fixed: Option<(&'static str, Vec<String>)> = None;
     for (no, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with("//") {
             continue;
         }
         let fail = |what: &str| anyhow::anyhow!("local.kdl line {}: {what}", no + 1);
-        if let Some((_, lines)) = &mut rule {
+        if let Some((_, lines)) = &mut fixed {
             if line == "}" {
-                let (opening, lines) = rule.take().expect("checked above");
+                let (opening, lines) = fixed.take().expect("checked above");
                 if lines != fixed_interior(opening) {
                     return Err(fail(&format!(
                         "unknown {} block (only the one kuma-shell writes is understood)",
@@ -599,7 +612,7 @@ fn parse_store(text: &str) -> Result<Vec<OutputBlock>> {
             continue;
         }
         if let Some((opening, _)) = FIXED_BLOCKS.iter().find(|(opening, _)| line == *opening) {
-            rule = Some((opening, Vec::new()));
+            fixed = Some((opening, Vec::new()));
             continue;
         }
         if line == "}" {
@@ -689,7 +702,7 @@ fn parse_store(text: &str) -> Result<Vec<OutputBlock>> {
     if open.is_some() {
         bail!("local.kdl ended inside an output block");
     }
-    if let Some((opening, _)) = rule {
+    if let Some((opening, _)) = fixed {
         bail!("local.kdl ended inside a {} block", opening.trim_end_matches(" {"));
     }
     Ok(blocks)
@@ -856,6 +869,7 @@ fn fixed_interior(opening: &str) -> Vec<String> {
 /// for a store written before them. A store that does not parse is
 /// left alone, as `persist` leaves it. Reports whether it wrote.
 pub fn ensure_store() -> Result<bool> {
+    let _guard = store_lock();
     let blocks = load_store()?;
     let current = std::fs::read_to_string(store_path()).unwrap_or_default();
     if current == serialize_store(&blocks) {

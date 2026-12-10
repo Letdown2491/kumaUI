@@ -47,6 +47,7 @@ pub mod polkit;
 pub mod power_panel;
 pub mod power_profiles;
 pub mod schedule;
+pub mod relative_time;
 pub mod scroll;
 pub mod session;
 pub mod settings;
