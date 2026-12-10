@@ -6,6 +6,13 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+## v0.16.0 (2026-12-09)
+
+kuma-shell 0.16.0
+kuma-files 0.12.0
+kuma-term 0.10.0
+kuma-monitor 0.7.0
+
 ### Added
 
 - Koguma shows which files are cut and which are hidden. A cut file gets a dashed outline until you paste it, and hidden files, shown with Ctrl+H, are drawn at half strength. Both work in list and icon view.
