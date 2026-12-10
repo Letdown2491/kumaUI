@@ -45,7 +45,5 @@ kumaOS tests every field below, and [its contract](https://github.com/Letdown249
 | `{"progress": "..."}` lines on stderr | `kuma update --yes --json`, `kuma upgrade --yes --json` | 45.11.0 |
 | Exit code zero exactly when `ok` is true | every `--json` command of `kuma` and `kuma-nostr` | 45.13.0 |
 | The signer's documents: prompts, apps, log, status, `bunker` and the destroy dry run | `kuma-nostr ... --json` | 44.4.0 |
-| `keyring_locked` in the status document's `vault` | `kuma-nostr status --json` | 45.7.0 |
-| `needs_uri` on each app | `kuma-nostr apps --json` | 45.9.0 |
 
 Before 45.13.0 only the document was promised, not the exit code.
