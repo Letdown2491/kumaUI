@@ -6,6 +6,13 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+## v0.16.1 (2026-12-09)
+
+kuma-shell 0.16.1
+kuma-files 0.12.1
+kuma-term 0.10.1
+kuma-monitor 0.7.0
+
 ### Fixed
 
 - Kuma Updates no longer says your packages are up to date when kuma couldn't check them, for example with no network. It shows the check as failed with kuma's reason, and keeps the last list it had.
