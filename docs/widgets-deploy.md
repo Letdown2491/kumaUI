@@ -30,3 +30,22 @@ kumaOS needs to provide three things (and fwupd, which it ships, for the firmwar
 - A polkit rule that lets `kuma update` and `kuma upgrade` run as root after asking for a password. pkexec's default rule is enough. A `com.kuma.update` action would also allow a clearer message.
 - `kuma update` has to use the same system settings as root as it does for the check (`source: machine`).
 - `kuma upgrade --check` has to work without a password and without a terminal. kumaOS does this since 45.10.0 ([kumaOS#150](https://github.com/Letdown2491/kumaOS/issues/150)). Before that it ran `sudo bootc status`, which failed on a computer where `sudo` asks for a password. With no terminal, a plain `sudo` would also count as a failed login with faillock, so the shell still runs both checks with a stand-in `sudo` first on PATH that adds `-n` and never asks. It lives in `$XDG_RUNTIME_DIR/kuma-shell/never-asks/`.
+
+## What the shell reads from kuma, and since when
+
+kumaOS tests every field below, and [its contract](https://github.com/Letdown2491/kumaOS/blob/main/docs/contract.md) promises not to remove them ([kumaOS#166](https://github.com/Letdown2491/kumaOS/issues/166)). The release next to each one is the oldest kumaOS that has it, so it is also the oldest kumaOS that part of the shell works on.
+
+| What the shell reads | From | Since kumaOS |
+|---|---|---|
+| `updates.checked`, `updates.error`, `updates.moved` (`name`, `from`, `to`, `severity`), `updates.security` | `kuma update --check --json` | 0.5.0 |
+| `ok`, `error`, and `staged` in the closing document | `kuma update --yes --json`, `kuma upgrade --yes --json` | 44.0.0 |
+| `lane`, `status`, `running.version`, `release.version` | `kuma upgrade --check --json` | 44.10.0 |
+| `version` when `staged` is true | `kuma upgrade --yes --json` | 44.10.0 |
+| Working with no password and no terminal | `kuma upgrade --check --json` | 45.10.0 |
+| `{"progress": "..."}` lines on stderr | `kuma update --yes --json`, `kuma upgrade --yes --json` | 45.11.0 |
+| Exit code zero exactly when `ok` is true | every `--json` command of `kuma` and `kuma-nostr` | 45.13.0 |
+| The signer's documents: prompts, apps, log, status, `bunker` and the destroy dry run | `kuma-nostr ... --json` | 44.4.0 |
+| `keyring_locked` in the status document's `vault` | `kuma-nostr status --json` | 45.7.0 |
+| `needs_uri` on each app | `kuma-nostr apps --json` | 45.9.0 |
+
+Before 45.13.0 only the document was promised, not the exit code.
