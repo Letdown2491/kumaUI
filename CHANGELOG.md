@@ -12,6 +12,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - Koguma no longer hangs when you compute the checksum of a named pipe, and no longer reads forever from a device such as `/dev/zero`. Only regular files have a checksum, and anything else says so at once.
 - Koguma's date filters put a file on the day it was modified even across a daylight-saving change. They used today's offset from UTC for every file, so a file saved late on the night before the clocks changed could count as the wrong day.
 - After an undo, Koguma's status line says the operation was undone, instead of suggesting Ctrl+Z, which would undo the one before it.
+- Higuma leaves control characters out of its window title and caps its length, as it already did for tab labels, so a program's title can't put line breaks or escape codes in the dock or the app switcher.
 
 ## v0.16.0 (2026-12-09)
 

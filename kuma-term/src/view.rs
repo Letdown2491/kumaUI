@@ -3550,11 +3550,28 @@ fn paint_row(
     }
 }
 
+/// The longest window title passed on: the compositor, the dock and the
+/// switcher all cut it shorter anyway.
+const WINDOW_TITLE_MAX: usize = 120;
+
 /// A window's title: the title the shell set, else its folder with the
-/// home folder as `~`, else the app's name.
+/// home folder as `~`, else the app's name. The shell's title is any
+/// program's output (a `cat` of a crafted file can set it), so control
+/// characters are dropped and it is capped, as the tab label does.
 fn window_title(title: Option<&str>, cwd: Option<&str>, home: Option<&str>) -> String {
-    if let Some(title) = title.map(str::trim).filter(|title| !title.is_empty()) {
-        return title.to_string();
+    let clean = title.map(|title| {
+        let printable: String = title.chars().filter(|c| !c.is_control()).collect();
+        let printable = printable.trim();
+        if printable.chars().count() > WINDOW_TITLE_MAX {
+            let mut cut: String = printable.chars().take(WINDOW_TITLE_MAX).collect();
+            cut.push('…');
+            cut
+        } else {
+            printable.to_string()
+        }
+    });
+    if let Some(title) = clean.filter(|title| !title.is_empty()) {
+        return title;
     }
     let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) else {
         return "Higuma".to_string();
@@ -4915,5 +4932,9 @@ mod tests {
         assert_eq!(window_title(None, Some("/home/annie"), home), "/home/annie", "only the home folder itself");
         assert_eq!(window_title(None, Some("/etc"), home), "/etc");
         assert_eq!(window_title(None, None, home), "Higuma");
+        assert_eq!(window_title(Some("a\nb\x1b[31m"), None, home), "ab[31m", "no control characters");
+        assert_eq!(window_title(Some("\x07"), Some("/etc"), home), "/etc", "nothing printable falls back");
+        let long = window_title(Some(&"x".repeat(500)), None, home);
+        assert_eq!(long.chars().count(), WINDOW_TITLE_MAX + 1, "capped, with an ellipsis");
     }
 }
