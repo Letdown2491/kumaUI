@@ -261,7 +261,7 @@ impl Browser {
         // keystroke (render, banner, quicklook, cursor moves), each
         // pass re-allocating a Utf32String per entry. Every listing
         // mutation lands on a fresh Arc (make_mut or a new Arc), so a
-        // pointer compare is the generation check — and the cache's
+        // pointer compare is the generation check, and the cache's
         // own clone keeps refcounts above one, so no make_mut can
         // ever mutate in place under it.
         let mut cache = self.visible_cache.borrow_mut();
@@ -276,10 +276,9 @@ impl Browser {
         // the type, size, and date filters narrow whatever the name
         // filter let through (#120)
         if self.filters.is_active() {
-            let offset = local_offset();
-            let today = local_day(now_secs(), offset);
+            let today = today();
             let tab = self.tab();
-            list.retain(|&ix| self.filters.matches(&tab.entries[ix], today, offset));
+            list.retain(|&ix| self.filters.matches(&tab.entries[ix], today));
         }
         let list = std::sync::Arc::new(list);
         *cache = Some((entries, (self.filter.clone(), self.filters.clone()), list.clone()));

@@ -9,6 +9,9 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 ### Fixed
 
 - Kuma Updates no longer says your packages are up to date when kuma couldn't check them, for example with no network. It shows the check as failed with kuma's reason, and keeps the last list it had.
+- Koguma no longer hangs when you compute the checksum of a named pipe, and no longer reads forever from a device such as `/dev/zero`. Only regular files have a checksum, and anything else says so at once.
+- Koguma's date filters put a file on the day it was modified even across a daylight-saving change. They used today's offset from UTC for every file, so a file saved late on the night before the clocks changed could count as the wrong day.
+- After an undo, Koguma's status line says the operation was undone, instead of suggesting Ctrl+Z, which would undo the one before it.
 
 ## v0.16.0 (2026-12-09)
 
@@ -21,7 +24,7 @@ kuma-monitor 0.7.0
 
 - Koguma shows which files are cut and which are hidden. A cut file gets a dashed outline until you paste it, and hidden files, shown with Ctrl+H, are drawn at half strength. Both work in list and icon view.
 - Koguma's Trash icon in the sidebar shows when the trash has something in it, including files trashed from other apps or on a removable drive. Empty Trash is greyed out while the trash is empty.
-- Koguma's details pane can show a file's checksum. Click Compute SHA-256, or paste the value a download page lists to compare: Koguma reads its type (MD5, SHA-1, SHA-256 or SHA-512) from its length, hashes the file, and says whether they match. Big files hash in the background with progress, and moving to another file cancels. Copy puts the value on the clipboard.
+- Koguma's details pane can show a file's checksum. Click Compute SHA-256, then paste the value a download page lists to compare: Koguma reads its type (MD5, SHA-1, SHA-256 or SHA-512) from its length, hashes the file again if needed, and says whether they match. Big files hash in the background with progress, and moving to another file cancels. Copy puts the value on the clipboard.
 - Koguma lists this session's recent file operations. Click the history button at the right end of the status bar to see what was copied, moved, renamed, trashed or deleted, when, and how much. The newest operation that can be undone has an Undo button, and a running one shows its progress with Cancel.
 - Koguma can filter a folder by type, size, and date modified. The funnel button in the toolbar shows a row of filters: pick several types at once (each shows how many the folder holds), a size, or a date preset or range from a calendar. They combine with typing to filter and with searches, show how many items are left, and reset when you open another folder.
 - Kuma Updates lists firmware updates from fwupd, such as a new BIOS, Secure Boot list or SSD firmware, and counts them in the widget. Each device has its own Install, which first warns that firmware can't be rolled back, and installs run one at a time with their progress. A restart is offered only when a device needs one, and a failed check says so and keeps the last list.

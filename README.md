@@ -102,8 +102,9 @@ For example, `kuma-shell msg volume-up`. The volume, microphone, brightness, med
 
 - **Browse** with tabs, in a list or a grid. The sidebar has your folders and bookmarks, recent files, the trash, network shares, and removable drives.
 - **Preview** text, images, PDFs, EPUB books, and videos in the details pane. Press Space for Quick Look.
-- **Copy, move, rename, compress, and extract.** You can cancel most long operations while they run. Cancelling a copy or move keeps the files already done, and Ctrl+Z undoes it.
-- **Search** by typing. It filters the folder right away, then looks in the folders inside it. You can also search inside files.
+- **Copy, move, rename, compress, and extract.** You can cancel most long operations while they run. Cancelling a copy or move keeps the files already done, and Ctrl+Z undoes it. The history button in the status bar lists this session's operations, with Undo for the newest one that can be undone.
+- **Search** by typing. It filters the folder right away, then looks in the folders inside it. You can also search inside files. The funnel button filters by type, size, and date modified.
+- **Checksums** in the details pane: compute a file's SHA-256 or another type, then paste the value a download page lists to compare.
 - **Connect to a server** over SFTP, FTP, or SMB. Network bookmarks stay in the sidebar, so you can reconnect later.
 - **Go back in time** on systems with kumaOS snapshots. Browse an older version of a folder and restore files from it.
 

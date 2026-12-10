@@ -103,7 +103,22 @@ pub(super) fn hash_file(
     read: &AtomicU64,
     cancel: &AtomicBool,
 ) -> io::Result<String> {
-    let mut file = fs::File::open(path)?;
+    // opened without blocking and checked before any read: a named
+    // pipe would block the open itself, where Cancel can't reach, and a
+    // device such as /dev/zero would never end
+    let mut file = {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc::O_NONBLOCK)
+            .open(path)?
+    };
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "only a regular file has a checksum",
+        ));
+    }
     let mut buf = vec![0u8; SUM_CHUNK];
     let mut hasher = Hasher::new(algo);
     loop {
@@ -581,6 +596,24 @@ mod tests {
         let cancel = AtomicBool::new(true);
         let err = hash_file(&file, Algo::Sha256, &read, &cancel).unwrap_err();
         assert_eq!(err.kind(), io::ErrorKind::Interrupted);
+        assert_eq!(read.load(Ordering::Relaxed), 0);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pipe_or_device_is_refused_at_once() {
+        let dir = test_dir("checksum-fifo");
+        let fifo = dir.join("pipe");
+        let name = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: mkfifo reads the NUL-terminated path it is given
+        assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+        let read = AtomicU64::new(0);
+        let go = AtomicBool::new(false);
+        // with no writer, a blocking open would never return
+        let err = hash_file(&fifo, Algo::Sha256, &read, &go).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
+        let err = hash_file(Path::new("/dev/zero"), Algo::Sha256, &read, &go).unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidInput);
         assert_eq!(read.load(Ordering::Relaxed), 0);
         let _ = fs::remove_dir_all(&dir);
     }

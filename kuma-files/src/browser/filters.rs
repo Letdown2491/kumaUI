@@ -185,19 +185,19 @@ impl Filters {
         !self.types.is_empty() || self.size != SizeRange::Any || self.date != DateRange::Any
     }
 
-    pub(super) fn matches(&self, entry: &Entry, today: i64, offset: i64) -> bool {
-        self.matches_but_type(entry, today, offset)
+    pub(super) fn matches(&self, entry: &Entry, today: i64) -> bool {
+        self.matches_but_type(entry, today)
             && (self.types.is_empty()
                 || TypeGroup::of(entry).is_some_and(|group| self.types.contains(&group)))
     }
 
     /// Everything but the type: what the Type menu counts against, so
     /// its numbers say what picking a type would show.
-    pub(super) fn matches_but_type(&self, entry: &Entry, today: i64, offset: i64) -> bool {
+    pub(super) fn matches_but_type(&self, entry: &Entry, today: i64) -> bool {
         self.size.matches(if entry.is_dir { None } else { entry.size })
             && self
                 .date
-                .matches(entry.modified.map(|secs| local_day(secs, offset)), today)
+                .matches(entry.modified.map(day_of), today)
     }
 
     /// The Type chip's value: "Images", "Images, Documents", "3 types".
@@ -230,15 +230,29 @@ pub(super) enum FilterMenu {
     },
 }
 
-/// This computer's offset from UTC right now, in seconds.
-pub(super) fn local_offset() -> i64 {
-    let now = now_secs() as libc::time_t;
+/// This computer's offset from UTC at one moment, in seconds. It is
+/// asked per moment, not once: across a daylight-saving change, a file
+/// saved the night before has the old offset, and today's would put it
+/// on the wrong day.
+pub(super) fn offset_at(secs: i64) -> i64 {
+    let at = secs as libc::time_t;
     let mut tm: libc::tm = unsafe { std::mem::zeroed() };
     // SAFETY: localtime_r writes only into the tm it is given
-    if unsafe { libc::localtime_r(&now, &mut tm) }.is_null() {
+    if unsafe { libc::localtime_r(&at, &mut tm) }.is_null() {
         return 0;
     }
     tm.tm_gmtoff
+}
+
+/// The local day a moment falls on, in this computer's time zone as it
+/// was at that moment.
+pub(super) fn day_of(secs: i64) -> i64 {
+    local_day(secs, offset_at(secs))
+}
+
+/// Today's local day number.
+pub(super) fn today() -> i64 {
+    day_of(now_secs())
 }
 
 pub(super) fn local_day(secs: i64, offset: i64) -> i64 {
@@ -278,7 +292,7 @@ const MONTHS: [&str; 12] = [
 /// "Dec 8", with the year only when it is not this one.
 fn short_date(day: i64) -> String {
     let (y, m, d) = civil(day);
-    let this_year = civil(local_day(now_secs(), local_offset())).0;
+    let this_year = civil(today()).0;
     let month = &MONTHS[m as usize - 1][..3];
     if y == this_year {
         format!("{month} {d}")
@@ -373,7 +387,7 @@ impl Browser {
             .children(open(1).then(|| self.size_menu(cx)));
         let date_chip = self
             .chip("filter-date", "Modified", date, open(2), cx, |this, cx| {
-                let today = local_day(now_secs(), local_offset());
+                let today = today();
                 let (y, m, _) = civil(today);
                 let menu = match this.filters.date {
                     DateRange::Custom { from, to } => {
@@ -526,11 +540,10 @@ impl Browser {
     }
 
     fn type_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        let today = local_day(now_secs(), local_offset());
-        let offset = local_offset();
+        let today = today();
         let mut counts = [0usize; 7];
         for entry in self.tab().entries.iter() {
-            if self.filters.matches_but_type(entry, today, offset)
+            if self.filters.matches_but_type(entry, today)
                 && let Some(group) = TypeGroup::of(entry)
             {
                 counts[group as usize] += 1;
@@ -632,7 +645,7 @@ impl Browser {
         let len = days_from_civil(ny, nm, 1) - first;
         // 1970-01-01 was a Thursday: Monday-first weekday 3
         let lead = (first + 3).rem_euclid(7);
-        let today = local_day(now_secs(), local_offset());
+        let today = today();
         let lo = start;
         let hi = end.or(start);
         let step = |forward: bool| {
@@ -917,35 +930,38 @@ mod tests {
     fn filters_combine() {
         let day = 86_400;
         let today = 20_000;
+        // noon UTC lands on the same local day in any time zone, since
+        // a file's day is now worked out in this computer's own zone
+        let noon = |d: i64| d * day + 12 * 3600;
         let mut filters = Filters::default();
-        let photo = entry("a.png", false, Some(3 * MB), Some(today * day - 3 * day));
-        let old_pdf = entry("b.pdf", false, Some(80_000), Some(today * day - 40 * day));
-        let folder = entry("dir", true, None, Some(today * day));
+        let photo = entry("a.png", false, Some(3 * MB), Some(noon(today - 3)));
+        let old_pdf = entry("b.pdf", false, Some(80_000), Some(noon(today - 40)));
+        let folder = entry("dir", true, None, Some(noon(today)));
         assert!(!filters.is_active());
-        assert!(filters.matches(&folder, today, 0));
+        assert!(filters.matches(&folder, today));
 
         filters.types.insert(TypeGroup::Images);
         filters.types.insert(TypeGroup::Documents);
-        assert!(filters.matches(&photo, today, 0) && filters.matches(&old_pdf, today, 0));
-        assert!(!filters.matches(&folder, today, 0));
+        assert!(filters.matches(&photo, today) && filters.matches(&old_pdf, today));
+        assert!(!filters.matches(&folder, today));
         assert_eq!(filters.types_label().as_deref(), Some("Images, Documents"));
 
         filters.date = DateRange::Last7;
-        assert!(filters.matches(&photo, today, 0));
-        assert!(!filters.matches(&old_pdf, today, 0));
+        assert!(filters.matches(&photo, today));
+        assert!(!filters.matches(&old_pdf, today));
 
         filters.size = SizeRange::Under1M;
-        assert!(!filters.matches(&photo, today, 0), "3 MB is not under 1 MB");
+        assert!(!filters.matches(&photo, today), "3 MB is not under 1 MB");
         filters.size = SizeRange::M1To100;
-        assert!(filters.matches(&photo, today, 0));
+        assert!(filters.matches(&photo, today));
 
         filters.date = DateRange::Custom { from: today - 40, to: today - 40 };
         filters.size = SizeRange::Any;
-        assert!(filters.matches(&old_pdf, today, 0) && !filters.matches(&photo, today, 0));
+        assert!(filters.matches(&old_pdf, today) && !filters.matches(&photo, today));
         // a size range leaves folders out: they have no size
         let mut sized = Filters::default();
         sized.size = SizeRange::Under1M;
-        assert!(!sized.matches(&folder, today, 0));
+        assert!(!sized.matches(&folder, today));
     }
 
     #[test]
