@@ -236,6 +236,15 @@ impl Switch {
     }
 }
 
+/// For an app with more than one window: which one is selected ("1 of
+/// 2 windows") and what the key shows ("both", "all 3").
+pub fn count_hint(window: usize, windows: usize) -> Option<(String, String)> {
+    (windows > 1).then(|| {
+        let all = if windows == 2 { "both".to_string() } else { format!("all {windows}") };
+        (format!("{} of {windows} windows", window + 1), all)
+    })
+}
+
 /// "Just now", "12 minutes ago", "3 hours ago".
 pub fn ago(age: Duration) -> String {
     let minutes = age.as_secs() / 60;
@@ -577,15 +586,28 @@ impl Render for SwitcherView {
         let mut tiles = div().flex().flex_wrap().justify_center().gap(px(TILE_GAP));
         for (ix, group) in switch.groups.iter().enumerate() {
             let selected = ix == switch.app;
-            let dots = group.windows.len().min(5);
-            let mut marks = div().flex().gap(px(4.)).h(px(5.));
-            for _ in 0..dots {
-                marks = marks.child(div().size(px(5.)).rounded_full().bg(rgb(if selected {
-                    theme.accent
-                } else {
-                    theme.text_dim
-                })));
-            }
+            // how many windows, on the icon's corner, when more than one
+            let count = group.windows.len();
+            let badge = (count > 1).then(|| {
+                div()
+                    .absolute()
+                    .top(px(-6.))
+                    .right(px(-6.))
+                    .min_w(px(20.))
+                    .h(px(20.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .border_2()
+                    .border_color(if selected { rgb(theme.surface).into() } else { rgba(theme.panel_bg) })
+                    .bg(rgb(if selected { theme.accent } else { theme.surface_hover }))
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(if selected { theme.accent_text } else { theme.text }))
+                    .child(count.min(99).to_string())
+            });
             let host = self.host.clone();
             tiles = tiles.child(
                 div()
@@ -596,7 +618,7 @@ impl Render for SwitcherView {
                     .flex_col()
                     .items_center()
                     .justify_center()
-                    .gap(px(10.))
+                    .gap(px(12.))
                     .rounded(px(14.))
                     .when(selected, |el| {
                         el.bg(rgb(theme.surface))
@@ -616,11 +638,13 @@ impl Render for SwitcherView {
                     })
                     .child(
                         div()
+                            .relative()
                             .size(px(64.))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon(group.app.as_ref().and_then(|id| state.icons.get(id)), 64.)),
+                            .child(icon(group.app.as_ref().and_then(|id| state.icons.get(id)), 64.))
+                            .children(badge),
                     )
                     .child(
                         div()
@@ -630,8 +654,7 @@ impl Render for SwitcherView {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(rgb(theme.text))
                             .child(group.name.clone()),
-                    )
-                    .child(marks),
+                    ),
             );
         }
 
@@ -755,13 +778,42 @@ impl Render for SwitcherView {
                             )
                         }),
                 )
-                .child(
+                .child({
+                    let keycap = |label: &'static str| {
+                        div()
+                            .px(px(5.))
+                            .rounded(px(4.))
+                            .bg(rgb(theme.surface))
+                            .text_size(px(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.text))
+                            .child(label)
+                    };
+                    let count = count_hint(switch.window, group.windows.len());
                     div()
                         .flex_none()
+                        .flex()
+                        .flex_col()
+                        .items_end()
+                        .gap(px(3.))
                         .text_size(px(TEXT_SMALL))
                         .text_color(rgb(theme.text_dim))
-                        .child("Q closes it"),
-                )
+                        .when_some(count.as_ref(), |el, (place, all)| {
+                            el.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.))
+                                    .text_color(rgb(theme.text))
+                                    .child(format!("{place} ·"))
+                                    .child(keycap("Alt+`"))
+                                    .child("or")
+                                    .child(keycap("↓"))
+                                    .child(format!("to see {all}")),
+                            )
+                        })
+                        .child(if count.is_some() { "Q closes this one" } else { "Q closes it" })
+                })
                 .into_any_element()
         };
 
@@ -862,6 +914,13 @@ mod tests {
         assert!(switch.target() == 2 || switch.target() == 1);
         let mut one = Switch::start(vec![group("Firefox", &[1])], Step::Next).unwrap();
         assert!(!one.remove(1), "nothing left to switch to");
+    }
+
+    #[test]
+    fn several_windows_say_how_to_reach_them() {
+        assert_eq!(count_hint(0, 1), None, "one window needs no hint");
+        assert_eq!(count_hint(0, 2), Some(("1 of 2 windows".into(), "both".into())));
+        assert_eq!(count_hint(2, 3), Some(("3 of 3 windows".into(), "all 3".into())));
     }
 
     #[test]
