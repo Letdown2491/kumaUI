@@ -265,8 +265,7 @@ pub fn install(device_id: &str) -> InstallOutcome {
     match child {
         Err(err) => InstallOutcome::Failed(format!("fwupdmgr didn't start: {err}")),
         Ok(out) if out.status.success() => InstallOutcome::Installed,
-        // pkexec's codes for a dismissed and a refused password question
-        Ok(out) if matches!(out.status.code(), Some(126 | 127)) && out.stdout.is_empty() => {
+        Ok(out) if crate::updates::pkexec_refused(out.status.code(), &String::from_utf8_lossy(&out.stdout)) => {
             InstallOutcome::Cancelled
         }
         Ok(out) => InstallOutcome::Failed(failure_words(
