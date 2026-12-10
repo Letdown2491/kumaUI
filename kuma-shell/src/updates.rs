@@ -10,7 +10,11 @@
 //!   this computer. On a computer that runs the published image, that
 //!   build moves it off the published image, so the panel asks first.
 //!
-//! Neither check pulls or builds anything. Both actions run under
+//! - **Firmware:** fwupd's updatable devices and their offers, read
+//!   over D-Bus (see `crate::firmware`), installed one device at a
+//!   time (#187).
+//!
+//! Neither check pulls or builds anything. Every action runs under
 //! `pkexec`, so the shell's polkit agent asks for the password.
 
 use std::io::{BufRead, BufReader, Read};
@@ -23,6 +27,8 @@ use std::time::{Duration, Instant};
 use gpui::{App, AppContext as _, Context, Entity};
 use log::warn;
 use serde::Deserialize;
+
+use crate::firmware::{FirmwareList, FirmwareUpdate, InstallOutcome};
 
 /// Check at boot, then every four hours: the check costs a network
 /// round-trip, and packages do not move faster than that.
@@ -173,6 +179,19 @@ pub struct UpdatesState {
     /// The last action's other outcomes (nothing new, cancelled,
     /// failed), kept until the next action starts.
     pub outcome: Option<(Job, ApplyOutcome)>,
+    /// fwupd's last good answer, kept when a later check fails.
+    pub firmware: Option<FirmwareList>,
+    /// The last firmware check's error, and when the kept list is from.
+    pub firmware_error: Option<String>,
+    pub firmware_checked: Option<Instant>,
+    /// The device whose firmware is installing, and fwupd's percentage.
+    pub firmware_installing: Option<String>,
+    pub firmware_progress: Option<u32>,
+    /// The last install's device name and how it ended.
+    pub firmware_outcome: Option<(String, InstallOutcome)>,
+    /// Devices installed this session whose firmware waits for the
+    /// restart (fwupd's own flag covers the ones from before).
+    pub firmware_restart: Vec<String>,
 }
 
 impl Default for UpdatesState {
@@ -193,11 +212,118 @@ impl Default for UpdatesState {
             available: false,
             staged: None,
             outcome: None,
+            firmware: None,
+            firmware_error: None,
+            firmware_checked: None,
+            firmware_installing: None,
+            firmware_progress: None,
+            firmware_outcome: None,
+            firmware_restart: Vec::new(),
         }
     }
 }
 
 impl UpdatesState {
+    /// Firmware updates waiting to be installed.
+    pub fn firmware_count(&self) -> usize {
+        self.firmware.as_ref().map_or(0, |list| list.updates.len())
+    }
+
+    /// Devices whose new firmware waits for the restart, each once.
+    pub fn firmware_waiting(&self) -> Vec<String> {
+        let mut names: Vec<String> = self
+            .firmware
+            .as_ref()
+            .map(|list| list.pending_restart.clone())
+            .unwrap_or_default();
+        for name in &self.firmware_restart {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        names
+    }
+
+    fn take_firmware(&mut self, answer: Result<FirmwareList, String>) {
+        match answer {
+            Ok(list) => {
+                // fwupd's own flag now carries what this session
+                // installed; an empty flag after a restart retires it
+                self.firmware_restart
+                    .retain(|name| !list.pending_restart.contains(name));
+                self.firmware = Some(list);
+                self.firmware_error = None;
+                self.firmware_checked = Some(Instant::now());
+            }
+            Err(err) => {
+                warn!("firmware check failed: {err}");
+                self.firmware_error = Some(err);
+            }
+        }
+    }
+
+    /// Ask fwupd again, alone: after an install, and from Check again.
+    pub fn check_firmware(&mut self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            let answer = cx.background_spawn(async { crate::firmware::check() }).await;
+            let _ = this.update(cx, |state, cx| {
+                state.take_firmware(answer);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Install one device's firmware. One install at a time: a second
+    /// click while one runs does nothing.
+    pub fn install_firmware(&mut self, update: FirmwareUpdate, cx: &mut Context<Self>) {
+        if self.firmware_installing.is_some() {
+            return;
+        }
+        self.firmware_installing = Some(update.device_id.clone());
+        self.firmware_progress = None;
+        self.firmware_outcome = None;
+        cx.notify();
+        let done = Arc::new(AtomicBool::new(false));
+        let flag = done.clone();
+        let id = update.device_id.clone();
+        cx.spawn(async move |this, cx| {
+            let handle = cx.background_spawn(async move {
+                let outcome = crate::firmware::install(&id);
+                flag.store(true, Ordering::Relaxed);
+                outcome
+            });
+            loop {
+                cx.background_executor().timer(Duration::from_millis(700)).await;
+                if done.load(Ordering::Relaxed) {
+                    break;
+                }
+                let percent = cx.background_spawn(async { crate::firmware::percentage() }).await;
+                let _ = this.update(cx, |state, cx| {
+                    if percent.is_some() && state.firmware_progress != percent {
+                        state.firmware_progress = percent;
+                        cx.notify();
+                    }
+                });
+            }
+            let outcome = handle.await;
+            let _ = this.update(cx, |state, cx| {
+                state.firmware_installing = None;
+                state.firmware_progress = None;
+                if outcome == InstallOutcome::Installed
+                    && update.needs_restart
+                    && !state.firmware_restart.contains(&update.name)
+                {
+                    state.firmware_restart.push(update.name.clone());
+                }
+                state.firmware_outcome = Some((update.name.clone(), outcome));
+                state.check_firmware(cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     /// A newer kumaOS release is published.
     pub fn release_behind(&self) -> bool {
         self.releases_offered
@@ -231,15 +357,16 @@ impl UpdatesState {
         cx.notify();
         let ask_release = self.releases_offered;
         cx.spawn(async move |this, cx| {
-            let (fedora, release) = cx
+            let (fedora, release, firmware) = cx
                 .background_spawn(async move {
                     let fedora = check_updates();
                     let release = ask_release.then(check_release);
-                    (fedora, release)
+                    (fedora, release, crate::firmware::check())
                 })
                 .await;
             let _ = this.update(cx, |state, cx| {
                 state.checking = false;
+                state.take_firmware(firmware);
                 state.checked_at = Some(Instant::now());
                 match fedora {
                     Ok(fresh) => {
@@ -568,9 +695,17 @@ fn parse_release(doc: &serde_json::Value) -> Result<ReleaseCheck, String> {
     let status = match json.status.as_str() {
         "current" => ReleaseStatus::Current,
         "behind" => ReleaseStatus::Behind,
-        // anything newer kuma adds is a reason to say "can't tell", the
-        // one verdict that claims nothing
-        _ => ReleaseStatus::Unknown,
+        // kuma says "unknown" when it can't compare images, as on a
+        // computer built here, even while it names both versions; the
+        // versions then decide, and anything else claims nothing
+        _ => match (json.running.version.as_deref(), json.release.version.as_deref()) {
+            (Some(running), Some(latest)) => match (version_parts(running), version_parts(latest)) {
+                (Some(running), Some(latest)) if latest > running => ReleaseStatus::Behind,
+                (Some(running), Some(latest)) if latest == running => ReleaseStatus::Current,
+                _ => ReleaseStatus::Unknown,
+            },
+            _ => ReleaseStatus::Unknown,
+        },
     };
     Ok(ReleaseCheck {
         lane,
@@ -578,6 +713,12 @@ fn parse_release(doc: &serde_json::Value) -> Result<ReleaseCheck, String> {
         running: json.running.version,
         latest: json.release.version,
     })
+}
+
+/// A kumaOS version as numbers ("45.12.0" is [45, 12, 0]), or None when
+/// any part is not a number.
+fn version_parts(version: &str) -> Option<Vec<u64>> {
+    version.split('.').map(|part| part.parse().ok()).collect()
 }
 
 /// Run one action under `pkexec` and the generous timeout. Its step
@@ -1044,6 +1185,20 @@ mod tests {
             release_answer(&doc(r#"{"lane":"fetch","status":"current"}"#)),
             Ok(ReleaseAnswer::Checked(_))
         ));
+        // kuma 45.12.0 on a computer built here: "unknown", yet both
+        // versions are named, and they say a release is out (live)
+        let named = r#"{"actions":[{"cmd":"kuma upgrade --yes","rel":"upgrade","why":"x"}],"check":true,
+            "current":false,"lane":"delta","ok":true,"origin":"ghcr.io/letdown2491/kuma:niri",
+            "release":{"digest":"sha256:bea8","version":"45.12.0"},
+            "running":{"digest":"sha256:1925","version":"45.11.0"},"status":"unknown"}"#;
+        assert_eq!(parse_release(&doc(named)).unwrap().status, ReleaseStatus::Behind);
+        let same = named.replace("45.11.0", "45.12.0");
+        assert_eq!(parse_release(&doc(&same)).unwrap().status, ReleaseStatus::Current);
+        // 45.9.0 is older than 45.10.0, by number, not by text
+        let older = named.replace("45.11.0", "45.9.0");
+        assert_eq!(parse_release(&doc(&older)).unwrap().status, ReleaseStatus::Behind);
+        let odd = named.replace("45.11.0", "45.11.0-dev");
+        assert_eq!(parse_release(&doc(&odd)).unwrap().status, ReleaseStatus::Unknown);
         // a verdict this shell does not know claims nothing
         let newer = r#"{"lane":"fetch","status":"sideways"}"#;
         assert_eq!(parse_release(&doc(newer)).unwrap().status, ReleaseStatus::Unknown);

@@ -58,6 +58,9 @@ pub enum Request {
     /// The media keys' road: only the running shell knows which player
     /// was used last.
     Media(MediaAct),
+    /// A switcher key: niri's Alt+Tab, Alt+Shift+Tab and Alt+` binds
+    /// (#198).
+    Switcher(crate::switcher::Step),
 }
 
 /// The volume keybind's direction.
@@ -92,6 +95,7 @@ impl Request {
             Request::Brightness(_) => "Brightness",
             Request::MicMute => "Mic",
             Request::Media(_) => "Media",
+            Request::Switcher(_) => "Switcher",
         }
     }
 
@@ -120,6 +124,7 @@ impl Request {
             },
             Request::MicMute => "Mute".into(),
             Request::Media(act) => act.method().into(),
+            Request::Switcher(step) => step.name().into(),
         }
     }
 }
@@ -194,6 +199,7 @@ pub fn parse(line: &str) -> Option<Request> {
                 "settings" if value.eq_ignore_ascii_case("toggle") => Some(Request::Settings(None)),
                 "settings" => Page::named(value).map(|page| Request::Settings(Some(page))),
                 "updates" => Some(Request::Updates),
+                "switcher" => crate::switcher::Step::named(value).map(Request::Switcher),
                 "volume" => match value.to_lowercase().as_str() {
                     "up" => Some(Request::Volume(VolumeCmd::Up)),
                     "down" => Some(Request::Volume(VolumeCmd::Down)),

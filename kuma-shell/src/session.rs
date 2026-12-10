@@ -65,6 +65,16 @@ pub struct SessionWindow {
     pub focus_timestamp: Option<FocusTime>,
 }
 
+/// The monotonic clock, which niri's focus timestamps count on.
+fn monotonic_now() -> Option<Duration> {
+    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    // SAFETY: clock_gettime writes only the timespec it is given
+    if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } != 0 {
+        return None;
+    }
+    Some(Duration::new(now.tv_sec as u64, now.tv_nsec as u32))
+}
+
 #[derive(Clone, Copy, Debug, Deserialize, PartialEq, Eq, PartialOrd, Ord)]
 pub struct FocusTime {
     pub secs: u64,
@@ -169,6 +179,10 @@ pub struct SessionState {
     /// more recent. Kept here, so it works on every compositor.
     focus_order: HashMap<u64, u64>,
     focus_count: u64,
+    /// When each window last had focus, for the switcher's "12 minutes
+    /// ago": the compositor's timestamp where it gave one, then this
+    /// mirror's own clock.
+    focus_times: HashMap<u64, std::time::Instant>,
     casts: HashMap<u64, Cast>,
     keyboard_layouts: Option<KeyboardLayouts>,
 }
@@ -220,12 +234,35 @@ impl SessionState {
         self.focus_order.get(&id).copied().unwrap_or(0)
     }
 
+    /// When a window last had focus, if the mirror knows.
+    pub fn focused_at(&self, id: u64) -> Option<std::time::Instant> {
+        self.focus_times.get(&id).copied()
+    }
+
+    /// One workspace by id.
+    pub fn workspace(&self, id: u64) -> Option<&Workspace> {
+        self.workspaces.iter().find(|workspace| workspace.id == id)
+    }
+
+    /// How many screens have workspaces: one screen needs no names.
+    pub fn output_count(&self) -> usize {
+        let mut outputs: Vec<&str> = self
+            .workspaces
+            .iter()
+            .filter_map(|workspace| workspace.output.as_deref())
+            .collect();
+        outputs.sort_unstable();
+        outputs.dedup();
+        outputs.len()
+    }
+
     fn focus_moved(&mut self, id: Option<u64>) {
         if let Some(id) = id
             && self.focused_window != Some(id)
         {
             self.focus_count += 1;
             self.focus_order.insert(id, self.focus_count);
+            self.focus_times.insert(id, std::time::Instant::now());
         }
         self.focused_window = id;
     }
@@ -282,6 +319,7 @@ impl SessionState {
             SessionEvent::Windows(windows) => {
                 self.windows = windows;
                 self.focus_order.retain(|id, _| self.windows.contains_key(id));
+                self.focus_times.retain(|id, _| self.windows.contains_key(id));
                 // the compositor's own order, where it has one: it goes
                 // back further than this mirror does
                 let mut timed: Vec<(FocusTime, u64)> = self
@@ -290,9 +328,19 @@ impl SessionState {
                     .filter_map(|window| Some((window.focus_timestamp?, window.id)))
                     .collect();
                 timed.sort();
-                for (_, id) in timed {
+                let now = monotonic_now();
+                for (time, id) in timed {
                     self.focus_count += 1;
                     self.focus_order.insert(id, self.focus_count);
+                    // niri stamps focus with the monotonic clock
+                    if let Some(now) = now {
+                        let then = Duration::new(time.secs, time.nanos);
+                        if let Some(age) = now.checked_sub(then)
+                            && let Some(at) = std::time::Instant::now().checked_sub(age)
+                        {
+                            self.focus_times.insert(id, at);
+                        }
+                    }
                 }
                 let focused = self
                     .windows

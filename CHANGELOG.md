@@ -6,6 +6,27 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Added
+
+- Koguma shows which files are cut and which are hidden. A cut file gets a dashed outline until you paste it, and hidden files, shown with Ctrl+H, are drawn at half strength. Both work in list and icon view.
+- Koguma's Trash icon in the sidebar shows when the trash has something in it, including files trashed from other apps or on a removable drive. Empty Trash is greyed out while the trash is empty.
+- Koguma's details pane can show a file's checksum. Click Compute SHA-256, or paste the value a download page lists to compare: Koguma reads its type (MD5, SHA-1, SHA-256 or SHA-512) from its length, hashes the file, and says whether they match. Big files hash in the background with progress, and moving to another file cancels. Copy puts the value on the clipboard.
+- Koguma lists this session's recent file operations. Click the history button at the right end of the status bar to see what was copied, moved, renamed, trashed or deleted, when, and how much. The newest operation that can be undone has an Undo button, and a running one shows its progress with Cancel.
+- Koguma can filter a folder by type, size, and date modified. The funnel button in the toolbar shows a row of filters: pick several types at once (each shows how many the folder holds), a size, or a date preset or range from a calendar. They combine with typing to filter and with searches, show how many items are left, and reset when you open another folder.
+- Kuma Updates lists firmware updates from fwupd, such as a new BIOS, Secure Boot list or SSD firmware, and counts them in the widget. Each device has its own Install, which first warns that firmware can't be rolled back, and installs run one at a time with their progress. A restart is offered only when a device needs one, and a failed check says so and keeps the last list.
+- The shell has its own app switcher, in place of niri's. Hold Alt and press Tab to step through your apps, most recently used first, from every workspace and screen, with Shift+Tab to go back. An app with more than one window shows how many on its icon, and Alt+` steps through the selected app's windows. Q closes the selected window, Escape cancels, and letting go of Alt switches. The keys are added to niri's `local.kdl` when the shell starts, so they need no setup.
+
+### Changed
+
+- Higuma's window is named after its active tab: the title your shell sets, such as the running program, or else the folder it is in. The dock's window menu, niri, and the app switcher can now tell terminals apart, where every window used to be called Higuma.
+- In Koguma, Ctrl+Z undoes a whole operation, such as every file of a paste, instead of one file at a time. Pressing it again goes further back, rather than redoing what was just undone.
+- Koguma's code is split into smaller parts. Its file browser was one file of over 18,000 lines, and each area, such as file operations, Quick Look, and the sidebar, now has a file of its own. Nothing changes in how Koguma works.
+
+### Fixed
+
+- Koguma's details pane on the right now sits beside the files, under the tab bar and toolbar. It used to run the full height of the window and squeeze them, cutting off the path.
+- Kuma Updates now shows a new kumaOS release on a computer that builds its own system. kuma can't compare the images there, so it called the release unknown and the widget stayed hidden, even though kuma named both versions. The shell now compares the versions.
+
 ## v0.15.0 (2026-12-08)
 
 kuma-shell 0.15.0

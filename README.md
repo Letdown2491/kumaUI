@@ -51,6 +51,7 @@ Settings also has its position, size, auto-hide, screens, and the order of its p
 ### Panels
 
 - **Launcher:** search for an app as you type. The apps you use most come first.
+- **App switcher:** hold Alt and press Tab to step through your open apps, most recently used first, from every workspace and screen. Shift+Tab goes back, Alt+` steps through the selected app's windows, Q closes the selected window, and Escape cancels. Let go of Alt to switch. On niri, the shell adds these keys to `~/.config/niri/local.kdl` and turns off niri's own switcher.
 - **Quick settings:** sound, brightness, Wi-Fi, Bluetooth, night light, Do Not Disturb, Keep awake, the power profile, and the power options. Use the arrows to choose a speaker, join a network, set the night light's schedule, or choose how long to keep the screen awake.
 - **Settings:** choices for the whole shell, such as the bar, dock, displays, idle times, and wallpapers. Other options are where you use them: weather is in the weather panel, for example.
 - **Others:** notifications, the calendar, media, weather, and the rest open from their widgets.
@@ -69,7 +70,7 @@ You can unlock with your password, or with a fingerprint if your reader is set u
 
 ### Kuma Updates
 
-On kumaOS, this widget shows when a new kumaOS release or Fedora updates are available, and highlights security updates. Its panel shows the two separately, each with its own button, and asks for your password before installing. Installing Fedora updates builds a new system on your computer, so on a computer that uses the published kumaOS image, the panel warns you first. It offers a restart only when something is ready. The widget does not exist on other systems.
+On kumaOS, this widget shows when a new kumaOS release or Fedora updates are available, and highlights security updates. Its panel shows the two separately, each with its own button, and asks for your password before installing. Installing Fedora updates builds a new system on your computer, so on a computer that uses the published kumaOS image, the panel warns you first. It offers a restart only when something is ready. A third section lists firmware updates from fwupd, such as a new BIOS or SSD firmware, and installs them one device at a time after warning that firmware can't be rolled back. The widget does not exist on other systems.
 
 ### Keyboard shortcuts
 
@@ -78,6 +79,7 @@ On kumaOS, this widget shows when a new kumaOS release or Fedora updates are ava
 | Command | What it does |
 |---|---|
 | `launcher-toggle` | Open or close the launcher |
+| `switcher [next\|back\|windows]` | Step the app switcher to the next app, the one before, or the selected app's next window, opening it if needed |
 | `quick-settings` | Open or close quick settings |
 | `keep-awake` | Turn Keep awake on for 1 hour, or off |
 | `settings [page]` | Open Settings, on a page if you name one: `bar`, `widgets`, `dock`, `displays`, `idle`, `wallpapers`, or `about` |

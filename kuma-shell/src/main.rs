@@ -58,6 +58,20 @@ fn main() {
             log::info!("boot: app closure, {}ms", started.elapsed().as_millis());
             let niri = cx.new(|_| SessionState::default());
             kuma_shell::session::connect(&niri, cx);
+            kuma_shell::switcher::init(niri.clone(), cx);
+            // the switcher's keys live in niri's local.kdl: a store from
+            // before them gets them now, and niri reloads it on its own
+            cx.background_spawn(async {
+                if std::env::var_os("NIRI_SOCKET").is_none() {
+                    return;
+                }
+                match kuma_shell::displays::ensure_store() {
+                    Ok(true) => log::info!("switcher: wrote its keys into niri's local.kdl"),
+                    Ok(false) => {}
+                    Err(err) => log::warn!("switcher: niri's local.kdl left alone: {err:#}"),
+                }
+            })
+            .detach();
             log::info!("boot: session connected, {}ms", started.elapsed().as_millis());
 
             let settings = cx.new(|_| Settings::load());
@@ -203,6 +217,9 @@ fn main() {
                                 kuma_shell::panel::PanelKind::Updates,
                                 cx,
                             );
+                        }
+                        kuma_shell::msg::Request::Switcher(step) => {
+                            kuma_shell::switcher::step(step, cx);
                         }
                         kuma_shell::msg::Request::Notifications => {
                             let settings = msg_settings.clone();
@@ -367,6 +384,21 @@ fn run_cli(args: &[String]) -> i32 {
             kuma_shell::msg::send(&kuma_shell::msg::Request::Settings(page))
         }
         "updates" => kuma_shell::msg::send(&kuma_shell::msg::Request::Updates),
+        // the switcher's keys (#198): `switcher` for Alt+Tab, then
+        // `back` for Alt+Shift+Tab and `windows` for Alt+`
+        "switcher" => {
+            let step = match iter.next() {
+                None => Some(kuma_shell::switcher::Step::Next),
+                Some(name) => kuma_shell::switcher::Step::named(name),
+            };
+            match step {
+                Some(step) => kuma_shell::msg::send(&kuma_shell::msg::Request::Switcher(step)),
+                None => {
+                    eprintln!("usage: kuma-shell msg switcher [next|back|windows]");
+                    return 1;
+                }
+            }
+        }
         "notifications" => kuma_shell::msg::send(&kuma_shell::msg::Request::NotificationsPanel),
         "notifications-dnd" => kuma_shell::msg::send(&kuma_shell::msg::Request::Notifications),
         // the terminal's road, exposed for testing the same pipe

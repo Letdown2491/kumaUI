@@ -1653,9 +1653,11 @@ impl ShellBar {
                 if !state.available {
                     return None;
                 }
-                let count = state.updates.len();
+                // firmware counts with the packages, and firmware that
+                // waits for the restart is a staged result like any other
+                let count = state.updates.len() + state.firmware_count();
                 let release = state.release_behind();
-                let staged = state.staged.is_some();
+                let staged = state.staged.is_some() || !state.firmware_waiting().is_empty();
                 if count == 0 && !release && !state.stale && !staged {
                     return None;
                 }
@@ -2542,6 +2544,9 @@ fn quick_settings_button(cx: &Context<ShellBar>, tooltips_on: bool) -> gpui::Sta
 
 /// The Kuma Updates widget's tooltip: what waits, release first.
 fn updates_tooltip(state: &crate::updates::UpdatesState) -> String {
+    if state.staged.is_none() && !state.firmware_waiting().is_empty() {
+        return "Kuma Updates: restart to use the new firmware".to_string();
+    }
     if let Some(staged) = &state.staged {
         return match (staged.job, &staged.version) {
             (crate::updates::Job::Release, Some(v)) => {
@@ -2562,6 +2567,11 @@ fn updates_tooltip(state: &crate::updates::UpdatesState) -> String {
         (0, _) => {}
         (n, 0) => parts.push(format!("{n} Fedora updates")),
         (n, s) => parts.push(format!("{n} Fedora updates ({s} security)")),
+    }
+    match state.firmware_count() {
+        0 => {}
+        1 => parts.push("1 firmware update".to_string()),
+        n => parts.push(format!("{n} firmware updates")),
     }
     if parts.is_empty() {
         return if state.stale {

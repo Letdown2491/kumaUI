@@ -22,6 +22,11 @@ nucleo = "0.5"
 futures = "0.3"
 pulldown-cmark = "0.13.6"
 libc = "0.2"
+# checksums in the details pane; all three are already in the build
+# through other crates, at these versions
+sha2 = "0.10"
+md-5 = "0.10"
+sha1_smol = "1"
 # epub glances: container reads plus the two small XML docs
 zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
 roxmltree = "0.20"
