@@ -849,6 +849,8 @@ pub struct Settings {
     #[serde(default)]
     pub dock: DockSettings,
     #[serde(default)]
+    pub launcher: LauncherSettings,
+    #[serde(default)]
     pub idle: IdleSettings,
     #[serde(default)]
     pub clock: ClockSettings,
@@ -860,6 +862,19 @@ pub struct Settings {
     /// version does not know (#201).
     #[serde(skip)]
     loaded: Loaded,
+}
+
+/// What the launcher's search covers besides apps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LauncherSettings {
+    pub settings: bool,
+}
+
+impl Default for LauncherSettings {
+    fn default() -> Self {
+        Self { settings: true }
+    }
 }
 
 /// How the shell shows times. They are always stored in 24-hour form.
@@ -1351,6 +1366,7 @@ impl Default for Settings {
             night_light: NightLightConfig::default(),
             notifications: NotificationSettings::default(),
             dock: DockSettings::default(),
+            launcher: LauncherSettings::default(),
             idle: IdleSettings::default(),
             clock: ClockSettings::default(),
             sysinfo: SysInfoSettings::default(),
@@ -1750,6 +1766,11 @@ impl Settings {
 
     pub fn toggle_quick_settings(&mut self, cx: &mut Context<Self>) {
         self.bar.quick_settings = !self.bar.quick_settings;
+        self.commit(cx);
+    }
+
+    pub fn toggle_search_settings(&mut self, cx: &mut Context<Self>) {
+        self.launcher.settings = !self.launcher.settings;
         self.commit(cx);
     }
 

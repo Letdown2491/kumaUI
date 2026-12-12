@@ -50,7 +50,7 @@ Settings also has its position, size, auto-hide, screens, and the order of its p
 
 ### Panels
 
-- **Launcher:** search for an app as you type. The apps you use most come first.
+- **Launcher:** search for an app or a setting as you type, or type a calculation. The apps you use most come first. Choosing a setting opens the place to change it. A switch on the Bar page of Settings leaves settings out.
 - **App switcher:** hold Alt and press Tab to step through your open apps, most recently used first, from every workspace and screen. Shift+Tab goes back, Alt+` steps through the selected app's windows, Q closes the selected window, and Escape cancels. Let go of Alt to switch. On niri, the shell adds these keys to `~/.config/niri/local.kdl` and turns off niri's own switcher.
 - **Quick settings:** sound, brightness, Wi-Fi, Bluetooth, night light, Do Not Disturb, Keep awake, the power profile, and the power options. Use the arrows to choose a speaker, join a network, set the night light's schedule, or choose how long to keep the screen awake.
 - **Settings:** choices for the whole shell, such as the bar, dock, displays, idle times, and wallpapers. Other options are where you use them: weather is in the weather panel, for example.

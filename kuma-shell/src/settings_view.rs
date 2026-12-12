@@ -130,7 +130,7 @@ struct LastPage(Option<Page>);
 impl gpui::Global for LastPage {}
 
 impl Page {
-    fn label(self) -> &'static str {
+    pub fn label(self) -> &'static str {
         match self {
             Page::Bar => "Bar",
             Page::Widgets => "Widgets",
@@ -142,7 +142,7 @@ impl Page {
         }
     }
 
-    fn icon(self) -> &'static str {
+    pub fn icon(self) -> &'static str {
         match self {
             Page::Bar => "icons/bar.svg",
             Page::Widgets => "icons/widgets.svg",
@@ -455,6 +455,7 @@ impl SettingsView {
 
     fn bar_page(&self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let bar = self.settings.read(cx).bar.clone();
+        let search_settings = self.settings.read(cx).launcher.settings;
         div()
             .id("page-bar")
             .flex_1()
@@ -550,6 +551,16 @@ impl SettingsView {
                 cx.listener(|this, _, _, cx| {
                     this.settings
                         .update(cx, |settings, cx| settings.toggle_quick_settings(cx));
+                }),
+            ))
+            .child(crate::controls::toggle_row(
+                "toggle-search-settings",
+                "icons/search.svg",
+                "Find settings in the launcher",
+                search_settings,
+                cx.listener(|this, _, _, cx| {
+                    this.settings
+                        .update(cx, |settings, cx| settings.toggle_search_settings(cx));
                 }),
             ))
     }

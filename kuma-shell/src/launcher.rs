@@ -9,6 +9,7 @@ use gpui::{
 
 use crate::imaging::IconImage;
 use crate::panel_kit as kit;
+use crate::settings_search::{self, Setting};
 
 /// The launcher grid's 22px cells decode at twice that for hidpi screens.
 const ICON_RESOLVE_SIZE: u32 = 44;
@@ -643,8 +644,8 @@ fn filtered_indices(apps: &[AppEntry], query: &str) -> Vec<usize> {
 /// How many most-used apps the idle list pins under Frequent.
 const FREQUENT_LIMIT: usize = 4;
 
-/// One entry of the visible list: a section marker, an app row, or a
-/// calculator result.
+/// One entry of the visible list: a section marker, an app row, a
+/// calculator result, or a setting.
 #[derive(Clone, Debug, PartialEq)]
 enum LauncherItem {
     Section(&'static str),
@@ -652,6 +653,8 @@ enum LauncherItem {
     Row(usize),
     /// The evaluated query: copied to the clipboard on Enter.
     Calc(String),
+    /// Opens the page or panel it is on.
+    Setting(&'static Setting),
 }
 
 /// The visible list: while idle, the most-used apps pinned under
@@ -688,6 +691,23 @@ fn sectioned_items(apps: &[AppEntry], query: &str) -> Vec<LauncherItem> {
             .map(LauncherItem::Row),
     );
     items
+}
+
+/// Add the settings the query names. They go below every app it names
+/// too, but above the apps that only happen to have its letters.
+fn add_settings(items: &mut Vec<LauncherItem>, apps: &[AppEntry], query: &str) {
+    let named = |item: &LauncherItem| match item {
+        LauncherItem::Row(index) => {
+            let app = &apps[*index];
+            [&app.name, &app.generic, &app.keywords]
+                .iter()
+                .any(|text| settings_search::names(text, query))
+        }
+        _ => true,
+    };
+    let at = items.iter().rposition(named).map_or(0, |last| last + 1);
+    let found = settings_search::find(query);
+    items.splice(at..at, found.into_iter().map(LauncherItem::Setting));
 }
 
 impl LauncherView {
@@ -869,6 +889,11 @@ impl LauncherView {
                     return;
                 }
             }
+            LauncherItem::Setting(setting) => {
+                // it takes the launcher's place
+                settings_search::open(setting.place, cx);
+                return;
+            }
             LauncherItem::Section(_) => {}
         }
         crate::panel::close_panels(cx);
@@ -877,8 +902,8 @@ impl LauncherView {
     /// The visible rows in selection order, each with its child index
     /// in the scrolled list: section markers sit between the rows, so
     /// scrolling targets the child, not the row number.
-    fn rows(&self) -> Vec<(LauncherItem, usize)> {
-        self.items()
+    fn rows(&self, cx: &App) -> Vec<(LauncherItem, usize)> {
+        self.items(cx)
             .into_iter()
             .enumerate()
             .filter_map(|(child, item)| match item {
@@ -888,8 +913,12 @@ impl LauncherView {
             .collect()
     }
 
-    fn items(&self) -> Vec<LauncherItem> {
-        sectioned_items(&self.apps, &self.query)
+    fn items(&self, cx: &App) -> Vec<LauncherItem> {
+        let mut items = sectioned_items(&self.apps, &self.query);
+        if !self.query.is_empty() && self.settings.read(cx).launcher.settings {
+            add_settings(&mut items, &self.apps, &self.query);
+        }
+        items
     }
 
     fn scroll_selected_into_view(&self, rows: &[(LauncherItem, usize)]) {
@@ -899,7 +928,7 @@ impl LauncherView {
     }
 
     fn handle_key(&mut self, event: &KeyDownEvent, _window: &mut Window, cx: &mut Context<Self>) {
-        let rows = self.rows();
+        let rows = self.rows(cx);
         let key = event.keystroke.key.as_str();
         // any key drops a selection; only typing::edit keeps or makes one
         let mut query_selected = std::mem::take(&mut self.query_selected);
@@ -979,16 +1008,16 @@ impl Focusable for LauncherView {
 
 impl Render for LauncherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let items = self.items();
+        let items = self.items(cx);
         let rows_count = items
             .iter()
             .filter(|item| !matches!(item, LauncherItem::Section(_)))
             .count();
-        // the count's noun: with a calc row in the list the entries
-        // are no longer all apps
+        // the count's noun: with a calculation or a setting in the list
+        // the entries are no longer all apps
         let noun = if items
             .iter()
-            .any(|item| matches!(item, LauncherItem::Calc(_)))
+            .any(|item| matches!(item, LauncherItem::Calc(_) | LauncherItem::Setting(_)))
         {
             if rows_count == 1 { "result" } else { "results" }
         } else if rows_count == 1 {
@@ -1017,6 +1046,18 @@ impl Render for LauncherView {
                             }
                         });
                     calc_row(self.query.clone(), result, at == selected, hover).into_any_element()
+                }
+                LauncherItem::Setting(setting) => {
+                    let at = position;
+                    position += 1;
+                    let hover =
+                        cx.listener(move |this: &mut Self, _: &gpui::MouseMoveEvent, _, cx| {
+                            if this.selected != at {
+                                this.selected = at;
+                                cx.notify();
+                            }
+                        });
+                    setting_row(setting, at == selected, hover).into_any_element()
                 }
                 LauncherItem::Row(app_index) => {
                     let at = position;
@@ -1047,6 +1088,7 @@ impl Render for LauncherView {
         let painted = self.bounds.clone();
         let query = self.query.clone();
         let query_selected = self.query_selected;
+        let search_settings = self.settings.read(cx).launcher.settings;
         let key_handler = cx.listener(Self::handle_key);
         let clear = cx.listener(move |this, _, _, cx| {
             this.query.clear();
@@ -1134,7 +1176,11 @@ impl Render for LauncherView {
                                         div()
                                             .pl(px(2.))
                                             .text_color(rgb(crate::theme::current().text_dim))
-                                            .child("Search apps, or type a calculation"),
+                                            .child(if search_settings {
+                                                "Search apps and settings, or type a calculation"
+                                            } else {
+                                                "Search apps, or type a calculation"
+                                            }),
                                     )
                                 }),
                         )
@@ -1166,7 +1212,11 @@ impl Render for LauncherView {
                         .when(rows_count == 0, |el| {
                             el.child(kit::empty_state(
                                 "icons/search.svg",
-                                "No apps match",
+                                if search_settings {
+                                    "No apps or settings match"
+                                } else {
+                                    "No apps match"
+                                },
                                 "Try a shorter name.",
                             ))
                         })
@@ -1320,9 +1370,8 @@ fn app_row(
         })
 }
 
-/// The calculator's row, the app row's shape: result up front, the
-/// query it came from beneath, and the Enter affordance on selection.
-/// Click and Enter do the same thing: the result lands on the
+/// The calculator's row: result up front, the query it came from
+/// beneath. Click and Enter do the same thing: the result lands on the
 /// clipboard and the panel closes, the same dismissal a launch gets.
 fn calc_row(
     query: String,
@@ -1330,8 +1379,50 @@ fn calc_row(
     is_selected: bool,
     on_hover: impl Fn(&gpui::MouseMoveEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<Div> {
+    plain_row(
+        "calc".into(),
+        "icons/calc.svg",
+        format!("= {result}"),
+        format!("Enter copies · {query}"),
+        is_selected,
+        on_hover,
+        move |cx| {
+            cx.write_to_clipboard(gpui::ClipboardItem::new_string(result.clone()));
+            crate::panel::close_panels(cx);
+        },
+    )
+}
+
+/// A setting's row: what it is, and where.
+fn setting_row(
+    setting: &'static Setting,
+    is_selected: bool,
+    on_hover: impl Fn(&gpui::MouseMoveEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> gpui::Stateful<Div> {
+    plain_row(
+        SharedString::from(format!("setting-{}", setting.title)),
+        setting.icon(),
+        setting.title.to_string(),
+        setting.place_name(),
+        is_selected,
+        on_hover,
+        |cx| settings_search::open(setting.place, cx),
+    )
+}
+
+/// A row that is not an app, in the app row's shape, with the Enter
+/// affordance on selection.
+fn plain_row(
+    id: SharedString,
+    icon: &'static str,
+    title: String,
+    note: String,
+    is_selected: bool,
+    on_hover: impl Fn(&gpui::MouseMoveEvent, &mut gpui::Window, &mut gpui::App) + 'static,
+    choose: impl Fn(&mut App) + 'static,
+) -> gpui::Stateful<Div> {
     div()
-        .id("calc")
+        .id(id)
         .flex()
         .items_center()
         .gap_2()
@@ -1345,22 +1436,14 @@ fn calc_row(
             crate::theme::current().inset
         }))
         .on_mouse_move(on_hover)
-        .on_mouse_down(gpui::MouseButton::Left, {
-            // the row hands its own copy to the click; the live one
-            // stays for the "= result" line
-            let clipboard = result.clone();
-            move |_, _, cx| {
-                cx.write_to_clipboard(gpui::ClipboardItem::new_string(clipboard.clone()));
-                crate::panel::close_panels(cx);
-            }
-        })
+        .on_mouse_down(gpui::MouseButton::Left, move |_, _, cx| choose(cx))
         .hover(|style| style.bg(rgb(crate::theme::current().surface_hover)))
         .child(
             // the glyph sits directly on the row, tinting accent when
             // the row is selected, like the app rows' icons
             div().w(px(24.)).flex().justify_center().child(
                 gpui::svg()
-                    .path("icons/calc.svg")
+                    .path(icon)
                     .size(px(18.))
                     .text_color(rgb(if is_selected {
                         crate::theme::current().accent
@@ -1386,14 +1469,14 @@ fn calc_row(
                         })
                         .text_color(rgb(crate::theme::current().text))
                         .truncate()
-                        .child(format!("= {result}")),
+                        .child(title),
                 )
                 .child(
                     div()
                         .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::current().text_dim))
                         .truncate()
-                        .child(format!("Enter copies · {query}")),
+                        .child(note),
                 ),
         )
         .when(is_selected, |el| {
@@ -1756,5 +1839,30 @@ mod tests {
                 .iter()
                 .any(|item| matches!(item, LauncherItem::Calc(_)))
         );
+    }
+
+    #[test]
+    fn settings_follow_the_apps_the_query_names() {
+        let titles = |names: &[&str], query: &str| -> Vec<String> {
+            let apps: Vec<AppEntry> = names.iter().map(|name| entry(name, 0)).collect();
+            let mut items = sectioned_items(&apps, query);
+            add_settings(&mut items, &apps, query);
+            let title = |item: &LauncherItem| match item {
+                LauncherItem::Row(index) => apps[*index].name.clone(),
+                LauncherItem::Setting(setting) => setting.title.to_string(),
+                other => panic!("{other:?}"),
+            };
+            items.iter().map(title).collect()
+        };
+        assert_eq!(
+            titles(&["Bluetooth Manager"], "bluetooth"),
+            ["Bluetooth Manager", "Bluetooth"]
+        );
+        // it only has the letters
+        assert_eq!(
+            titles(&["Web Archive Manager"], "warm"),
+            ["Night light", "Web Archive Manager"]
+        );
+        assert_eq!(titles(&["Files"], "files"), ["Files"]);
     }
 }

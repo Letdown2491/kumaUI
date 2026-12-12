@@ -57,6 +57,7 @@ pub mod schedule;
 pub mod scroll;
 pub mod session;
 pub mod settings;
+pub mod settings_search;
 pub mod settings_view;
 pub mod slider_panel;
 pub mod surfaces;
