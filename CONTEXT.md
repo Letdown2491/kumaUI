@@ -96,6 +96,7 @@ Most of it is the file browser: `kuma-files/src/browser.rs` holds its state and 
 - **Beat**: Kamuy's update, once a second. A background task reads the processes and asks niri for its windows, then sends the results to the window. The interface never reads them itself, so a slow disk cannot freeze it.
 - **App group**: one row in the table, for an app and its helper processes. A process belongs to the app whose window it has, or else to its nearest parent with a window. If there is neither, it is grouped by its own name.
 - **Background summary**: one row for background services that do not belong to an app.
+- **Drive health** (`drives.rs`): what udisks2 says about each drive, read once a minute, or every five seconds during a self-test. Apart from closing processes, starting a self-test is the only thing Kamuy does to the computer.
 - **Private pages**: the memory Kamuy shows, which is the memory in use minus the part shared with other programs.
 
 ## Principles

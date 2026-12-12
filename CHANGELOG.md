@@ -9,6 +9,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 ### Added
 
 - **Kamuy:** a graphics card tile, with how busy the card is, its temperature, and its memory. Click it for more. Only AMD cards are supported so far, and others say so.
+- **Kamuy:** a drives tile that says whether your drives are healthy. Click it for their temperature, wear, and hours of use, and to run a self-test, which asks for your password. Drives that don't report their health say so.
 - **Kamuy:** double-click an app or process, or press Enter on it, to see its full command, folder, parent, user, state, threads, and how long it has run.
 - **Kamuy:** click a column again to reverse its order.
 - **Kamuy:** it now remembers which cards and apps you had open, as well as your sorting and filter.

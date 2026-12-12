@@ -17,6 +17,7 @@ use gpui::{
 };
 
 use crate::detail::{self, Detail};
+use crate::drives::{self, Drive};
 use crate::gpu;
 use crate::niri;
 use crate::sample::{self, AppGroup, GroupHit, ProcRow, Sampler, Snapshot, SortKey};
@@ -152,16 +153,18 @@ enum Card {
     Battery,
     Mem,
     Disks,
+    Drives,
     Nets,
 }
 
 impl Card {
-    const ALL: [Card; 6] = [
+    const ALL: [Card; 7] = [
         Card::Cores,
         Card::Gpu,
         Card::Battery,
         Card::Mem,
         Card::Disks,
+        Card::Drives,
         Card::Nets,
     ];
 
@@ -173,6 +176,7 @@ impl Card {
             Card::Battery => "battery",
             Card::Mem => "memory",
             Card::Disks => "disks",
+            Card::Drives => "drives",
             Card::Nets => "network",
         }
     }
@@ -277,6 +281,12 @@ pub(crate) struct MonitorView {
     /// until the first arrow press or row click, so a window nobody
     /// has steered in wears no highlight.
     cursor: Option<usize>,
+    /// The drives and their health. Empty hides their card.
+    drives: Vec<Drive>,
+    /// The drive whose self-test is waiting for the password.
+    test_asked: Option<String>,
+    /// The drive whose self-test didn't start, and why.
+    test_refused: Option<(String, String)>,
     /// The details of the row last aimed at, while open.
     detail: Option<OpenDetail>,
     /// The pid one SIGTERM already went to from the kill key: a
@@ -386,6 +396,9 @@ impl MonitorView {
             filter: saved.filter,
             copied_flash: None,
             cursor: None,
+            drives: Vec::new(),
+            test_asked: None,
+            test_refused: None,
             detail: None,
             sigterm_pid: None,
             kill_confirm: None,
@@ -438,6 +451,28 @@ impl MonitorView {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+        })
+        .detach();
+
+        // the drives' health moves in hours, so it has a slow beat of
+        // its own, quicker only while a self-test counts down
+        cx.spawn(async move |this, cx| {
+            loop {
+                let read = cx
+                    .background_executor()
+                    .spawn(async { drives::read() })
+                    .await;
+                let Ok(testing) = this.update(cx, |this, cx| this.take_drives(read, cx)) else {
+                    break;
+                };
+                for _ in 0..if testing { 1 } else { 12 } {
+                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                    // one just started: don't sit out the long wait
+                    if this.read_with(cx, |this, _| this.testing()).unwrap_or(true) {
+                        break;
+                    }
+                }
             }
         })
         .detach();
@@ -654,6 +689,61 @@ impl MonitorView {
             |this| &mut this.save_pending,
             |this| this.save_state(),
         );
+    }
+
+    // ---------- the drives ----------
+
+    /// Land one read of the drives. Returns whether a self-test runs.
+    fn take_drives(&mut self, read: zbus::Result<Vec<Drive>>, cx: &mut Context<Self>) -> bool {
+        // old health is worse than none, so a failed read clears it
+        let drives = read.unwrap_or_else(|err| {
+            log::info!("the drives' health could not be read: {err}");
+            Vec::new()
+        });
+        if self.drives != drives {
+            self.drives = drives;
+            cx.notify();
+        }
+        self.testing()
+    }
+
+    fn testing(&self) -> bool {
+        self.drives.iter().any(|drive| {
+            drive
+                .report
+                .as_ref()
+                .is_some_and(|report| matches!(report.test, drives::Test::Running { .. }))
+        })
+    }
+
+    /// Start one drive's self-test. udisks2 asks for the password.
+    fn start_test(&mut self, path: String, kind: drives::Kind, cx: &mut Context<Self>) {
+        if self.test_asked.is_some() {
+            return;
+        }
+        self.test_asked = Some(path.clone());
+        self.test_refused = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let drive = path.clone();
+            let (started, read) = cx
+                .background_executor()
+                .spawn(async move {
+                    let started = drives::start_test(&drive, kind);
+                    (started, drives::read())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.test_asked = None;
+                // a password not given is an answer, not a failure
+                if let Err(why) = started {
+                    this.test_refused = Some((path, why));
+                }
+                this.take_drives(read, cx);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     // ---------- the details panel ----------
@@ -1166,19 +1256,21 @@ impl MonitorView {
         // single-width card is the same width in every row by
         // construction; flex distribution kept drifting by pixels.
         let battery = kuma_platform::battery::total(&v.batteries);
-        // a graphics card adds a column, and no height: the table keeps
-        // its room
+        // the graphics and drives cards add a column, and no height: the
+        // table keeps its room. The wide cards fill what is left over
         let has_gpu = !v.gpus.is_empty();
-        let columns = if has_gpu { 4 } else { 3 };
-        // beside a battery card the cpu card is one column, with the
-        // other cards' window
-        let cpu_hist = match battery {
-            Some(_) => &self.history[self.history.len().saturating_sub(CARD_HIST)..],
-            None => &self.history[..],
+        let has_drives = !self.drives.is_empty();
+        let columns: u16 = if has_gpu || has_drives { 4 } else { 3 };
+        let cpu_span = columns - 1 - u16::from(has_gpu) - u16::from(battery.is_some());
+        let mem_span = columns - 2 - u16::from(has_drives);
+        // one column wide, it shows the other cards' window
+        let cpu_hist = match cpu_span {
+            1 => &self.history[self.history.len().saturating_sub(CARD_HIST)..],
+            _ => &self.history[..],
         };
         let cpu_card = self
             .card_base("CPU")
-            .when(battery.is_none(), |card| card.col_span(2))
+            .col_span(cpu_span)
             .child(
                 div()
                     .text_size(px(14.))
@@ -1466,6 +1558,36 @@ impl MonitorView {
             })
             .debug_selector(|| "card-disk".into());
 
+        let drives_card = has_drives.then(|| {
+            let (value, note, wrong) = drives_lines(&self.drives);
+            self.card_base("DRIVES")
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .truncate()
+                        .when(wrong, |value| value.text_color(theme::accent()))
+                        .debug_selector(|| "val-drives".into())
+                        .child(value),
+                )
+                // the spark's height, so the notes line up
+                .child(div().h(px(CARD_SPARK_H)))
+                .child(
+                    div()
+                        .text_size(px(9.))
+                        .text_color(theme::text_dim())
+                        .truncate()
+                        .child(note),
+                )
+                .id("card-drives")
+                .on_click({
+                    let this = this.clone();
+                    move |_, _, app| {
+                        let _ = this.update(app, |this, cx| this.toggle_card(Card::Drives, cx));
+                    }
+                })
+                .debug_selector(|| "card-drives".into())
+        });
+
         let net_card = self
             .card_base("NET")
             .child(
@@ -1530,7 +1652,7 @@ impl MonitorView {
                     .grid_cols(columns)
                     .gap_2()
                     .debug_selector(|| "vitals-strip-2".into())
-                    .child(psi_card.when(has_gpu, |card| card.col_span(2)))
+                    .child(psi_card.col_span(columns - 2))
                     .child(load_card)
                     .child(procs_card),
             )
@@ -1540,8 +1662,9 @@ impl MonitorView {
                     .grid_cols(columns)
                     .gap_2()
                     .debug_selector(|| "vitals-strip-3".into())
-                    .child(mem_card.when(has_gpu, |card| card.col_span(2)))
+                    .child(mem_card.col_span(mem_span))
                     .child(disk_card)
+                    .children(drives_card)
                     .child(net_card),
             )
             .children(
@@ -1558,6 +1681,10 @@ impl MonitorView {
                         )
                     },
                 ),
+            )
+            .children(
+                (self.open_cards.contains(&Card::Drives) && has_drives)
+                    .then(|| self.drives_detail(this)),
             )
             .children(
                 (self.open_cards.contains(&Card::Nets) && !self.vitals.nets.is_empty()).then(
@@ -1757,6 +1884,78 @@ impl MonitorView {
                             .child(battery_line(battery)),
                     )
             }))
+    }
+
+    /// The drives drop-down: each drive's name and facts, what is wrong
+    /// with it, and its self-test.
+    fn drives_detail(&self, this: &WeakEntity<Self>) -> Div {
+        self.dropdown_base("DRIVES")
+            .children(self.drives.iter().map(|drive| {
+                let mut lines: Vec<String> = Vec::new();
+                let mut act: Option<(drives::Kind, &str)> = None;
+                if let Some(report) = &drive.report {
+                    lines.extend(report.problems.iter().cloned());
+                    let running = matches!(report.test, drives::Test::Running { .. });
+                    if self.test_asked.as_deref() == Some(drive.path.as_str()) {
+                        act = Some((report.kind, "Asking\u{2026}"));
+                    } else if !running {
+                        act = Some((report.kind, "Run self-test"));
+                    }
+                }
+                if let Some((path, why)) = &self.test_refused
+                    && *path == drive.path
+                {
+                    lines.push(format!("The self-test didn't start: {why}"));
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .text_size(px(9.))
+                    .child(
+                        div()
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .child(drive.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(theme::text_dim())
+                                    .child(drive_facts(drive)),
+                            )
+                            .children(act.map(|(kind, label)| {
+                                let (this, path) = (this.clone(), drive.path.clone());
+                                div()
+                                    .id(SharedString::from(format!("test/{}", drive.path)))
+                                    .debug_selector(|| "self-test".into())
+                                    .flex_none()
+                                    .px_2()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(theme::border())
+                                    .hover(|style| style.bg(theme::row_hover()))
+                                    .child(label.to_string())
+                                    .on_click(move |_, _, app| {
+                                        let _ = this.update(app, |this, cx| {
+                                            this.start_test(path.clone(), kind, cx)
+                                        });
+                                    })
+                            })),
+                    )
+                    .children(
+                        lines
+                            .into_iter()
+                            .map(|line| div().text_color(theme::accent()).child(line)),
+                    )
+            }))
+            .debug_selector(|| "drives-detail".into())
     }
 
     /// The graphics drop-down: each card's name and sensors, then its
@@ -2663,6 +2862,60 @@ fn meter(frac: f32, fill: Rgba, fill_sel: Option<&str>) -> Div {
         .child(div().h_full().flex_grow(1. - frac).min_w(px(0.)))
 }
 
+/// The drives card's headline and note, and whether something is wrong.
+fn drives_lines(drives: &[Drive]) -> (String, String, bool) {
+    let reports: Vec<&drives::Report> = drives
+        .iter()
+        .filter_map(|drive| drive.report.as_ref())
+        .collect();
+    if reports.is_empty() {
+        return ("\u{2014}".into(), "health not reported".into(), false);
+    }
+    let wrong = reports
+        .iter()
+        .filter(|report| !report.problems.is_empty())
+        .count();
+    let value = match (wrong, drives.len()) {
+        (0, _) => "Healthy".to_string(),
+        (_, 1) => "Needs attention".to_string(),
+        (1, _) => "1 needs attention".to_string(),
+        (wrong, _) => format!("{wrong} need attention"),
+    };
+    let running = reports
+        .iter()
+        .any(|report| matches!(report.test, drives::Test::Running { .. }));
+    let note = if running {
+        "self-test running".to_string()
+    } else if let [report] = reports[..]
+        && let Some(worn) = report.worn
+    {
+        format!("{worn}% worn \u{b7} click for detail")
+    } else {
+        "click for detail".to_string()
+    };
+    (value, note, wrong > 0)
+}
+
+/// What one drive says about itself, on one line.
+fn drive_facts(drive: &Drive) -> String {
+    let Some(report) = &drive.report else {
+        return "doesn't report its health".into();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    parts.extend(report.temp.map(|temp| format!("{temp:.0}\u{b0}C")));
+    parts.extend(report.worn.map(|worn| format!("{worn}% worn")));
+    parts.extend(report.hours.map(|hours| format!("{hours} hours on")));
+    parts.push(match report.test {
+        drives::Test::Never => "never self-tested".into(),
+        drives::Test::Running { left: Some(left) } => format!("self-test: {left}% left"),
+        drives::Test::Running { left: None } => "self-test running".into(),
+        drives::Test::Passed => "last self-test passed".into(),
+        drives::Test::Failed => "last self-test failed".into(),
+        drives::Test::Unfinished => "last self-test didn't finish".into(),
+    });
+    parts.join(" \u{b7} ")
+}
+
 /// The graphics card's headline and note.
 fn gpu_lines(gpus: &[gpu::Gpu]) -> (String, String) {
     if let Some((gpu, reading)) = gpu::busiest(gpus) {
@@ -2995,6 +3248,53 @@ mod tests {
         assert_eq!(battery_note(&total, &[], None), "full");
     }
 
+    fn tdrive(name: &str, test: Option<drives::Test>, problems: &[&str]) -> Drive {
+        Drive {
+            path: format!("/drives/{name}"),
+            name: name.into(),
+            report: test.map(|test| drives::Report {
+                kind: drives::Kind::Nvme,
+                problems: problems.iter().map(|line| line.to_string()).collect(),
+                worn: Some(9),
+                temp: Some(51.85),
+                hours: Some(4574),
+                test,
+            }),
+        }
+    }
+
+    #[test]
+    fn the_drives_card_leads_with_what_is_wrong() {
+        use drives::Test::{Passed, Running};
+        let good = || tdrive("good", Some(Passed), &[]);
+        let silent = || tdrive("stick", None, &[]);
+        let bad = || tdrive("bad", Some(Passed), &["It has 3 bad sectors."]);
+        assert_eq!(
+            drives_lines(&[good(), silent()]),
+            (
+                "Healthy".into(),
+                "9% worn \u{b7} click for detail".into(),
+                false
+            )
+        );
+        // silence is not health
+        assert_eq!(drives_lines(&[silent()]).0, "\u{2014}");
+        assert_eq!(drives_lines(&[bad()]).0, "Needs attention");
+        assert_eq!(drives_lines(&[good(), bad()]).0, "1 needs attention");
+        assert!(drives_lines(&[bad(), bad()]).2);
+        let testing = tdrive("good", Some(Running { left: Some(40) }), &[]);
+        assert_eq!(
+            drives_lines(std::slice::from_ref(&testing)).1,
+            "self-test running"
+        );
+        assert!(drive_facts(&testing).ends_with("self-test: 40% left"));
+        assert_eq!(
+            drive_facts(&good()),
+            "52\u{b0}C \u{b7} 9% worn \u{b7} 4574 hours on \u{b7} last self-test passed"
+        );
+        assert_eq!(drive_facts(&silent()), "doesn't report its health");
+    }
+
     #[test]
     fn the_gpu_card_says_why_it_has_no_number() {
         let gpu = |state| gpu::Gpu {
@@ -3291,6 +3591,13 @@ mod tests {
                 }),
             }];
             view.open_cards.insert(Card::Gpu);
+            // a drive takes the wide memory card's second column
+            view.drives = vec![tdrive(
+                "bear",
+                Some(drives::Test::Never),
+                &["It is too hot."],
+            )];
+            view.open_cards.insert(Card::Drives);
             view.mem_used = view.mem_total;
             view.swap_used = 8 * 1024 * 1024 * 1024;
             view.swap_total = view.swap_used;
@@ -3323,12 +3630,16 @@ mod tests {
                 ("card-procs", "vitals-strip-2"),
                 ("card-mem", "vitals-strip-3"),
                 ("card-disk", "vitals-strip-3"),
+                ("card-drives", "vitals-strip-3"),
                 ("card-net", "vitals-strip-3"),
             ]
             .iter()
             .map(|(card, row)| (card.to_string(), row.to_string(), probe(card)))
             .collect();
             assert!(probe("gpu-detail").size.height > px(60.));
+            let detail = probe("drives-detail");
+            let button = probe("self-test");
+            assert!(button.right() <= detail.right() && button.bottom() <= detail.bottom());
             let track = probe("mem-track");
             let fill = probe("mem-fill");
             (rows, cards, track, fill)
@@ -3372,7 +3683,9 @@ mod tests {
             "card-gpu",
             "card-temp",
             "card-procs",
+            "card-mem",
             "card-disk",
+            "card-drives",
             "card-net",
         ] {
             let w = width_of(sel);
@@ -3381,7 +3694,7 @@ mod tests {
                 "{sel} is {w:?} wide but the grid unit is {unit:?}"
             );
         }
-        for sel in ["card-cpu", "card-psi", "card-mem"] {
+        for sel in ["card-cpu", "card-psi"] {
             let w = width_of(sel);
             assert!(
                 (w - (unit * 2. + px(8.))).abs() < px(2.),
