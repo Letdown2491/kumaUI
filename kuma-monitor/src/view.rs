@@ -17,6 +17,7 @@ use gpui::{
 };
 
 use crate::detail::{self, Detail};
+use crate::gpu;
 use crate::niri;
 use crate::sample::{self, AppGroup, GroupHit, ProcRow, Sampler, Snapshot, SortKey};
 use crate::stats::{Stats, Vitals};
@@ -147,6 +148,7 @@ impl Col {
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 enum Card {
     Cores,
+    Gpu,
     Battery,
     Mem,
     Disks,
@@ -154,8 +156,9 @@ enum Card {
 }
 
 impl Card {
-    const ALL: [Card; 5] = [
+    const ALL: [Card; 6] = [
         Card::Cores,
+        Card::Gpu,
         Card::Battery,
         Card::Mem,
         Card::Disks,
@@ -166,6 +169,7 @@ impl Card {
     fn name(self) -> &'static str {
         match self {
             Card::Cores => "cores",
+            Card::Gpu => "gpu",
             Card::Battery => "battery",
             Card::Mem => "memory",
             Card::Disks => "disks",
@@ -224,6 +228,8 @@ pub(crate) struct MonitorView {
     net_hist: Vec<f32>,
     temp_hist: Vec<f32>,
     procs_hist: Vec<f32>,
+    /// How busy the busiest graphics card was, in percent.
+    gpu_hist: Vec<f32>,
     /// Memory usage in percent, the mem card's sparkline: a fixed
     /// 0-100 scale, since memory's moves are too small for
     /// peak-scaling to tell the truth about.
@@ -358,6 +364,7 @@ impl MonitorView {
             net_hist: Vec::new(),
             temp_hist: Vec::new(),
             procs_hist: Vec::new(),
+            gpu_hist: Vec::new(),
             mem_hist: Vec::new(),
             core_usage: Vec::new(),
             power_hist: Vec::new(),
@@ -529,6 +536,10 @@ impl MonitorView {
             push_hist(&mut self.temp_hist, temp, CARD_HIST);
         }
         push_hist(&mut self.procs_hist, vitals.procs_running as f32, CARD_HIST);
+        if !vitals.gpus.is_empty() {
+            let busy = gpu::busiest(&vitals.gpus).map_or(0., |(_, reading)| reading.busy);
+            push_hist(&mut self.gpu_hist, busy, CARD_HIST);
+        }
         let mem_pct_now = if snap.mem_total > 0 {
             snap.mem_used as f32 / snap.mem_total as f32 * 100.
         } else {
@@ -1142,6 +1153,10 @@ impl MonitorView {
         // single-width card is the same width in every row by
         // construction; flex distribution kept drifting by pixels.
         let battery = kuma_platform::battery::total(&v.batteries);
+        // a graphics card adds a column, and no height: the table keeps
+        // its room
+        let has_gpu = !v.gpus.is_empty();
+        let columns = if has_gpu { 4 } else { 3 };
         // beside a battery card the cpu card is one column, with the
         // other cards' window
         let cpu_hist = match battery {
@@ -1206,6 +1221,34 @@ impl MonitorView {
                     }),
             )
             .debug_selector(|| "card-temp".into());
+
+        let gpu_card = has_gpu.then(|| {
+            let (value, note) = gpu_lines(&v.gpus);
+            self.card_base("GPU")
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .truncate()
+                        .debug_selector(|| "val-gpu".into())
+                        .child(value),
+                )
+                .child(spark(&self.gpu_hist, Some(100.), CARD_SPARK_H))
+                .child(
+                    div()
+                        .text_size(px(9.))
+                        .text_color(theme::text_dim())
+                        .truncate()
+                        .child(note),
+                )
+                .id("card-gpu")
+                .on_click({
+                    let this = this.clone();
+                    move |_, _, app| {
+                        let _ = this.update(app, |this, cx| this.toggle_card(Card::Gpu, cx));
+                    }
+                })
+                .debug_selector(|| "card-gpu".into())
+        });
 
         let battery_card = battery.map(|total| {
             let limit = v.batteries.iter().find_map(|battery| battery.limit);
@@ -1451,10 +1494,11 @@ impl MonitorView {
             .child(
                 div()
                     .grid()
-                    .grid_cols(3)
+                    .grid_cols(columns)
                     .gap_2()
                     .debug_selector(|| "vitals-strip".into())
                     .child(cpu_card)
+                    .children(gpu_card)
                     .child(temp_card)
                     .children(battery_card),
             )
@@ -1462,6 +1506,7 @@ impl MonitorView {
                 (self.open_cards.contains(&Card::Cores) && !self.core_usage.is_empty())
                     .then(|| self.cores_row()),
             )
+            .children((self.open_cards.contains(&Card::Gpu) && has_gpu).then(|| self.gpu_detail()))
             .children(
                 (self.open_cards.contains(&Card::Battery) && !self.vitals.batteries.is_empty())
                     .then(|| self.battery_detail()),
@@ -1469,20 +1514,20 @@ impl MonitorView {
             .child(
                 div()
                     .grid()
-                    .grid_cols(3)
+                    .grid_cols(columns)
                     .gap_2()
                     .debug_selector(|| "vitals-strip-2".into())
-                    .child(psi_card)
+                    .child(psi_card.when(has_gpu, |card| card.col_span(2)))
                     .child(load_card)
                     .child(procs_card),
             )
             .child(
                 div()
                     .grid()
-                    .grid_cols(3)
+                    .grid_cols(columns)
                     .gap_2()
                     .debug_selector(|| "vitals-strip-3".into())
-                    .child(mem_card)
+                    .child(mem_card.when(has_gpu, |card| card.col_span(2)))
                     .child(disk_card)
                     .child(net_card),
             )
@@ -1695,6 +1740,46 @@ impl MonitorView {
                             .child(battery_line(battery)),
                     )
             }))
+    }
+
+    /// The graphics drop-down: each card's name and sensors, then its
+    /// memory. A laptop's graphics have little memory of their own and
+    /// borrow the rest, so both pools are shown.
+    fn gpu_detail(&self) -> Div {
+        let gpus = &self.vitals.gpus;
+        self.dropdown_base("GRAPHICS")
+            .children(gpus.iter().flat_map(|gpu| {
+                let mut rows = vec![
+                    div()
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .text_size(px(9.))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .child(gpu.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(theme::text_dim())
+                                .child(gpu_sensors(gpu)),
+                        ),
+                ];
+                if let Some(reading) = gpu.reading() {
+                    let pools = [("OWN MEMORY", reading.vram), ("BORROWED", reading.shared)];
+                    rows.extend(pools.into_iter().filter_map(|(label, pool)| {
+                        let (used, total) = pool?;
+                        Some(pool_row(label, used, total))
+                    }));
+                }
+                rows
+            }))
+            .debug_selector(|| "gpu-detail".into())
     }
 
     /// The power sparkline and the minute behind the time left. A
@@ -2549,6 +2634,71 @@ fn meter(frac: f32, fill: Rgba, fill_sel: Option<&str>) -> Div {
         .child(div().h_full().flex_grow(1. - frac).min_w(px(0.)))
 }
 
+/// The graphics card's headline and note.
+fn gpu_lines(gpus: &[gpu::Gpu]) -> (String, String) {
+    if let Some((gpu, reading)) = gpu::busiest(gpus) {
+        let mut note = String::new();
+        if let Some(temp) = reading.temp {
+            note.push_str(&format!("{temp:.0}\u{b0}C \u{b7} "));
+        }
+        note.push_str(&gpu.name);
+        return (format!("{:.0}%", reading.busy), note);
+    }
+    let name = gpus.first().map(|gpu| gpu.name.clone()).unwrap_or_default();
+    if gpus.iter().any(|gpu| gpu.state == gpu::State::Asleep) {
+        return ("asleep".into(), name);
+    }
+    (
+        "\u{2014}".into(),
+        format!("{name} \u{b7} not supported yet"),
+    )
+}
+
+/// What a card's sensors say, on one line.
+fn gpu_sensors(gpu: &gpu::Gpu) -> String {
+    let reading = match &gpu.state {
+        gpu::State::Reading(reading) => reading,
+        gpu::State::Asleep => return "asleep to save power".into(),
+        gpu::State::Unsupported => return "not supported yet".into(),
+    };
+    let mut parts = vec![format!("{:.0}% busy", reading.busy)];
+    parts.extend(reading.temp.map(|temp| format!("{temp:.0}\u{b0}C")));
+    parts.extend(reading.watts.map(|watts| format!("{watts:.1} W")));
+    parts.extend(reading.fan_rpm.map(|rpm| match rpm {
+        0 => "fan off".to_string(),
+        rpm => format!("fan {rpm} rpm"),
+    }));
+    parts.join(" \u{b7} ")
+}
+
+/// A pool of memory: its name, how full it is, and the figures.
+fn pool_row(label: &str, used: u64, total: u64) -> Div {
+    div()
+        .h(px(20.))
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_size(px(9.))
+        .text_color(theme::text_dim())
+        .child(
+            div()
+                .w(px(72.))
+                .flex_none()
+                .truncate()
+                .child(label.to_string()),
+        )
+        .child(
+            meter(used as f32 / total as f32, theme::ghost(), None)
+                .flex_1()
+                .min_w(px(0.)),
+        )
+        .child(div().flex_none().child(format!(
+            "{} / {}",
+            sample::human_mem(used),
+            sample::human_mem(total)
+        )))
+}
+
 /// One labeled meter row: a short label, a track whose fill lights
 /// when the resource is in distress, the figure at the right. The
 /// pressure and load cards share it, so their meters read the same.
@@ -2817,6 +2967,35 @@ mod tests {
     }
 
     #[test]
+    fn the_gpu_card_says_why_it_has_no_number() {
+        let gpu = |state| gpu::Gpu {
+            name: "Radeon".into(),
+            state,
+        };
+        let reading = gpu::Reading {
+            busy: 37.4,
+            temp: Some(66.6),
+            fan_rpm: Some(0),
+            watts: Some(19.98),
+            ..gpu::Reading::default()
+        };
+        let working = gpu(gpu::State::Reading(reading));
+        assert_eq!(
+            gpu_lines(&[gpu(gpu::State::Asleep), working.clone()]),
+            ("37%".into(), "67\u{b0}C \u{b7} Radeon".into())
+        );
+        assert_eq!(
+            gpu_sensors(&working),
+            "37% busy \u{b7} 67\u{b0}C \u{b7} 20.0 W \u{b7} fan off"
+        );
+        assert_eq!(gpu_lines(&[gpu(gpu::State::Asleep)]).0, "asleep");
+        assert_eq!(
+            gpu_lines(&[gpu(gpu::State::Unsupported)]).1,
+            "Radeon \u{b7} not supported yet"
+        );
+    }
+
+    #[test]
     fn the_battery_detail_is_one_line() {
         let battery = kuma_platform::battery::Battery {
             name: "BAT0".into(),
@@ -3072,6 +3251,17 @@ mod tests {
             // whatever battery the machine running the test has: none,
             // so the cpu card is two columns
             view.vitals.batteries = Vec::new();
+            // a fourth column, and its drop-down
+            view.vitals.gpus = vec![gpu::Gpu {
+                name: "Radeon 660M / 680M".into(),
+                state: gpu::State::Reading(gpu::Reading {
+                    busy: 100.,
+                    vram: Some((1, 2)),
+                    shared: Some((1, 2)),
+                    ..gpu::Reading::default()
+                }),
+            }];
+            view.open_cards.insert(Card::Gpu);
             view.mem_used = view.mem_total;
             view.swap_used = 8 * 1024 * 1024 * 1024;
             view.swap_total = view.swap_used;
@@ -3097,6 +3287,7 @@ mod tests {
             // (card selector, its row selector, bounds)
             let cards: Vec<(String, String, _)> = [
                 ("card-cpu", "vitals-strip"),
+                ("card-gpu", "vitals-strip"),
                 ("card-temp", "vitals-strip"),
                 ("card-psi", "vitals-strip-2"),
                 ("card-load", "vitals-strip-2"),
@@ -3108,6 +3299,7 @@ mod tests {
             .iter()
             .map(|(card, row)| (card.to_string(), row.to_string(), probe(card)))
             .collect();
+            assert!(probe("gpu-detail").size.height > px(60.));
             let track = probe("mem-track");
             let fill = probe("mem-fill");
             (rows, cards, track, fill)
@@ -3146,11 +3338,10 @@ mod tests {
                 .size
                 .width
         };
-        let unit = width_of("card-mem");
+        let unit = width_of("card-load");
         for sel in [
+            "card-gpu",
             "card-temp",
-            "card-psi",
-            "card-load",
             "card-procs",
             "card-disk",
             "card-net",
@@ -3161,12 +3352,14 @@ mod tests {
                 "{sel} is {w:?} wide but the grid unit is {unit:?}"
             );
         }
-        let cpu = width_of("card-cpu");
-        assert!(
-            (cpu - (unit * 2. + px(8.))).abs() < px(2.),
-            "cpu hero is {cpu:?} wide but two units plus a gap is {:?}",
-            unit * 2. + px(8.)
-        );
+        for sel in ["card-cpu", "card-psi", "card-mem"] {
+            let w = width_of(sel);
+            assert!(
+                (w - (unit * 2. + px(8.))).abs() < px(2.),
+                "{sel} is {w:?} wide but two units plus a gap is {:?}",
+                unit * 2. + px(8.)
+            );
+        }
         // a quarter: the fill is a quarter of the track
         app.run_until_parked();
         window.update(|view, _, cx| {
@@ -3216,7 +3409,7 @@ mod tests {
                 width("card-cpu"),
                 width("card-temp"),
                 width("card-battery"),
-                width("card-mem"),
+                width("card-load"),
             )
         });
         let (cpu, temp, battery, unit) = widths;

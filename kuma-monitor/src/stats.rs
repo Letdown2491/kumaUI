@@ -41,6 +41,8 @@ pub(crate) struct Vitals {
     /// The laptop's batteries, by name. Empty on a computer without
     /// one, which hides the battery card.
     pub batteries: Vec<kuma_platform::battery::Battery>,
+    /// The graphics cards. Empty hides their card.
+    pub gpus: Vec<crate::gpu::Gpu>,
 }
 
 /// The anatomy of RAM, in bytes: where the memory went, with the
@@ -79,6 +81,7 @@ pub(crate) struct Stats {
     /// The hwmon chip to read the temperature from, discovered once:
     /// the sensor does not move between beats.
     temp_chip: Option<PathBuf>,
+    gpus: crate::gpu::Gpus,
     last: Instant,
 }
 
@@ -97,6 +100,7 @@ impl Stats {
             io_devs: Vec::new(),
             cores: Vec::new(),
             temp_chip: kuma_platform::sysfs::cpu_sensor_chip(),
+            gpus: crate::gpu::Gpus::find(),
             last: Instant::now(),
         }
     }
@@ -174,6 +178,7 @@ impl Stats {
                 core_count,
                 mem,
                 batteries: kuma_platform::battery::read(),
+                gpus: self.gpus.read(),
             },
             core_usage,
         )
