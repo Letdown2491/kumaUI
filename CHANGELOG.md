@@ -8,6 +8,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ### Added
 
+- **Kamuy:** double-click an app or process, or press Enter on it, to see its full command, folder, parent, user, state, threads, and how long it has run.
 - **Kamuy:** click a column again to reverse its order.
 - **Kamuy:** it now remembers which cards and apps you had open, as well as your sorting and filter.
 

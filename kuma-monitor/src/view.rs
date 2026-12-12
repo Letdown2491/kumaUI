@@ -16,6 +16,7 @@ use gpui::{
     UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 
+use crate::detail::{self, Detail};
 use crate::niri;
 use crate::sample::{self, AppGroup, GroupHit, ProcRow, Sampler, Snapshot, SortKey};
 use crate::stats::{Stats, Vitals};
@@ -173,6 +174,24 @@ impl Card {
     }
 }
 
+/// What the details panel is about.
+#[derive(Clone, PartialEq, Debug)]
+enum Target {
+    Process(u32),
+    /// An app, by its group key.
+    App(String),
+}
+
+/// The open details panel.
+struct OpenDetail {
+    target: Target,
+    /// The process last read: for an app, its main one. None until the
+    /// first read lands.
+    read: Option<Detail>,
+    /// It ended while the panel was open. What was read stays.
+    ended: bool,
+}
+
 /// One visible line: an app's row (with its fold state), one of its
 /// members when unfolded, or the background summary.
 enum Item {
@@ -252,6 +271,8 @@ pub(crate) struct MonitorView {
     /// until the first arrow press or row click, so a window nobody
     /// has steered in wears no highlight.
     cursor: Option<usize>,
+    /// The details of the row last aimed at, while open.
+    detail: Option<OpenDetail>,
     /// The pid one SIGTERM already went to from the kill key: a
     /// second kill key on the same row means the ask did not land,
     /// and arms the SIGKILL card instead.
@@ -358,6 +379,7 @@ impl MonitorView {
             filter: saved.filter,
             copied_flash: None,
             cursor: None,
+            detail: None,
             sigterm_pid: None,
             kill_confirm: None,
             signal_flash: None,
@@ -428,6 +450,12 @@ impl MonitorView {
     fn apply_beat(&mut self, out: BeatOut, cx: &mut Context<Self>) {
         self.sync_palette();
         self.niri_tiled = out.niri_tiled;
+        // an idle process can still change its state or folder, so this
+        // does not wait for a beat that differs; nobody sees it while
+        // the window is hidden
+        if self.painted {
+            self.load_detail(cx);
+        }
         // an equal beat applies nothing: the table, the rings, and
         // the repaint are all skipped, so an idle machine stops
         // repainting once a second. Vitals ride the same gate: a
@@ -617,6 +645,106 @@ impl MonitorView {
         );
     }
 
+    // ---------- the details panel ----------
+
+    /// Aim the cursor at a row. An open panel follows it.
+    fn aim(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.cursor = Some(ix);
+        if self.detail.is_some() {
+            self.open_detail(cx);
+        }
+        cx.notify();
+    }
+
+    /// What the cursor's row is about. The background summary is about
+    /// no process in particular.
+    fn cursor_target(&self) -> Option<Target> {
+        match self.visible_items().into_iter().nth(self.cursor?)? {
+            Item::Group { key, .. } => Some(Target::App(key)),
+            Item::Member { group, member } => {
+                let row = self.groups.get(group)?.members.get(member)?;
+                Some(Target::Process(row.pid))
+            }
+            Item::BgSummary { .. } => None,
+        }
+    }
+
+    /// Show the cursor row's details. The panel stays as it was on a
+    /// row without any.
+    fn open_detail(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.cursor_target() else {
+            return;
+        };
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|open| open.target == target)
+        {
+            return;
+        }
+        self.detail = Some(OpenDetail {
+            target,
+            read: None,
+            ended: false,
+        });
+        self.load_detail(cx);
+        cx.notify();
+    }
+
+    /// Enter: open the cursor row's details, or close them.
+    fn toggle_detail(&mut self, cx: &mut Context<Self>) {
+        let target = self.cursor_target();
+        if self.detail.is_some()
+            && (target.is_none()
+                || self.detail.as_ref().map(|open| &open.target) == target.as_ref())
+        {
+            self.detail = None;
+            cx.notify();
+        } else {
+            self.open_detail(cx);
+        }
+    }
+
+    /// The process behind a target: an app's is the one with the
+    /// window, or its oldest.
+    fn target_pid(&self, target: &Target) -> Option<u32> {
+        match target {
+            Target::Process(pid) => Some(*pid),
+            Target::App(key) => {
+                let group = self.groups.iter().find(|group| &group.key == key)?;
+                group
+                    .members
+                    .iter()
+                    .find(|row| row.window.is_some())
+                    .or(group.members.first())
+                    .map(|row| row.pid)
+            }
+        }
+    }
+
+    /// Read the open target's process, off the UI thread.
+    fn load_detail(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.detail.as_ref().map(|open| open.target.clone()) else {
+            return;
+        };
+        let pid = self.target_pid(&target);
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move { pid.and_then(detail::read) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // the panel may have closed or moved on meanwhile
+                if let Some(open) = this.detail.as_mut().filter(|open| open.target == target)
+                    && land_detail(open, read)
+                {
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
     // ---------- the kill path ----------
 
     /// The cursor row's process, if the cursor sits on a member row
@@ -651,6 +779,9 @@ impl MonitorView {
         });
         self.scroll
             .scroll_to_item(self.cursor.unwrap(), ScrollStrategy::Center);
+        if self.detail.is_some() {
+            self.open_detail(cx);
+        }
         cx.notify();
     }
 
@@ -857,6 +988,15 @@ impl Render for MonitorView {
                     return;
                 }
                 match event.keystroke.key.as_str() {
+                    "enter" if !event.keystroke.modifiers.modified() => {
+                        this.toggle_detail(cx);
+                        return;
+                    }
+                    "escape" if this.detail.is_some() => {
+                        this.detail = None;
+                        cx.notify();
+                        return;
+                    }
                     "up" | "down" => {
                         this.move_cursor(event.keystroke.key == "down", cx);
                         return;
@@ -946,6 +1086,7 @@ impl Render for MonitorView {
                         )
                     }),
             )
+            .children(self.detail_panel())
             // the armed SIGKILL, a card above the footer: the row it
             // would kill named whole, the two keys that answer. Any
             // other key unwound the arm already (the listener), so
@@ -1622,6 +1763,97 @@ impl MonitorView {
             }))
     }
 
+    /// The open details: what the table has no column for, under it.
+    fn detail_panel(&self) -> Option<Div> {
+        let open = self.detail.as_ref()?;
+        let mut rows: Vec<(&str, String)> = Vec::new();
+        let title = match &open.target {
+            Target::App(key) => {
+                let group = self.groups.iter().find(|group| &group.key == key);
+                if let Some(group) = group.filter(|group| group.members.len() > 1) {
+                    rows.push(("Processes", group.members.len().to_string()));
+                    if let Some(line) = busiest_disks(group) {
+                        rows.push(("Disk", line));
+                    }
+                }
+                group.map_or_else(|| key.clone(), |group| group.name.clone())
+            }
+            Target::Process(pid) => {
+                let row = self
+                    .groups
+                    .iter()
+                    .flat_map(|group| &group.members)
+                    .find(|row| row.pid == *pid);
+                if let Some(row) = row {
+                    rows.push(("Disk", rate(row.disk as f64)));
+                }
+                row.map_or_else(|| format!("Process {pid}"), |row| row.name.clone())
+            }
+        };
+        if let Some(read) = &open.read {
+            let unknown = || "not readable".to_string();
+            rows.push(("Command", read.command.clone().unwrap_or_else(unknown)));
+            rows.push(("Folder", read.folder.clone().unwrap_or_else(unknown)));
+            if let Some((pid, name)) = &read.parent {
+                rows.push(("Started by", format!("{name} (pid {pid})")));
+            }
+            rows.push((
+                "Running for",
+                human_uptime((self.vitals.uptime_secs - read.started).max(0.)),
+            ));
+            let mut about = format!("pid {}", read.pid);
+            if let Some(user) = &read.user {
+                about.push_str(&format!(" \u{b7} user {user}"));
+            }
+            if let Some(state) = read.state.filter(|_| !open.ended) {
+                about.push_str(&format!(" \u{b7} {state}"));
+            }
+            if let Some(threads) = read.threads {
+                let noun = if threads == 1 { "thread" } else { "threads" };
+                about.push_str(&format!(" \u{b7} {threads} {noun}"));
+            }
+            rows.push(("Process", about));
+        }
+        Some(
+            self.dropdown_base("DETAILS")
+                .w_auto()
+                .mx_3()
+                .mb_2()
+                .debug_selector(|| "details".into())
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(div().flex_1().min_w(px(0.)).truncate().child(title))
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(theme::text_dim())
+                                .child(if open.ended {
+                                    "This process has ended \u{b7} esc closes"
+                                } else {
+                                    "esc closes"
+                                }),
+                        ),
+                )
+                .children(rows.into_iter().map(|(label, value)| {
+                    div()
+                        .flex()
+                        .gap_2()
+                        .text_size(px(11.))
+                        .child(
+                            div()
+                                .w(px(72.))
+                                .flex_none()
+                                .text_color(theme::text_dim())
+                                .child(label.to_string()),
+                        )
+                        .child(div().flex_1().min_w(px(0.)).line_clamp(3).child(value))
+                })),
+        )
+    }
+
     /// One vitals card's frame: rounded, hairline border, dim label,
     /// overflow that can never escape (flex's automatic minimum would
     /// otherwise let the content push the card past the strip).
@@ -1789,6 +2021,41 @@ fn apply_spec(cell: Div, col: Col) -> Div {
     } else {
         cell
     }
+}
+
+/// Land one read in the open panel. Returns whether it changed. A pid
+/// that now belongs to another process counts as ended, except for an
+/// app, whose main process may change.
+fn land_detail(open: &mut OpenDetail, read: Option<Detail>) -> bool {
+    let same = |new: &Detail| {
+        matches!(open.target, Target::App(_))
+            || open
+                .read
+                .as_ref()
+                .is_none_or(|old| old.started == new.started)
+    };
+    match read.filter(same) {
+        Some(new) if !open.ended || matches!(open.target, Target::App(_)) => {
+            let changed = open.ended || open.read.as_ref() != Some(&new);
+            open.ended = false;
+            open.read = Some(new);
+            changed
+        }
+        _ => !std::mem::replace(&mut open.ended, true),
+    }
+}
+
+/// An app's busiest processes on the disk, three at most. None while
+/// all of them are quiet.
+fn busiest_disks(group: &AppGroup) -> Option<String> {
+    let mut busy: Vec<&ProcRow> = group.members.iter().filter(|row| row.disk > 0).collect();
+    busy.sort_by_key(|row| std::cmp::Reverse(row.disk));
+    let parts: Vec<String> = busy
+        .iter()
+        .take(3)
+        .map(|row| format!("{} ({}) {}", row.name, row.pid, rate(row.disk as f64)))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
 }
 
 /// One signal to one pid: the monitor's single act on the machine
@@ -2017,7 +2284,7 @@ fn group_row(
                 cx.notify();
             });
         })
-        .on_click(move |_, _, app| {
+        .on_click(move |event, _, app| {
             let _ = this.update(app, |this, cx| {
                 if !this.expanded_apps.remove(&click_key) {
                     this.expanded_apps.insert(click_key.clone());
@@ -2026,8 +2293,10 @@ fn group_row(
                 // a click aims too: the cursor lands on the row it
                 // landed on, so the kill keys answer to the mouse
                 // and the arrows alike
-                this.cursor = Some(aim_ix);
-                cx.notify();
+                this.aim(aim_ix, cx);
+                if event.click_count() == 2 {
+                    this.open_detail(cx);
+                }
             });
         })
         .child(apply_spec(name, Col::Name))
@@ -2157,10 +2426,12 @@ fn member_row(
         .when(!focused && !aimed, |member| {
             member.hover(|style| style.bg(theme::row_hover()))
         })
-        .on_mouse_down(MouseButton::Left, move |_, _, app| {
+        .on_mouse_down(MouseButton::Left, move |event, _, app| {
             let _ = aim_this.update(app, |this, cx| {
-                this.cursor = Some(click_ix);
-                cx.notify();
+                this.aim(click_ix, cx);
+                if event.click_count == 2 {
+                    this.open_detail(cx);
+                }
             });
         })
         .on_mouse_down(MouseButton::Right, move |_, _, app| {
@@ -3394,6 +3665,87 @@ mod tests {
             assert!(view.kill_confirm.is_none());
             assert!(view.sigterm_pid.is_none());
         });
+    }
+
+    #[test]
+    fn the_details_open_on_enter_follow_the_cursor_and_say_when_it_ended() {
+        use std::sync::Arc;
+
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(MonitorView::new);
+        app.run_until_parked();
+        window.update(|view, _, cx| {
+            view.state_path = None;
+            let mut groups = vec![fgroup(
+                "zen",
+                false,
+                vec![prow(4_000_001, "zen"), prow(4_000_002, "helper")],
+            )];
+            groups[0].members[1].disk = 2048;
+            view.groups = groups;
+            view.expanded_apps.insert("zen".into());
+            // nothing aimed at: nothing opens
+            view.toggle_detail(cx);
+            assert!(view.detail.is_none());
+            view.move_cursor(true, cx);
+            view.toggle_detail(cx);
+            let target = |view: &MonitorView| view.detail.as_ref().map(|open| open.target.clone());
+            assert_eq!(target(view), Some(Target::App("zen".into())));
+            assert_eq!(view.target_pid(&Target::App("zen".into())), Some(4_000_001));
+            assert!(
+                busiest_disks(&view.groups[0])
+                    .unwrap()
+                    .starts_with("helper (4000002)")
+            );
+            // the arrows take the open panel along
+            view.move_cursor(true, cx);
+            view.move_cursor(true, cx);
+            assert_eq!(target(view), Some(Target::Process(4_000_002)));
+            view.refresh_snapshots();
+            cx.notify();
+        });
+        app.run_until_parked();
+        let panel = window.update(|_, window, _| window.debug_element_bounds("details"));
+        assert!(panel.is_some_and(|bounds| bounds.size.height > gpui::px(40.)));
+        window.update(|view, _, cx| {
+            // no such process: the read said so
+            assert!(view.detail.as_ref().unwrap().ended);
+            view.toggle_detail(cx);
+            assert!(view.detail.is_none(), "enter on the same row closes it");
+        });
+    }
+
+    #[test]
+    fn a_reused_pid_is_not_the_process_that_was_open() {
+        let read = |started: f64| {
+            Some(Detail {
+                pid: 7,
+                started,
+                ..Detail::default()
+            })
+        };
+        let open = |target: Target| OpenDetail {
+            target,
+            read: None,
+            ended: false,
+        };
+        let mut process = open(Target::Process(7));
+        assert!(land_detail(&mut process, read(1.)));
+        assert!(!land_detail(&mut process, read(1.)), "nothing new");
+        assert!(land_detail(&mut process, read(2.)));
+        assert!(process.ended);
+        assert_eq!(process.read.as_ref().unwrap().started, 1.);
+        assert!(!land_detail(&mut process, read(1.)), "it stays ended");
+        // an app goes on in another process
+        let mut app = open(Target::App("zen".into()));
+        land_detail(&mut app, read(1.));
+        land_detail(&mut app, None);
+        assert!(app.ended);
+        assert!(land_detail(&mut app, read(2.)));
+        assert!(!app.ended);
     }
 
     #[test]

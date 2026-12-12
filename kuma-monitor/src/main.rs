@@ -6,6 +6,7 @@
 use gpui::App;
 use gpui_platform::application;
 
+mod detail;
 mod niri;
 mod sample;
 mod stats;

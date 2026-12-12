@@ -169,6 +169,7 @@ The table lists **apps** instead of separate processes. A browser and all its he
 
 - **Type** to filter the table.
 - **Click** a column to sort by it, and click it again to reverse the order. Kamuy remembers your sorting and filter, which cards are open, and which apps are unfolded.
+- **Double-click** a row, or choose it with the arrow keys and press **Enter**, for its details: the full command, its folder, what started it, and how long it has run. Press Escape to close them.
 - **Use the arrow keys** to choose a row, then press **Ctrl+K** to ask that process to close. If it does not, press Ctrl+K again, then Enter, to force it to quit.
 
 Kamuy is named after the Ainu spirit that lives in the bear.
