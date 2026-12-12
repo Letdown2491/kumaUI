@@ -479,7 +479,8 @@ impl CustomWidgets {
         let Some(line) = &widget.click else {
             return;
         };
-        match Command::new("timeout")
+        // it may start an app
+        match kuma_platform::process::standard_handles_only(&mut Command::new("timeout"))
             .args(["15", "sh", "-c", line])
             // its output is the click line's business, not the shell's
             // journal

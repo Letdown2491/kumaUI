@@ -6,6 +6,12 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Fixed
+
+- The lock screen no longer leaves a file open after every fingerprint check. After many hours locked, the shell could run out of open files, and unlocking might then have failed. Restart the shell after updating to clear the ones already open.
+- Unlocking with a password now ends the fingerprint check at once, instead of leaving the reader busy for up to 30 seconds.
+- Apps opened from the shell no longer inherit files it has open.
+
 ## v0.16.1 (2026-12-09)
 
 kuma-shell 0.16.1

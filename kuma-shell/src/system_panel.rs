@@ -205,7 +205,8 @@ impl Render for SystemPanelView {
                     None,
                     kit::ButtonVariant::Primary,
                     move |_, _, cx| {
-                        let launched = std::process::Command::new(&monitor)
+                        let mut command = std::process::Command::new(&monitor);
+                        let launched = kuma_platform::process::standard_handles_only(&mut command)
                             .spawn()
                             .map(|child| crate::launcher::scope_and_reap(child, "kuma-monitor"))
                             .map_err(Into::into);

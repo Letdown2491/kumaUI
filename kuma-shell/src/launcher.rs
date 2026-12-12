@@ -484,15 +484,15 @@ fn never_ran(code: Option<i32>, after: std::time::Duration) -> bool {
 pub fn launch(exec: &str, terminal: bool) -> anyhow::Result<Started> {
     use std::process::Command;
 
+    use kuma_platform::process::standard_handles_only;
+
     let child = if terminal {
         // terminal-type desktop entries open in kuma-term; the exec
         // string rides KUMA_TERM_COMMAND (kuma-term runs it as
         // /bin/sh -c) instead of a terminal emulator flag
-        Command::new("kuma-term")
-            .env("KUMA_TERM_COMMAND", exec)
-            .spawn()?
+        standard_handles_only(Command::new("kuma-term").env("KUMA_TERM_COMMAND", exec)).spawn()?
     } else {
-        Command::new("sh").arg("-c").arg(exec).spawn()?
+        standard_handles_only(Command::new("sh").arg("-c").arg(exec)).spawn()?
     };
     Ok(scope_and_reap(child, exec))
 }

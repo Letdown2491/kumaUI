@@ -23,6 +23,28 @@ use std::time::{Duration, Instant};
 /// plenty.
 const GRACE: Duration = Duration::from_secs(2);
 
+/// Start `command` with stdin, stdout and stderr, and no other open
+/// file of this process. Rust closes the files it opens itself, but a C
+/// library may open one that every program started later inherits
+/// (#216). For apps and anything else that outlives the call.
+pub fn standard_handles_only(command: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: close_range is a single system call, so it is safe between
+    // fork and exec. It marks the files to close at exec rather than
+    // closing them, as the one that reports a failed exec is among them.
+    unsafe {
+        command.pre_exec(|| {
+            // a kernel without it (before 5.11) starts the program anyway
+            libc::close_range(
+                3,
+                libc::c_uint::MAX,
+                libc::CLOSE_RANGE_CLOEXEC as libc::c_int,
+            );
+            Ok(())
+        })
+    }
+}
+
 /// The common shape: `timeout <secs> <program> <args...>`, output
 /// captured, capped at a mebibyte. The bluetooth acts' idiom applied
 /// to every poll and verb.
@@ -164,6 +186,29 @@ fn kill_group(pid: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_program_gets_only_the_standard_handles() {
+        use std::os::fd::AsRawFd;
+        // what a C library that forgets close-on-exec leaves behind
+        let file = std::fs::File::open("/dev/null").unwrap();
+        // SAFETY: a valid handle, owned by `file`
+        assert_eq!(unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) }, 0);
+        let inherited = format!("test -e /proc/self/fd/{}", file.as_raw_fd());
+        let run = |limit: bool| {
+            let mut command = Command::new("sh");
+            command.args(["-c", &inherited]);
+            if limit {
+                standard_handles_only(&mut command);
+            }
+            command.status().unwrap().success()
+        };
+        assert!(run(false), "the leak this guards against");
+        assert!(!run(true));
+        // a program that is missing still says so
+        let mut missing = Command::new("/nonexistent/kuma-test-app");
+        assert!(standard_handles_only(&mut missing).spawn().is_err());
+    }
 
     #[test]
     fn timed_output_runs_and_bounds() {

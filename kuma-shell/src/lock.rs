@@ -269,50 +269,44 @@ fn authenticate_chain(user: &str, password: &str) -> Result<(), AuthError> {
     }))
 }
 
-/// The fingerprint attempt's conversation. Each line is relayed to the
-/// surface ("place your finger...") and each secret question is answered
+/// The fingerprint attempt's conversation, in the helper. Each line is
+/// relayed ("place your finger...") and each secret question is answered
 /// empty: pam_fprintd ignores the answer, and there is no password to
 /// give anything else.
-struct FingerConversation {
-    notes: smol::channel::Sender<String>,
-    /// set once it asks for a finger
-    asked: Arc<AtomicBool>,
+struct FingerConversation<F: FnMut(&str)> {
+    relay: F,
 }
 
-impl pam_client2::ConversationHandler for FingerConversation {
+impl<F: FnMut(&str)> pam_client2::ConversationHandler for FingerConversation<F> {
     fn prompt_echo_on(&mut self, _prompt: &CStr) -> Result<CString, pam_client2::ErrorCode> {
         Err(pam_client2::ErrorCode::CONV_ERR)
     }
 
     fn prompt_echo_off(&mut self, prompt: &CStr) -> Result<CString, pam_client2::ErrorCode> {
-        let text = prompt.to_string_lossy().into_owned();
-        if fingerprint::finger_prompt(&text) {
-            self.asked.store(true, Ordering::Relaxed);
-        }
-        let _ = self.notes.try_send(text);
+        (self.relay)(&prompt.to_string_lossy());
         Ok(CString::default())
     }
 
     fn text_info(&mut self, msg: &CStr) {
-        let _ = self.notes.try_send(msg.to_string_lossy().into_owned());
+        (self.relay)(&msg.to_string_lossy());
     }
 
     fn error_msg(&mut self, msg: &CStr) {
-        let _ = self.notes.try_send(msg.to_string_lossy().into_owned());
+        (self.relay)(&msg.to_string_lossy());
     }
 }
 
 /// One fingerprint attempt: a touch succeeds, a no-touch ends at the
 /// daemon's ~30 s timeout, and both validate the account like a password
 /// attempt would. Without a service for it (see [`TOUCH_SERVICES`]) there
-/// is no fingerprint path. `asked` is set if it asked for a finger.
-fn authenticate_fingerprint(
+/// is no fingerprint path. Only the helper may call this, since
+/// pam_fprintd leaks an open file each time (see [`crate::touch_check`]).
+pub(crate) fn authenticate_fingerprint(
     user: &str,
-    notes: smol::channel::Sender<String>,
-    asked: Arc<AtomicBool>,
+    relay: impl FnMut(&str),
 ) -> Result<(), AuthError> {
     touch_once(service_has_auth_stack, |service| {
-        let conversation = FingerConversation { notes, asked };
+        let conversation = FingerConversation { relay };
         let mut context = pam_client2::Context::new(service, Some(user), conversation)
             .map_err(|err| classify_pam(&err))?;
         context
@@ -331,7 +325,7 @@ fn authenticate_fingerprint(
 /// the worst possible moment (locked out, retrying a correct password
 /// forever).
 #[derive(Debug, Clone)]
-enum AuthError {
+pub(crate) enum AuthError {
     /// PAM said no: the ordinary case, the terse line.
     Rejected,
     /// PAM failed some other way (service, account, module): the
@@ -424,6 +418,8 @@ pub struct LockState {
     touch_lock: u64,
     /// Tells the fingerprint loop the machine woke from sleep.
     touch_wake: Option<Sender<()>>,
+    /// Ends the running fingerprint check when dropped.
+    touch_stop: Option<crate::touch_check::Stop>,
     /// Whose password it is.
     name: SharedString,
     wallpaper: Option<Arc<RenderImage>>,
@@ -448,6 +444,7 @@ impl LockState {
             reader_waiting: false,
             touch_lock: 0,
             touch_wake: None,
+            touch_stop: None,
             name: SharedString::default(),
             wallpaper: None,
             dim: MIN_DIM,
@@ -531,7 +528,8 @@ impl LockState {
         // the fingerprint loop: while locked, keep a verify running so a
         // touch unlocks, the way a typed password does beside it
         // (separate services, separate conversations, first success
-        // wins; the loser's thread ends on its own). Started only when a
+        // wins, and unlocking ends the check). Each attempt runs in a
+        // helper process (see touch_check). Started only when a
         // reader exists and prints are enrolled for this user. An
         // attempt that asked for a finger usually ended at the daemon's
         // ~30 s no-touch timeout, and the loop re-arms after a pause.
@@ -567,12 +565,34 @@ impl LockState {
                         break 'attempts;
                     }
                 };
-                let user = user.clone();
+                let started = cx
+                    .background_spawn(async { crate::touch_check::start() })
+                    .await;
                 let (note_tx, note_rx) = smol::channel::unbounded::<String>();
                 let asked = Arc::new(AtomicBool::new(false));
                 let saw = asked.clone();
+                let started = started.map(|(check, stop)| {
+                    // if the lock ended meanwhile, this drops `stop`,
+                    // which ends the check
+                    let _ = this.update(cx, |this, _| {
+                        if holds(this) {
+                            this.touch_stop = Some(stop);
+                        }
+                    });
+                    check
+                });
                 let attempt = cx.background_spawn(async move {
-                    let result = authenticate_fingerprint(&user, note_tx, saw);
+                    let result = match started {
+                        Ok(check) => check.wait(|text| {
+                            if fingerprint::finger_prompt(&text) {
+                                saw.store(true, Ordering::Relaxed);
+                            }
+                            let _ = note_tx.try_send(text);
+                        }),
+                        Err(err) => Err(AuthError::Systemic(format!(
+                            "the fingerprint check did not start: {err}"
+                        ))),
+                    };
                     drop(reader);
                     result
                 });
@@ -651,6 +671,7 @@ impl LockState {
         self.unlock_pending = false;
         self.locked = false;
         self.touch_wake = None;
+        self.touch_stop = None;
         self.password.zeroize();
         self.busy = false;
         self.message = None;
@@ -1240,8 +1261,6 @@ mod tests {
     use super::{MAX_DIM, MIN_DIM, brightness, dim_for, display_name, has_auth_stack, uncovered, AuthError, FingerConversation,
         PasswordConversation};
     use std::ffi::CString;
-    use std::sync::Arc;
-    use std::sync::atomic::{AtomicBool, Ordering};
 
     #[test]
     fn the_password_conversation_answers_finger_prompts_with_nothing() {
@@ -1362,49 +1381,29 @@ mod tests {
 
     #[test]
     fn only_a_finger_prompt_counts_as_asking() {
-        use pam_client2::ConversationHandler;
-        let asked_by = |prompt: &str| {
-            let (notes, _rx) = smol::channel::unbounded::<String>();
-            let asked = Arc::new(AtomicBool::new(false));
-            let mut conversation = FingerConversation { notes, asked: asked.clone() };
-            let prompt = CString::new(prompt).unwrap();
-            assert!(conversation.prompt_echo_off(&prompt).unwrap().is_empty());
-            asked.load(Ordering::Relaxed)
-        };
-        assert!(asked_by("Place your finger on the fingerprint reader"));
-        assert!(!asked_by("Password: "));
+        use crate::fingerprint::finger_prompt;
+        assert!(finger_prompt("Place your finger on the fingerprint reader"));
+        assert!(!finger_prompt("Password: "));
         // pam_fprintd's French: it only waits longer, up to a minute
-        assert!(!asked_by("Placez votre doigt sur le lecteur d’empreintes"));
+        assert!(!finger_prompt("Placez votre doigt sur le lecteur d’empreintes"));
     }
 
     #[test]
     fn the_finger_conversation_relays_every_prompt_and_holds_no_secret() {
         // its answers are empty whatever it is asked: the struct has no
         // password to leak
-        let (note_tx, note_rx) = smol::channel::unbounded::<String>();
-        let mut conversation = FingerConversation {
-            notes: note_tx,
-            asked: Arc::new(AtomicBool::new(false)),
-        };
         use pam_client2::ConversationHandler;
-        let answer = conversation
-            .prompt_echo_off(&std::ffi::CStr::from_bytes_with_nul(
-                b"Verification timed out\0",
-            )
-            .unwrap())
-            .unwrap();
-        assert_eq!(answer.to_string_lossy(), "");
-        assert_eq!(
-            note_rx.try_recv().unwrap(),
-            "Verification timed out",
-            "the relay carried the module's line for the surface"
-        );
-        conversation.text_info(&std::ffi::CStr::from_bytes_with_nul(b"info line\0").unwrap());
-        assert_eq!(note_rx.try_recv().unwrap(), "info line");
+        let mut notes = Vec::new();
+        let mut conversation = FingerConversation {
+            relay: |text: &str| notes.push(text.to_string()),
+        };
+        let answer = conversation.prompt_echo_off(c"Verification timed out").unwrap();
+        assert!(answer.is_empty());
+        conversation.text_info(c"info line");
+        conversation.error_msg(c"error line");
         // echo-on is refused like the password conversation's
-        assert!(conversation
-            .prompt_echo_on(&std::ffi::CStr::from_bytes_with_nul(b"login: \0").unwrap())
-            .is_err());
+        assert!(conversation.prompt_echo_on(c"login: ").is_err());
+        assert_eq!(notes, ["Verification timed out", "info line", "error line"]);
     }
 
     #[test]

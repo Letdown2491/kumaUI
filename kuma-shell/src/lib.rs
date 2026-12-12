@@ -67,6 +67,7 @@ pub mod palette;
 pub mod greeter;
 pub mod widgets;
 pub mod theme;
+pub mod touch_check;
 pub mod tray;
 pub mod tray_menu;
 pub mod typing;

@@ -343,6 +343,10 @@ fn run_cli(args: &[String]) -> i32 {
         println!("{}", kuma_shell::version_line());
         return 0;
     }
+    // the lock screen's fingerprint helper, not for people (#216)
+    if action == kuma_shell::touch_check::HELPER_ARG {
+        return kuma_shell::touch_check::run_helper();
+    }
     // accepts both `kuma-shell volume-up` and noctalia-compatible `kuma-shell msg volume-up`
     if action == "msg" {
         action = iter.next().unwrap_or_default();
