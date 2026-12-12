@@ -423,10 +423,10 @@ impl Browser {
     /// video_player_asked reset, so a reopen asks fresh.
     pub(super) fn stop_video_player(&mut self, cx: &mut Context<Self>) {
         self.video_player_asked = false;
-        if let Some(mut vid) = self.ql_video.take() {
-            if let Some((image, _)) = vid.frame.take() {
-                cx.drop_image(image, None);
-            }
+        if let Some(mut vid) = self.ql_video.take()
+            && let Some((image, _)) = vid.frame.take()
+        {
+            cx.drop_image(image, None);
         }
     }
 
@@ -1515,9 +1515,8 @@ impl Browser {
             }
         } else if !entry.is_dir
             && self.preview_key.as_ref() == Some(&entry.key)
-            && self.text_preview.is_some()
+            && let Some(text) = self.text_preview.as_ref()
         {
-            let text = self.text_preview.as_ref().unwrap();
             let mono = div()
                 .w_full()
                 .text_size(px(13.))

@@ -378,10 +378,11 @@ impl DockHost {
         for (name, window) in std::mem::take(&mut self.windows) {
             let alive = window.update(cx, |_, _, _| {}).is_ok();
             let gone = !displays.iter().any(|(key, _)| *key == name);
-            if alive && gone {
-                if let Err(err) = window.update(cx, |_, window, _| window.remove_window()) {
-                    log::error!("closing the dock window on {name} failed: {err:#}");
-                }
+            if alive
+                && gone
+                && let Err(err) = window.update(cx, |_, window, _| window.remove_window())
+            {
+                log::error!("closing the dock window on {name} failed: {err:#}");
             }
             if alive && !gone {
                 live.insert(name, window);
@@ -469,7 +470,7 @@ pub fn ensure(
     else {
         return;
     };
-    let _ = host.update(cx, |host, cx| {
+    host.update(cx, |host, cx| {
         host.close_on(new_bars, cx);
         host.sync(niri, settings, cx)
     });
@@ -1940,7 +1941,7 @@ mod tests {
             app("/usr/share/applications/kitty.desktop", "kitty", "kitty"),
         ];
         // org.gnome.Nautilus app_id matches by desktop-file stem
-        let raw_windows = vec![
+        let raw_windows = [
             window(1, Some("org.gnome.Nautilus"), false),
             window(2, Some("kitty"), true),
         ];
@@ -1975,7 +1976,7 @@ mod tests {
 
     #[test]
     fn unmatched_windows_group_as_raw_entries() {
-        let raw_windows = vec![
+        let raw_windows = [
             window(3, Some("mystery"), false),
             window(4, Some("mystery"), false),
             window(5, None, false),

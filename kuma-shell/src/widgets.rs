@@ -665,8 +665,7 @@ fn watch_dirs(generation: Arc<AtomicU64>) {
             let meaningful = |event: &notify::Result<notify::Event>| {
                 matches!(event, Ok(event) if !matches!(event.kind, notify::EventKind::Access(_)))
             };
-            loop {
-                let Ok(event) = rx.recv() else { break };
+            while let Ok(event) = rx.recv() {
                 let mut bump = meaningful(&event);
                 // coalesce the burst: one install is many events, one bump
                 while let Ok(event) = rx.recv_timeout(Duration::from_millis(50)) {

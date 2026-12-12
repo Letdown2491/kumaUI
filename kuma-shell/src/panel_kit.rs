@@ -147,10 +147,11 @@ pub fn dropdown<V: 'static>(
         let first = focus.get(current).cloned();
         move |event: &gpui::ClickEvent, window: &mut Window, cx: &mut App| {
             toggle(event, window, cx);
-            if !open && event.is_keyboard() {
-                if let Some(first) = &first {
-                    first.focus(window, cx);
-                }
+            if !open
+                && event.is_keyboard()
+                && let Some(first) = &first
+            {
+                first.focus(window, cx);
             }
         }
     };
@@ -159,11 +160,12 @@ pub fn dropdown<V: 'static>(
         move |event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
             let into = matches!(event.keystroke.key.as_str(), "tab" | "down")
                 && !event.keystroke.modifiers.modified();
-            if open && into {
-                if let Some(first) = &first {
-                    first.focus(window, cx);
-                    cx.stop_propagation();
-                }
+            if open
+                && into
+                && let Some(first) = &first
+            {
+                first.focus(window, cx);
+                cx.stop_propagation();
             }
         }
     };

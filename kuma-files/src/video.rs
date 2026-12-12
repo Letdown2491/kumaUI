@@ -107,7 +107,7 @@ mod imp {
     /// libav logs misdetections straight to stderr; pin it to error
     /// lines so the journal stays clean.
     fn quiet_logs() {
-        unsafe { sys::av_log_set_level(sys::AV_LOG_ERROR as i32) };
+        unsafe { sys::av_log_set_level(sys::AV_LOG_ERROR) };
     }
 
     /// A path as a C string, None on interior NULs.
@@ -1432,7 +1432,7 @@ mod imp {
                             fallback = pts + frame_dur;
                             sys::av_frame_unref(frame.0);
                             // gpui's atlas wants BGRA
-                            for pixel in buf.chunks_exact_mut(4) {
+                            for pixel in buf.as_chunks_mut::<4>().0 {
                                 pixel.swap(0, 2);
                             }
                             let Some(rgba) = image::RgbaImage::from_raw(dw, dh, buf) else {
@@ -1525,9 +1525,11 @@ mod imp {
                 // base, microseconds; ten percent in, one second as
                 // the ceiling
                 let raw = (*input.0).duration;
-                let tenth = (raw > 0)
-                    .then(|| (raw as f64 * 0.1) as i64)
-                    .unwrap_or(1_000_000);
+                let tenth = if raw > 0 {
+                    (raw as f64 * 0.1) as i64
+                } else {
+                    1_000_000
+                };
                 if sys::avformat_seek_file(input.0, -1, i64::MIN, tenth.min(1_000_000), i64::MAX, 0)
                     < 0
                 {
@@ -1641,7 +1643,7 @@ mod imp {
                 .enumerate()
                 .map(|(ix, (mut buffer, _))| {
                     // gpui's atlas wants BGRA
-                    for pixel in buffer.chunks_exact_mut(4) {
+                    for pixel in buffer.as_chunks_mut::<4>().0 {
                         pixel.swap(0, 2);
                     }
                     image::Frame::from_parts(
@@ -1673,12 +1675,11 @@ mod imp {
             // the hardware attempt: a device that answers, an open
             // that lands. Either miss is silent and ordinary: the
             // software decoder below is the plain path.
-            if hw {
-                if let Some(dev) = open_hw_device() {
-                    if let Ok(cctx) = avcodec_open(codec, par, Some(&dev)) {
-                        return Ok((input, video_index, cctx, Some(dev)));
-                    }
-                }
+            if hw
+                && let Some(dev) = open_hw_device()
+                && let Ok(cctx) = avcodec_open(codec, par, Some(&dev))
+            {
+                return Ok((input, video_index, cctx, Some(dev)));
             }
             let cctx = avcodec_open(codec, par, None)?;
             Ok((input, video_index, cctx, None))
@@ -1836,11 +1837,8 @@ mod imp {
                 if sys::avcodec_send_packet(cctx.0, pkt.0) < 0 {
                     return Err(PosterFail::Empty);
                 }
-                loop {
-                    let got = sys::avcodec_receive_frame(cctx.0, frame.0);
-                    if got < 0 {
-                        break; // EAGAIN or error: next packet
-                    }
+                // EAGAIN or an error goes on to the next packet
+                if sys::avcodec_receive_frame(cctx.0, frame.0) >= 0 {
                     let (dw, dh, buf) = scale_frame(frame.0, &mut scaler, max)?;
                     sys::av_frame_unref(frame.0);
                     let image = image::RgbaImage::from_raw(dw, dh, buf).ok_or(PosterFail::Empty)?;
@@ -1919,7 +1917,9 @@ mod imp {
                     assert_eq!(buf.len(), (dw * dh * 4) as usize);
                     // mid gray to the last row, so all of it was drawn
                     assert!(
-                        buf.chunks_exact(4)
+                        buf.as_chunks::<4>()
+                            .0
+                            .iter()
                             .all(|p| p[..3].iter().all(|c| (120..140).contains(c))),
                         "{width}x{height} {format:?}"
                     );
@@ -2354,7 +2354,7 @@ mod tests {
             for i in 0i64..frames {
                 // moving luma bars: the poster test asserts real content
                 let stride = (*frame).linesize[0] as usize;
-                let y = (*frame).data[0] as *mut u8;
+                let y = (*frame).data[0];
                 for row in 0..64usize {
                     for col in 0..64usize {
                         *y.add(row * stride + col) = ((row + col + i as usize * 8) % 256) as u8;
@@ -2362,7 +2362,7 @@ mod tests {
                 }
                 for plane in 1..3 {
                     let stride = (*frame).linesize[plane] as usize;
-                    let chroma = (*frame).data[plane] as *mut u8;
+                    let chroma = (*frame).data[plane];
                     for cell in 0..32 * 32usize {
                         *chroma.add(cell % 32 + cell / 32 * stride) = 128;
                     }
@@ -2480,10 +2480,14 @@ mod tests {
         // scanning rather than indexing
         let bytes = render.as_bytes(0).expect("frame bytes");
         let red = bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|p| p[2] > 200 && p[0] < 60 && p[1] < 60);
         let blue = bytes
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .any(|p| p[0] > 200 && p[2] < 60 && p[1] < 60);
         assert!(red, "no red pixel survived");
         assert!(blue, "no blue pixel survived");
@@ -2538,7 +2542,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.h264");
         write_codec_missing_stream(&path);
-        assert!(matches!(decode_preview(&path, 256), Err(_)));
+        assert!(decode_preview(&path, 256).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2846,8 +2850,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.h264");
         write_codec_missing_stream(&path);
-        assert!(matches!(decode_poster(&path, 256), Err(_)));
-        assert!(matches!(poster_dynamic(&path, 256), Err(_)));
+        assert!(decode_poster(&path, 256).is_err());
+        assert!(poster_dynamic(&path, 256).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 

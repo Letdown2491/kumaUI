@@ -582,7 +582,7 @@ impl Render for SwitcherView {
         let Some(switch) = state.switch.clone() else {
             return root;
         };
-        let per_row = switch.groups.len().min(PER_ROW).max(1);
+        let per_row = switch.groups.len().clamp(1, PER_ROW);
         let card_w = per_row as f32 * TILE_W + (per_row - 1) as f32 * TILE_GAP + CARD_PAD * 2.;
         let card_w = card_w.max(440.);
 
@@ -605,7 +605,7 @@ impl Render for SwitcherView {
                     .rounded_full()
                     .border_2()
                     .border_color(if selected {
-                        rgb(theme.surface).into()
+                        rgb(theme.surface)
                     } else {
                         rgba(theme.panel_bg)
                     })

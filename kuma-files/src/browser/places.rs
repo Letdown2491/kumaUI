@@ -200,7 +200,7 @@ impl Browser {
                         }
                     })
                     .collect();
-                mounts.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                mounts.sort_by_key(|a| a.name.to_lowercase());
                 places.extend(mounts);
             };
         if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
@@ -557,21 +557,41 @@ mod tests {
         let home = root.join("home-trash");
         let drive = root.join("drive");
         // nothing there at all: empty, not an error
-        assert!(!trash_has_items(Some(&home), &[drive.clone()], 1000));
+        assert!(!trash_has_items(
+            Some(&home),
+            std::slice::from_ref(&drive),
+            1000
+        ));
         assert!(!trash_has_items(None, &[], 1000));
         // folders without entries are empty too
         fs::create_dir_all(home.join("files")).unwrap();
         fs::create_dir_all(drive.join(".Trash-1000/files")).unwrap();
-        assert!(!trash_has_items(Some(&home), &[drive.clone()], 1000));
+        assert!(!trash_has_items(
+            Some(&home),
+            std::slice::from_ref(&drive),
+            1000
+        ));
         // an item in the home trash
         fs::write(home.join("files/a.txt"), "a").unwrap();
-        assert!(trash_has_items(Some(&home), &[drive.clone()], 1000));
+        assert!(trash_has_items(
+            Some(&home),
+            std::slice::from_ref(&drive),
+            1000
+        ));
         fs::remove_file(home.join("files/a.txt")).unwrap();
         // an item in a drive's .Trash-<uid>
         fs::write(drive.join(".Trash-1000/files/b.txt"), "b").unwrap();
-        assert!(trash_has_items(Some(&home), &[drive.clone()], 1000));
+        assert!(trash_has_items(
+            Some(&home),
+            std::slice::from_ref(&drive),
+            1000
+        ));
         // another user's trash on the drive is not ours
-        assert!(!trash_has_items(Some(&home), &[drive.clone()], 1001));
+        assert!(!trash_has_items(
+            Some(&home),
+            std::slice::from_ref(&drive),
+            1001
+        ));
         fs::remove_file(drive.join(".Trash-1000/files/b.txt")).unwrap();
         // and the shared .Trash/<uid> form
         fs::create_dir_all(drive.join(".Trash/1000/files")).unwrap();

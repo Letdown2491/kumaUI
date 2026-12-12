@@ -489,7 +489,7 @@ impl Render for WifiPanelView {
         }
 
         let mut points = network.access_points.clone();
-        points.sort_by(|a, b| b.strength.cmp(&a.strength));
+        points.sort_by_key(|point| std::cmp::Reverse(point.strength));
         points.dedup_by(|a, b| a.ssid == b.ssid);
 
         content = content

@@ -98,27 +98,24 @@ impl Theme {
             apply_shell_palette(&mut theme, &text);
         }
         // spike knob: blow the font up for shape debugging
-        if let Ok(pt) = std::env::var("KUMA_TERM_FONT_PT") {
-            if let Ok(pt) = pt.parse::<f32>() {
-                if pt > 0.0 {
-                    theme.font_size_pt = pt;
-                }
-            }
+        if let Ok(pt) = std::env::var("KUMA_TERM_FONT_PT")
+            && let Ok(pt) = pt.parse::<f32>()
+            && pt > 0.0
+        {
+            theme.font_size_pt = pt;
         }
         // spike knobs: demo translucency without touching configs
-        if let Ok(alpha) = std::env::var("KUMA_TERM_OPACITY") {
-            if let Ok(alpha) = alpha.parse::<f32>() {
-                if (0.0..=1.0).contains(&alpha) {
-                    theme.background_opacity = alpha;
-                }
-            }
+        if let Ok(alpha) = std::env::var("KUMA_TERM_OPACITY")
+            && let Ok(alpha) = alpha.parse::<f32>()
+            && (0.0..=1.0).contains(&alpha)
+        {
+            theme.background_opacity = alpha;
         }
-        if let Ok(alpha) = std::env::var("KUMA_TERM_OPACITY_UNFOCUSED") {
-            if let Ok(alpha) = alpha.parse::<f32>() {
-                if (0.0..=1.0).contains(&alpha) {
-                    theme.background_opacity_unfocused = alpha;
-                }
-            }
+        if let Ok(alpha) = std::env::var("KUMA_TERM_OPACITY_UNFOCUSED")
+            && let Ok(alpha) = alpha.parse::<f32>()
+            && (0.0..=1.0).contains(&alpha)
+        {
+            theme.background_opacity_unfocused = alpha;
         }
         theme
     }
@@ -193,12 +190,11 @@ fn apply_config(theme: &mut Theme, path: &Path, depth: u8) {
         }
 
         if let Some(rest) = key.strip_prefix("color") {
-            if let Ok(index) = rest.parse::<usize>() {
-                if index < 16 {
-                    if let Some(c) = hex_color(value) {
-                        theme.named[index] = c;
-                    }
-                }
+            if let Ok(index) = rest.parse::<usize>()
+                && index < 16
+                && let Some(c) = hex_color(value)
+            {
+                theme.named[index] = c;
             }
             continue;
         }
@@ -231,10 +227,10 @@ fn apply_config(theme: &mut Theme, path: &Path, depth: u8) {
                 }
             }
             "font_size" => {
-                if let Ok(size) = value.parse::<f32>() {
-                    if size > 0.0 {
-                        theme.font_size_pt = size;
-                    }
+                if let Ok(size) = value.parse::<f32>()
+                    && size > 0.0
+                {
+                    theme.font_size_pt = size;
                 }
             }
             // kuma-term's own key, comma-separated family list. "none"
@@ -260,18 +256,18 @@ fn apply_config(theme: &mut Theme, path: &Path, depth: u8) {
                 }
             }
             "background_opacity" => {
-                if let Ok(alpha) = value.parse::<f32>() {
-                    if (0.0..=1.0).contains(&alpha) {
-                        theme.background_opacity = alpha;
-                    }
+                if let Ok(alpha) = value.parse::<f32>()
+                    && (0.0..=1.0).contains(&alpha)
+                {
+                    theme.background_opacity = alpha;
                 }
             }
             // kuma-term's own key: unfocused alpha
             "background_opacity_unfocused" => {
-                if let Ok(alpha) = value.parse::<f32>() {
-                    if (0.0..=1.0).contains(&alpha) {
-                        theme.background_opacity_unfocused = alpha;
-                    }
+                if let Ok(alpha) = value.parse::<f32>()
+                    && (0.0..=1.0).contains(&alpha)
+                {
+                    theme.background_opacity_unfocused = alpha;
                 }
             }
             // kuma-term's own key: a finished selection copies itself

@@ -60,3 +60,6 @@ video = ["dep:ffmpeg-sys-next"]
 gpui = { workspace = true, features = ["test-support"] }
 # real font shaping so text-driven hitboxes have real bounds in tests
 gpui_wgpu = { workspace = true }
+
+[lints]
+workspace = true

@@ -364,11 +364,13 @@ pub(crate) fn decode_svg_bytes_dynamic(bytes: &[u8], max: u32) -> Option<image::
 fn demultiply(pixmap: resvg::tiny_skia::Pixmap) -> Option<image::DynamicImage> {
     let (width, height) = (pixmap.width(), pixmap.height());
     let mut data = pixmap.take();
-    for pixel in data.chunks_exact_mut(4) {
+    for pixel in data.as_chunks_mut::<4>().0 {
         let alpha = pixel[3] as u32;
         if alpha == 255 {
             continue;
         }
+        // alpha 0 is handled first, so the division is safe
+        #[allow(clippy::manual_checked_ops)]
         if alpha == 0 {
             pixel[0] = 0;
             pixel[1] = 0;

@@ -257,7 +257,7 @@ impl Render for ShellBar {
         // bottom bar's tooltips flip above the cursor via gpui's own
         // bottom-overflow handling)
         let strip_top = match bar.position {
-            BarPosition::Top => f32::from(bar.offset_top),
+            BarPosition::Top => bar.offset_top,
             BarPosition::Bottom => TOOLTIP_ROOM,
         };
         // content_x rides in the tuple: an align change moves the
@@ -266,8 +266,8 @@ impl Render for ShellBar {
         // alignment forever; position rides too, since it flips the
         // edge panels hang from
         let geometry = (
-            f32::from(bar.height),
-            f32::from(bar.offset_top),
+            bar.height,
+            bar.offset_top,
             f32::from(content_width),
             f32::from(viewport.width),
             f32::from(content_x),
@@ -301,7 +301,7 @@ impl Render for ShellBar {
                         crate::panel::BarGeometry {
                             content_x: content_x.into(),
                             content_width: content_width.into(),
-                            bar_edge: (f32::from(bar.offset_top) + f32::from(bar.height)).into(),
+                            bar_edge: bar.offset_top + bar.height,
                             position: bar.position,
                         },
                     );

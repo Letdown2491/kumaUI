@@ -257,10 +257,10 @@ fn run_event_stream(event_tx: Sender<SessionEvent>) -> Result<()> {
                 // only the xkb_layout change says anything the widgets
                 // read, and the event's input object is not the whole
                 // truth: refetch, the workspace events' own discipline
-                if value["change"].as_str() == Some("xkb_layout") {
-                    if let Some(layouts) = fetch_layouts(&mut ipc)? {
-                        event_tx.send_blocking(SessionEvent::KeyboardLayouts(layouts))?;
-                    }
+                if value["change"].as_str() == Some("xkb_layout")
+                    && let Some(layouts) = fetch_layouts(&mut ipc)?
+                {
+                    event_tx.send_blocking(SessionEvent::KeyboardLayouts(layouts))?;
                 }
             }
             _ => {}

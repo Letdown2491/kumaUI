@@ -80,14 +80,14 @@ pub fn run(lock: &Entity<LockState>, cx: &mut App) {
     let lock_state = state.clone();
     cx.observe(lock, move |lock: Entity<LockState>, cx: &mut App| {
         if lock.read(cx).is_locked() {
-            let _ = lock_state.update(cx, |state, cx| state.dismiss(cx));
+            lock_state.update(cx, |state, cx| state.dismiss(cx));
         }
     })
     .detach();
 
     cx.spawn(async move |cx| {
         while let Ok(event) = rx.recv().await {
-            let _ = cx.update(|cx| match event {
+            cx.update(|cx| match event {
                 AgentEvent::Cancel { cookie } => {
                     state.update(cx, |state, cx| state.cancelled(&cookie, cx));
                 }
@@ -100,7 +100,7 @@ pub fn run(lock: &Entity<LockState>, cx: &mut App) {
                         let handle = cx.open_window(prompt_window_options(), |window, cx| {
                             cx.new(|cx| PromptView::new(state.clone(), window, cx))
                         });
-                        let _ = state.update(cx, |state, _| state.window = handle.ok());
+                        state.update(cx, |state, _| state.window = handle.ok());
                     }
                 }
             });
@@ -510,11 +510,11 @@ impl PolkitState {
         prompt.awaiting = false;
         prompt.finger = false;
         prompt.note = None;
-        if let Some(tx) = prompt.password_tx.take() {
-            if let Err(err) = tx.try_send(password) {
-                // the exchange is gone; its end says so
-                err.into_inner().zeroize();
-            }
+        if let Some(tx) = prompt.password_tx.take()
+            && let Err(err) = tx.try_send(password)
+        {
+            // the exchange is gone; its end says so
+            err.into_inner().zeroize();
         }
         cx.notify();
     }
@@ -1099,7 +1099,7 @@ async fn bring_up(
         )
         .await?;
     let authority =
-        zbus::Proxy::new(&connection, AUTHORITY_DEST, AUTHORITY_PATH, AUTHORITY_IFACE).await?;
+        zbus::Proxy::new(connection, AUTHORITY_DEST, AUTHORITY_PATH, AUTHORITY_IFACE).await?;
     let subject = (
         "unix-session",
         HashMap::from([("session-id".to_string(), Value::from(session_id.clone()))]),
@@ -1127,7 +1127,7 @@ async fn bring_up(
     // and fall out to the retry loop whenever it changes, so the
     // shell re-registers after any polkitd restart.
     let dbus = zbus::Proxy::new(
-        &connection,
+        connection,
         "org.freedesktop.DBus",
         "/org/freedesktop/DBus",
         "org.freedesktop.DBus",
@@ -1230,27 +1230,25 @@ async fn resolve_session_id(connection: &zbus::Connection) -> Option<String> {
     .await
     .ok()?;
     let uid = unsafe { libc::getuid() };
-    if let Ok(reply) = manager.call_method("GetUser", &(uid as u32)).await {
-        if let Ok(user_path) = reply
+    if let Ok(reply) = manager.call_method("GetUser", &(uid as u32)).await
+        && let Ok(user_path) = reply
             .body()
             .deserialize::<zbus::zvariant::OwnedObjectPath>()
-        {
-            let user = zbus::Proxy::new(
-                &connection,
-                "org.freedesktop.login1",
-                user_path,
-                "org.freedesktop.login1.User",
-            )
+    {
+        let user = zbus::Proxy::new(
+            connection,
+            "org.freedesktop.login1",
+            user_path,
+            "org.freedesktop.login1.User",
+        )
+        .await
+        .ok()?;
+        if let Ok(display) = user
+            .get_property::<(String, zbus::zvariant::OwnedObjectPath)>("Display")
             .await
-            .ok()?;
-            if let Ok(display) = user
-                .get_property::<(String, zbus::zvariant::OwnedObjectPath)>("Display")
-                .await
-            {
-                if !display.0.is_empty() {
-                    return Some(display.0);
-                }
-            }
+            && !display.0.is_empty()
+        {
+            return Some(display.0);
         }
     }
     let id = std::env::var("XDG_SESSION_ID").ok()?;
@@ -1695,9 +1693,7 @@ fn pump_lines<R: std::io::Read, W: std::io::Write>(
                 let answer: &str = if finger {
                     let _ = notes.try_send(PumpNote::new(text.clone(), false));
                     ""
-                } else if echo {
-                    ""
-                } else if answered {
+                } else if echo || answered {
                     ""
                 } else {
                     answered = true;

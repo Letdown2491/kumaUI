@@ -190,7 +190,7 @@ fn main() {
             cx.spawn(async move |cx| {
                 while let Ok(request) = bar_toggle_rx.recv().await {
                     log::info!("msg: {request:?}");
-                    let _ = cx.update(|cx| match request {
+                    cx.update(|cx| match request {
                         kuma_shell::msg::Request::Launcher => {
                             kuma_shell::panel::toggle_panel(
                                 kuma_shell::panel::PanelKind::Launcher,

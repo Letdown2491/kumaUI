@@ -1485,10 +1485,10 @@ impl Settings {
             .chain(&self.bar.center)
             .chain(&self.bar.right)
         {
-            if let Some(kind) = config.kind.builtin() {
-                if !kinds.contains(&kind) {
-                    kinds.push(kind);
-                }
+            if let Some(kind) = config.kind.builtin()
+                && !kinds.contains(&kind)
+            {
+                kinds.push(kind);
             }
         }
         kinds

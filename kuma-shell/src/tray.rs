@@ -515,7 +515,7 @@ fn best_pixmap(pixmaps: Vec<Pixmap>) -> Option<Pixmap> {
 /// Whether an image is one color throughout, or wholly transparent: it
 /// has no picture to show.
 fn is_blank(pixmap: &Pixmap) -> bool {
-    let mut pixels = pixmap.2.chunks_exact(4);
+    let mut pixels = pixmap.2.as_chunks::<4>().0.iter();
     let Some(first) = pixels.next() else {
         return true;
     };
@@ -1357,7 +1357,7 @@ pub fn start(cx: &mut App) -> Entity<TrayState> {
         while let Ok(update) = update_rx.recv().await {
             match update {
                 TrayUpdate::Items(items) => {
-                    let _ = event_state.update(cx, |state, cx| {
+                    event_state.update(cx, |state, cx| {
                         if let Some(droplets) = state.absorb_items(items) {
                             for icon in droplets {
                                 imaging::release_icon(&icon, cx);
@@ -1367,7 +1367,7 @@ pub fn start(cx: &mut App) -> Entity<TrayState> {
                     });
                 }
                 TrayUpdate::Menu(snapshot) => {
-                    let _ = event_state.update(cx, |state, cx| {
+                    event_state.update(cx, |state, cx| {
                         state.absorb_menu(snapshot);
                         cx.notify();
                     });

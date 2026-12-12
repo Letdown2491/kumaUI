@@ -390,10 +390,13 @@ impl Browser {
         let size =
             (self.filters.size != SizeRange::Any).then(|| self.filters.size.label().to_string());
         let date = (self.filters.date != DateRange::Any).then(|| self.filters.date.label());
-        let open = |kind: u8| match (&self.filter_menu, kind) {
-            (Some(FilterMenu::Type), 0) | (Some(FilterMenu::Size), 1) => true,
-            (Some(FilterMenu::Modified { .. }), 2) => true,
-            _ => false,
+        let open = |kind: u8| {
+            matches!(
+                (&self.filter_menu, kind),
+                (Some(FilterMenu::Type), 0)
+                    | (Some(FilterMenu::Size), 1)
+                    | (Some(FilterMenu::Modified { .. }), 2)
+            )
         };
         let type_chip = self
             .chip(

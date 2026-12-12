@@ -266,7 +266,7 @@ impl Render for PinDragGhost {
 fn connected_screens(cx: &gpui::App) -> Vec<String> {
     cx.displays()
         .iter()
-        .map(|display| crate::surfaces::display_key(display))
+        .map(crate::surfaces::display_key)
         .collect()
 }
 
@@ -1294,7 +1294,7 @@ impl SettingsView {
         // a monitor running an odd scale shows its truth in the list
         let known = values
             .iter()
-            .any(|value| value.map_or(false, |value| (value - output.scale).abs() < 0.001));
+            .any(|value| value.is_some_and(|value| (value - output.scale).abs() < 0.001));
         if !known {
             values.push(Some(output.scale));
             values[1..].sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -1308,7 +1308,7 @@ impl SettingsView {
             .collect();
         let current = values
             .iter()
-            .position(|value| value.map_or(false, |value| (value - output.scale).abs() < 0.001))
+            .position(|value| value.is_some_and(|value| (value - output.scale).abs() < 0.001))
             .unwrap_or(0);
         kit::setting_row(
             "Scale",
@@ -1778,8 +1778,6 @@ impl SettingsView {
                             .text_size(px(design::TEXT_BODY))
                             .text_color(rgb(if editing.is_some() {
                                 crate::theme::current().text
-                            } else if enabled {
-                                crate::theme::current().text_dim
                             } else {
                                 crate::theme::current().text_dim
                             }))
@@ -1841,12 +1839,11 @@ impl SettingsView {
                 digit
                     if digit.chars().count() == 1
                         && digit.as_bytes()[0].is_ascii_digit()
-                        && !event.keystroke.modifiers.modified() =>
+                        && !event.keystroke.modifiers.modified()
+                        && edit.text.len() < 5 =>
                 {
-                    if edit.text.len() < 5 {
-                        edit.text.push_str(digit);
-                        cx.notify();
-                    }
+                    edit.text.push_str(digit);
+                    cx.notify();
                 }
                 _ => {}
             }

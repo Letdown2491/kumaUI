@@ -622,7 +622,7 @@ impl Browser {
                 )
             }),
             entry
-                .and_then(|e| self.video_len_label(&e))
+                .and_then(|e| self.video_len_label(e))
                 .map(|len| prop_row("length", len)),
             entry.map(|_| prop_row("permissions", mode.map(mode_string).unwrap_or_default())),
         ]

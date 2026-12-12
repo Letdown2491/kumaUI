@@ -1038,10 +1038,10 @@ impl TerminalView {
         let mut bytes = Vec::with_capacity(text.len() + 16);
         if self.active().engine.bracketed_paste() {
             bytes.extend_from_slice(b"\x1b[200~");
-            bytes.extend_from_slice(&paste_payload(&text));
+            bytes.extend_from_slice(&paste_payload(text));
             bytes.extend_from_slice(b"\x1b[201~");
         } else {
-            bytes.extend_from_slice(&paste_payload(&text));
+            bytes.extend_from_slice(&paste_payload(text));
         }
         self.active().engine.input(bytes);
     }
@@ -1736,10 +1736,9 @@ impl TerminalView {
         if event.click_count == 1
             && event.modifiers.control
             && self.down_cell == Some((row, col, edge))
+            && let Some(url) = self.url_at(row, col)
         {
-            if let Some(url) = self.url_at(row, col) {
-                open_link(&url, cx);
-            }
+            open_link(&url, cx);
         }
         self.down_cell = None;
         self.active_mut().engine.finish_selection();
@@ -2372,9 +2371,11 @@ impl Render for TerminalView {
         let viewport = window.viewport_size();
         let tiled = kuma_platform::titlebar::window_is_tiled(window) || self.niri_tiled;
         let bar_total = tab_bar_h.map(|h| h + 2.0).unwrap_or(0.0)
-            + (!tiled)
-                .then_some(kuma_platform::titlebar::BAR_HEIGHT)
-                .unwrap_or(0.0);
+            + if !tiled {
+                kuma_platform::titlebar::BAR_HEIGHT
+            } else {
+                0.0
+            };
         let usable_w = (viewport.width - px(PADDING * 2.0)).as_f32().max(1.0);
         let usable_h = (viewport.height - px(PADDING * 2.0 + bar_total))
             .as_f32()
@@ -2930,18 +2931,18 @@ fn build_row(row: &Row, font: &gpui::Font, theme: &Theme) -> RowRender {
                 open.1 = col_of[i] + cell_width(&row.cells, i) - open.0;
             }
             (Some(_), Some(color)) => {
-                if let Some((col, len, c)) = bg_open.take() {
-                    if len > 0 {
-                        bg_quads.push((col, len, c));
-                    }
+                if let Some((col, len, c)) = bg_open.take()
+                    && len > 0
+                {
+                    bg_quads.push((col, len, c));
                 }
                 bg_open = Some((col_of[i], cell_width(&row.cells, i), color));
             }
             (Some(_), None) => {
-                if let Some((col, len, c)) = bg_open.take() {
-                    if len > 0 {
-                        bg_quads.push((col, len, c));
-                    }
+                if let Some((col, len, c)) = bg_open.take()
+                    && len > 0
+                {
+                    bg_quads.push((col, len, c));
                 }
             }
             (None, Some(color)) => {
@@ -3174,10 +3175,10 @@ fn url_spans(cells: &[RenderCell], end: usize) -> Vec<(usize, usize)> {
 
 /// Push a finished background quad if it covers anything.
 fn flush_bg_at_end(quads: &mut Vec<(usize, usize, Rgb8)>, open: Option<(usize, usize, Rgb8)>) {
-    if let Some((col, len, color)) = open {
-        if len > 0 {
-            quads.push((col, len, color));
-        }
+    if let Some((col, len, color)) = open
+        && len > 0
+    {
+        quads.push((col, len, color));
     }
 }
 
@@ -3253,27 +3254,26 @@ fn paint_row_text(
         while cell_ix < row.cells.len() && row.cells[cell_ix].byte < run_start {
             cell_ix += 1;
         }
-        if run.underline.is_some() || run.strikethrough.is_some() {
-            if let Some(first) = row.cells.get(cell_ix) {
-                let mut last_ix = cell_ix;
-                while last_ix + 1 < row.cells.len() && row.cells[last_ix + 1].byte < run_end {
-                    last_ix += 1;
-                }
-                let last = &row.cells[last_ix];
-                let left = x + px(first.col as f32 * cell_w);
-                let width = px(((last.col + last.span - first.col) as f32) * cell_w);
-                if let Some(style) = &run.underline {
-                    let underline_y =
-                        y + underline_y_offset(px(cell_h), shaped.ascent, shaped.descent);
-                    window.paint_underline(point(left, underline_y), width, style);
-                }
-                if let Some(style) = &run.strikethrough {
-                    let mid_y = y + px((f32::from(shaped.ascent) * 0.5
-                        + padding_top
-                        + f32::from(shaped.ascent))
-                        * 0.5);
-                    window.paint_strikethrough(point(left, mid_y), width, style);
-                }
+        if (run.underline.is_some() || run.strikethrough.is_some())
+            && let Some(first) = row.cells.get(cell_ix)
+        {
+            let mut last_ix = cell_ix;
+            while last_ix + 1 < row.cells.len() && row.cells[last_ix + 1].byte < run_end {
+                last_ix += 1;
+            }
+            let last = &row.cells[last_ix];
+            let left = x + px(first.col as f32 * cell_w);
+            let width = px(((last.col + last.span - first.col) as f32) * cell_w);
+            if let Some(style) = &run.underline {
+                let underline_y = y + underline_y_offset(px(cell_h), shaped.ascent, shaped.descent);
+                window.paint_underline(point(left, underline_y), width, style);
+            }
+            if let Some(style) = &run.strikethrough {
+                let mid_y = y + px((f32::from(shaped.ascent) * 0.5
+                    + padding_top
+                    + f32::from(shaped.ascent))
+                    * 0.5);
+                window.paint_strikethrough(point(left, mid_y), width, style);
             }
         }
         run_start = run_end;
@@ -5255,7 +5255,7 @@ mod tests {
         // a path that is not UTF-8 is left out
         use std::os::unix::ffi::OsStrExt;
         let odd = PathBuf::from(std::ffi::OsStr::from_bytes(b"/a/\xff"));
-        assert_eq!(dropped_paths_text(&[odd.clone()]), None);
+        assert_eq!(dropped_paths_text(std::slice::from_ref(&odd)), None);
         assert_eq!(
             dropped_paths_text(&[odd, paths[0].clone()]).as_deref(),
             Some("/a/b.txt ")

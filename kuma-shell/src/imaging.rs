@@ -545,13 +545,13 @@ mod tests {
         let tree = ScratchTree::new("fingerprint");
         tree.write_icon("alpha");
 
-        let (map, fingerprint) = walk_icon_trees(&[tree.0.clone()]);
+        let (map, fingerprint) = walk_icon_trees(std::slice::from_ref(&tree.0));
         assert_eq!(map["alpha"], tree.icon("alpha"));
         assert!(!map.contains_key("beta"), "only what exists is indexed");
 
         // a new file in a walked dir: same tree shape, new fingerprint
         tree.write_icon("beta");
-        let (map, moved) = walk_icon_trees(&[tree.0.clone()]);
+        let (map, moved) = walk_icon_trees(std::slice::from_ref(&tree.0));
         assert_ne!(
             fingerprint, moved,
             "an added icon file moves the fingerprint"

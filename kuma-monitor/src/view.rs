@@ -2187,15 +2187,6 @@ fn meter(frac: f32, fill: Rgba, fill_sel: Option<&str>) -> Div {
         .child(div().h_full().flex_grow(1. - frac).min_w(px(0.)))
 }
 
-/// The per-device drop-down: one slim line per interface or disk
-/// under the strip, opened by clicking the NET or DISK card. Built
-/// in the meter rows' language: dim nine-pixel label, a ghost meter
-/// of the device's share of the beat's total, the down and up
-/// figures closing the line. The meter answers "where is the
-/// traffic" at a glance; the figures carry the split.
-
-/// The pressure card's one row: a three-letter label, a meter whose
-/// fill lights when this resource stalls tasks, the avg10 figure.
 /// One labeled meter row: a short label, a track whose fill lights
 /// when the resource is in distress, the figure at the right. The
 /// pressure and load cards share it, so their meters read the same.
@@ -2519,7 +2510,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         window.update(|view, _, _| {
             // this machine's shape, at the beat the user audited
@@ -2565,7 +2556,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         let snap_row = |pid: u32, name: &str, cpu: f32| ProcRow {
             pid,
@@ -2619,7 +2610,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         window.update(|view, _, cx| {
             view.apply_snapshot(
@@ -2707,7 +2698,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         window.update(|view, _, cx| {
             view.vitals.net_rx = 3.7e9;
@@ -2886,7 +2877,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         // in the test container there are no windows and no windowed
         // ancestors: unfold the background roster so the table surely
@@ -2995,7 +2986,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         window.update(|view, _, _| {
             // the knobs must not leak into the owner's real state
@@ -3027,7 +3018,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         window.update(|view, _, _| {
             view.groups = vec![
@@ -3099,7 +3090,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(kuma_platform::titlebar::Assets),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         // one fresh frame so the bar's paint records its bounds
         window.update(|_, _, cx| cx.notify());
@@ -3186,7 +3177,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         let state = std::env::temp_dir().join(format!("kuma-monitor-state-{}", std::process::id()));
         let _ = std::fs::remove_file(&state);
@@ -3212,7 +3203,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         let snap_row = |pid: u32, name: &str, cpu: f32| ProcRow {
             pid,
@@ -3265,7 +3256,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         window.update(|view, _, cx| {
             view.groups = vec![
@@ -3297,7 +3288,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         // a real child to aim at: sleep answers SIGTERM by exiting,
         // which is the whole point of the polite ask

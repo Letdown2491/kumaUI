@@ -128,7 +128,7 @@ pub fn resolve_index(index: usize, overrides: &Colors, theme: &Theme) -> Rgb8 {
                 .unwrap_or(theme.cursor),
             259..=266 => overrides[index]
                 .map(rgb_of)
-                .unwrap_or_else(|| theme.named[(index - 259) as usize].scale(2.0 / 3.0)),
+                .unwrap_or_else(|| theme.named[index - 259].scale(2.0 / 3.0)),
             267 => overrides[NamedColor::BrightForeground]
                 .map(rgb_of)
                 .unwrap_or(theme.foreground),

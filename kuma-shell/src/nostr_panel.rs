@@ -2025,46 +2025,6 @@ fn vault_field(
         ))
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_panel_opens_on_waiting_requests_or_else_on_pair() {
-        assert_eq!(Tab::opening(false, true), Tab::Asks);
-        assert_eq!(Tab::opening(false, false), Tab::Pair);
-        // a pairing link that was just opened
-        assert_eq!(Tab::opening(true, false), Tab::Pair);
-        assert_eq!(Tab::opening(true, true), Tab::Pair);
-    }
-
-    #[test]
-    fn an_import_pipes_one_line_per_answer_the_cli_reads() {
-        // the nsec road: one line. The ncryptsec road: the secret and
-        // the passphrase it was wrapped in, in that order, because the
-        // CLI's pipe reads answers by position.
-        assert_eq!(import_lines("nsec1abc", ""), vec!["nsec1abc"]);
-        assert_eq!(
-            import_lines("ncryptsec1abc", "lakeCreature"),
-            vec!["ncryptsec1abc", "lakeCreature"]
-        );
-        // a passphrase typed for a plain nsec is dropped, not sent:
-        // the daemon asks nothing on that road
-        assert_eq!(import_lines("nsec1abc", "ignored"), vec!["nsec1abc"]);
-    }
-
-    #[test]
-    fn the_export_path_is_datestamped_in_the_home() {
-        // datestamped so a rerun never lands on yesterday's file: the
-        // CLI refuses an existing target, and a refused backup should
-        // read as a feature, not a fault
-        let path = export_path_in("/var/home/martin");
-        assert!(path.starts_with("/var/home/martin/"));
-        assert!(path.ends_with(".ncryptsec"));
-        assert!(path.contains("kuma-nostr-"));
-    }
-}
-
 fn mint_cli() -> Option<serde_json::Value> {
     // bounded like every other CLI read (nostr.rs's fetch_cli): a hung
     // vault daemon costs this task one wait, never forever
@@ -2172,4 +2132,44 @@ fn level_badge(level: &str) -> gpui::Div {
                 .text_color(rgb(color))
                 .child(level.to_string()),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_panel_opens_on_waiting_requests_or_else_on_pair() {
+        assert_eq!(Tab::opening(false, true), Tab::Asks);
+        assert_eq!(Tab::opening(false, false), Tab::Pair);
+        // a pairing link that was just opened
+        assert_eq!(Tab::opening(true, false), Tab::Pair);
+        assert_eq!(Tab::opening(true, true), Tab::Pair);
+    }
+
+    #[test]
+    fn an_import_pipes_one_line_per_answer_the_cli_reads() {
+        // the nsec road: one line. The ncryptsec road: the secret and
+        // the passphrase it was wrapped in, in that order, because the
+        // CLI's pipe reads answers by position.
+        assert_eq!(import_lines("nsec1abc", ""), vec!["nsec1abc"]);
+        assert_eq!(
+            import_lines("ncryptsec1abc", "lakeCreature"),
+            vec!["ncryptsec1abc", "lakeCreature"]
+        );
+        // a passphrase typed for a plain nsec is dropped, not sent:
+        // the daemon asks nothing on that road
+        assert_eq!(import_lines("nsec1abc", "ignored"), vec!["nsec1abc"]);
+    }
+
+    #[test]
+    fn the_export_path_is_datestamped_in_the_home() {
+        // datestamped so a rerun never lands on yesterday's file: the
+        // CLI refuses an existing target, and a refused backup should
+        // read as a feature, not a fault
+        let path = export_path_in("/var/home/martin");
+        assert!(path.starts_with("/var/home/martin/"));
+        assert!(path.ends_with(".ncryptsec"));
+        assert!(path.contains("kuma-nostr-"));
+    }
 }

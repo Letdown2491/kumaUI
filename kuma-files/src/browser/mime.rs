@@ -140,10 +140,9 @@ pub(super) fn sniff_mime_cached(path: &Path, mtime: i64, len: u64) -> Option<&'s
     if cache.len() >= CACHE_CAP {
         cache.clear();
     }
-    cache
+    *cache
         .entry((path.to_path_buf(), mtime, len))
         .or_insert_with(|| sniff_mime(path))
-        .clone()
 }
 
 /// Magic-byte sniff for files whose extension says nothing: the

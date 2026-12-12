@@ -301,7 +301,7 @@ impl Browser {
             .and_then(|i| self.tab().entries.get(i))
             .and_then(|entry| Path::new(&entry.name).extension().and_then(|e| e.to_str()))
             .map(|e| mime_for_ext(e.to_lowercase().as_str()))
-            .unwrap_or_else(|| "application/octet-stream".into());
+            .unwrap_or_else(|| "application/octet-stream");
         let Some((app, _)) = self.openwith_apps.get(ix) else {
             return;
         };
@@ -311,7 +311,7 @@ impl Browser {
             return;
         };
         let path = config.join("mimeapps.list");
-        match write_mimeapps(&path, &mime, &app.id) {
+        match write_mimeapps(&path, mime, &app.id) {
             Ok(()) => {
                 self.menu = None;
                 self.status = format!("default for {mime}: {}", app.name);

@@ -1791,7 +1791,7 @@ mod tests {
         .expect_err("a dir-onto-dir replace must refuse, not merge");
         assert!(err.contains("is a directory"), "honest error: {err}");
         assert_eq!(
-            fs::read_to_string(&dest_dir.join("child.txt")).unwrap(),
+            fs::read_to_string(dest_dir.join("child.txt")).unwrap(),
             "dest\n",
             "the existing child was never overwritten"
         );
@@ -2349,7 +2349,7 @@ mod browser_rename {
         // printable keys arrive with key_char on the real input path;
         // the rename buffer inserts from key_char
         if keystroke.key.chars().count() == 1 {
-            keystroke.key_char = Some(keystroke.key.clone().into());
+            keystroke.key_char = Some(keystroke.key.clone());
         }
         KeyDownEvent {
             keystroke,

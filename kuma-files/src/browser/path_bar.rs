@@ -124,10 +124,9 @@ impl Browser {
         } else if let Some(rest) = target
             .strip_prefix("~/")
             .or_else(|| target.strip_prefix("~"))
+            && let Some(home) = dirs::home_dir()
         {
-            if let Some(home) = dirs::home_dir() {
-                target = home.join(rest).display().to_string();
-            }
+            target = home.join(rest).display().to_string();
         }
         let mut path = PathBuf::from(target);
         if let Some(dir) = self.tab().current_dir().map(Path::to_path_buf)

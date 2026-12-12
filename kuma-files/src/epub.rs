@@ -202,7 +202,7 @@ pub(crate) fn chapter_blocks(bytes: &[u8]) -> Vec<ChapterBlock> {
             break;
         }
         let rest = &cleaned[i..];
-        if rest.starts_with('<') {
+        if let Some(after) = rest.strip_prefix('<') {
             // comments and CDATA swallow to their ends
             if rest.starts_with("<!--") {
                 match rest.find("-->") {
@@ -218,7 +218,6 @@ pub(crate) fn chapter_blocks(bytes: &[u8]) -> Vec<ChapterBlock> {
                 }
                 continue;
             }
-            let after = &rest[1..];
             let closing = after.starts_with('/');
             let name: String = after[if closing { 1 } else { 0 }..]
                 .chars()
@@ -287,13 +286,13 @@ pub(crate) fn chapter_blocks(bytes: &[u8]) -> Vec<ChapterBlock> {
             while up_to > 0 && !rest.is_char_boundary(up_to) {
                 up_to -= 1;
             }
-            if let Some(end) = rest[..up_to].find(';').filter(|d| *d > 0) {
-                if let Some(text) = decode_entity(&rest[1..end]) {
-                    b.flush_space();
-                    b.push_raw(&text);
-                    i += end + 1;
-                    continue;
-                }
+            if let Some(end) = rest[..up_to].find(';').filter(|d| *d > 0)
+                && let Some(text) = decode_entity(&rest[1..end])
+            {
+                b.flush_space();
+                b.push_raw(&text);
+                i += end + 1;
+                continue;
             }
             b.flush_space();
             b.push_raw("&");
@@ -439,7 +438,7 @@ fn drop_blocks(raw: &str, blocks: &[&str]) -> String {
     }
     // apply from the back so earlier offsets stay valid: cuts are
     // collected per block name, not in document order
-    cuts.sort_by(|a, b| b.0.cmp(&a.0));
+    cuts.sort_by_key(|cut| std::cmp::Reverse(cut.0));
     let mut out = raw.to_owned();
     for (start, end) in cuts {
         out.replace_range(start..end, "");

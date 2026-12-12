@@ -711,15 +711,14 @@ impl Browser {
                     // silent server (slow banner, filtered port) looks
                     // alive instead of hung
                     let mut connect_tick = false;
-                    if let Some(dialog) = this.connect.as_mut() {
-                        if dialog.session.is_some() {
-                            if let Some(since) = dialog.since {
-                                let uri = dialog.uri.trim().to_string();
-                                dialog.status =
-                                    format!("connecting to {uri}… {}s", since.elapsed().as_secs());
-                                connect_tick = true;
-                            }
-                        }
+                    if let Some(dialog) = this.connect.as_mut()
+                        && dialog.session.is_some()
+                        && let Some(since) = dialog.since
+                    {
+                        let uri = dialog.uri.trim().to_string();
+                        dialog.status =
+                            format!("connecting to {uri}… {}s", since.elapsed().as_secs());
+                        connect_tick = true;
                     }
                     if let Ok(own) = own {
                         let tiled = own.iter().any(|w| {
@@ -1060,7 +1059,7 @@ impl Tab {
                 // well below what the store may hold so we do not stat
                 // thousands of dead screenshots
                 let mut recents = Browser::read_recents();
-                recents.sort_by(|a, b| b.modified.cmp(&a.modified));
+                recents.sort_by_key(|recent| std::cmp::Reverse(recent.modified));
                 recents.truncate(200);
                 let mut entries = Vec::new();
                 for recent in recents {
@@ -1125,7 +1124,7 @@ impl Tab {
                         hit_line: None,
                     });
                 }
-                entries.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                entries.sort_by_key(|a| a.name.to_lowercase());
                 entries
             }
         };
@@ -1420,7 +1419,7 @@ fn sort_entries(entries: &mut [Entry], key: SortKey, asc: bool) {
                 SortKey::Size => a.size.unwrap_or(0).cmp(&b.size.unwrap_or(0)),
                 SortKey::Modified => a.modified.unwrap_or(0).cmp(&b.modified.unwrap_or(0)),
                 SortKey::Type => mime_for_type(a)
-                    .cmp(&mime_for_type(b))
+                    .cmp(mime_for_type(b))
                     .then_with(|| natural_cmp(&a.name, &b.name)),
             };
             if asc { ord } else { ord.reverse() }
@@ -1573,13 +1572,12 @@ mod tests {
         // out to xdg-open on this road. The pane is probed through
         // the viewer's own window, after a refresh so a frame drew.
         app.update(|cx| {
-            let handle = cx
+            let handle = *cx
                 .try_global::<crate::viewer::Hosts>()
                 .expect("viewer host global")
                 .viewer
                 .as_ref()
-                .expect("no viewer window")
-                .clone();
+                .expect("no viewer window");
             let shown = handle
                 .update(cx, |_, window, _| {
                     window.refresh();
@@ -1589,13 +1587,12 @@ mod tests {
             assert!(shown, "the viewer pane never painted");
         });
         app.update(|cx| {
-            let handle = cx
+            let handle = *cx
                 .try_global::<crate::viewer::Hosts>()
                 .expect("viewer host global")
                 .viewer
                 .as_ref()
-                .expect("no viewer window")
-                .clone();
+                .expect("no viewer window");
             handle
                 .update(cx, |viewer, _, _| {
                     assert_eq!(viewer.path, lab.dir.join("a.png"));
@@ -1623,7 +1620,7 @@ mod tests {
         });
         app.update(|cx| {
             let hosts = cx.try_global::<crate::viewer::Hosts>();
-            assert!(hosts.map_or(true, |hosts| hosts.viewer.is_none()));
+            assert!(hosts.is_none_or(|hosts| hosts.viewer.is_none()));
         });
     }
 

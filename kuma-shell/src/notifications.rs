@@ -197,10 +197,10 @@ fn urgency_from_hints(hints: &HashMap<String, OwnedValue>) -> Urgency {
     let text = hints
         .get("urgency")
         .and_then(|value| <&Str>::try_from(value).ok())
-        .and_then(|urgency| match urgency.as_str() {
-            "critical" => Some(Urgency::Critical),
-            "normal" => Some(Urgency::Normal),
-            _ => Some(Urgency::Low),
+        .map(|urgency| match urgency.as_str() {
+            "critical" => Urgency::Critical,
+            "normal" => Urgency::Normal,
+            _ => Urgency::Low,
         });
     byte.or(text).unwrap_or(Urgency::Normal)
 }
@@ -1013,7 +1013,7 @@ pub fn start(settings: Entity<Settings>, cx: &mut App) -> Entity<NotificationSta
     let event_state = state.clone();
     cx.spawn(async move |cx| {
         while let Ok(event) = events_rx.recv().await {
-            let _ = event_state.update(cx, |state, cx| state.apply(event, cx));
+            event_state.update(cx, |state, cx| state.apply(event, cx));
         }
     })
     .detach();
@@ -1071,9 +1071,6 @@ async fn run_daemon(
     }
     Ok(())
 }
-
-/// Read access for views: toast duration cap is a daemon-side constant, the
-/// state owns the rest.
 
 #[cfg(test)]
 mod tests {

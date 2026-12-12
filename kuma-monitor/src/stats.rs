@@ -528,7 +528,7 @@ mod tests {
         assert!(cores.is_empty());
         // a second beat produces per-core usage (deltas exist now)
         let (_vitals, cores) = stats.beat();
-        assert!(cores.len() >= 1);
+        assert!(!cores.is_empty());
         assert!(cores.iter().all(|pct| (0. ..=100.).contains(pct)));
     }
 }

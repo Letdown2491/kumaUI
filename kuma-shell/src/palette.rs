@@ -48,7 +48,9 @@ pub const FALLBACK_ACCENT: u32 = 0x89B4FA;
 /// order for stable output.
 pub fn clusters(sample: &[u8]) -> Vec<([f32; 3], f32)> {
     let points: Vec<[f32; 3]> = sample
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|px| {
             let (h, s, l) = rgb_to_hsl((px[0] as u32) << 16 | (px[1] as u32) << 8 | px[2] as u32);
             [h, s, l]
@@ -72,7 +74,7 @@ pub fn clusters(sample: &[u8]) -> Vec<([f32; 3], f32)> {
                 .unwrap_or(0);
             assignment[i] = best;
         }
-        let mut sums = vec![[0f32; 4]; K];
+        let mut sums = [[0f32; 4]; K];
         for (point, k) in points.iter().zip(&assignment) {
             let sum = &mut sums[*k];
             sum[0] += point[0];
@@ -162,7 +164,7 @@ pub fn generate(seed: Seed) -> crate::theme::Theme {
     let inset = hsl_to_rgb(h, neutral_s, 0.06);
     let divider = hsl_to_rgb(h, neutral_s, 0.28);
     let divider_soft = (divider << 8) | 0x66;
-    let accent = hsl_to_rgb(h, seed.s.max(0.55).min(0.85), 0.72);
+    let accent = hsl_to_rgb(h, seed.s.clamp(0.55, 0.85), 0.72);
     let accent_text = inset;
 
     // text: the lightest tinted near-white, lifted until it clears
@@ -221,7 +223,7 @@ mod tests {
     /// A 112x112 RGB sample of a solid color.
     fn solid(rgb: u32) -> Vec<u8> {
         let (r, g, b) = (rgb >> 16 & 0xFF, rgb >> 8 & 0xFF, rgb & 0xFF);
-        vec![(r as u8), (g as u8), (b as u8)].repeat(112 * 112)
+        [r as u8, g as u8, b as u8].repeat(112 * 112)
     }
 
     #[test]
@@ -239,7 +241,7 @@ mod tests {
         // half teal, half a sliver of magenta: the faithful seed sits
         // in the teal family
         let mut sample = solid(0x1BA8A0);
-        let magenta: Vec<u8> = solid(0xC71585).iter().copied().collect();
+        let magenta = solid(0xC71585);
         sample.extend_from_slice(&magenta[..3 * 500]);
         let seed = seed(&sample, Flavor::Faithful).expect("teal clears the floor");
         assert!(

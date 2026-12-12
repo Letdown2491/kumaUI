@@ -92,7 +92,8 @@ fn main() {
             .await?;
 
         println!("SNI demo item registered, click it in the bar; Ctrl+C to exit");
-        Ok(smol::future::pending::<()>().await)
+        let _: () = smol::future::pending::<()>().await;
+        Ok(())
     });
     if let Err(err) = result {
         eprintln!("sni_demo: {err:#}");

@@ -240,10 +240,10 @@ fn local_offset_minutes(_secs: u64) -> i32 {
         std::sync::OnceLock::new();
     let cache = OFFSET.get_or_init(|| std::sync::Mutex::new(None));
     let mut cached = cache.lock().unwrap();
-    if let Some((offset, at)) = *cached {
-        if at.elapsed() < std::time::Duration::from_secs(600) {
-            return offset;
-        }
+    if let Some((offset, at)) = *cached
+        && at.elapsed() < std::time::Duration::from_secs(600)
+    {
+        return offset;
     }
     // re-sample through the shared bounded read: `date` is tiny, but
     // every subprocess read in the shell goes through the same ceiling
@@ -451,7 +451,7 @@ impl Dispatch<ZwlrGammaControlV1, ()> for NightApp {
                     .find(|(_, c, _)| c == control)
                     .map(|(o, _, _)| o.clone());
                 state.controls.retain(|(_, c, _)| c != control);
-                let _ = control.destroy();
+                control.destroy();
                 if let Some(output) = owner {
                     match state
                         .rebind_at

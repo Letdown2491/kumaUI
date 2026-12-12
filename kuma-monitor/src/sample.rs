@@ -267,7 +267,7 @@ pub(crate) fn merge_groups(groups: &mut Vec<AppGroup>, rows: Vec<ProcRow>) {
     let index: HashMap<u32, &ProcRow> = rows.iter().map(|row| (row.pid, row)).collect();
     let keys: Vec<String> = rows.iter().map(|row| group_key(&index, row)).collect();
     let mut by_key: HashMap<String, Vec<ProcRow>> = HashMap::new();
-    for (key, row) in keys.into_iter().zip(rows.into_iter()) {
+    for (key, row) in keys.into_iter().zip(rows) {
         by_key.entry(key).or_default().push(row);
     }
     groups.retain_mut(|group| match by_key.remove(&group.key) {
@@ -396,8 +396,8 @@ pub(crate) fn sort_groups(groups: &mut [AppGroup], key: SortKey) {
                 .partial_cmp(&a.cpu)
                 .unwrap_or(std::cmp::Ordering::Equal)
         }),
-        SortKey::Mem => groups.sort_by(|a, b| b.mem.cmp(&a.mem)),
-        SortKey::Name => groups.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
+        SortKey::Mem => groups.sort_by_key(|group| std::cmp::Reverse(group.mem)),
+        SortKey::Name => groups.sort_by_key(|a| a.name.to_lowercase()),
         SortKey::Pid => groups.sort_by_key(|group| group.members.first().map(|m| m.pid)),
     }
 }
@@ -697,7 +697,7 @@ mod tests {
     fn a_live_beat_yields_rows() {
         let mut sampler = Sampler::new();
         let snap = sampler.beat(&[]);
-        assert!(snap.rows.len() >= 1, "no rows from a live beat");
+        assert!(!snap.rows.is_empty(), "no rows from a live beat");
         assert!(snap.cpu_total >= 0.);
         assert!(snap.mem_total > 0);
     }

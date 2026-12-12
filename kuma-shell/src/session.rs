@@ -624,14 +624,14 @@ pub fn close_window(id: u64) -> Result<()> {
 /// caller decides how loudly.
 pub fn power_off_monitors() -> Result<()> {
     with_adapter(
-        || crate::niri::power_off_monitors(),
-        || crate::sway::power_off_monitors(),
+        crate::niri::power_off_monitors,
+        crate::sway::power_off_monitors,
     )
 }
 
 /// End the session. The caller has already asked.
 pub fn log_out() -> Result<()> {
-    with_adapter(|| crate::niri::log_out(), || crate::sway::log_out())
+    with_adapter(crate::niri::log_out, crate::sway::log_out)
 }
 
 /// Which layout to switch to: the neutral spelling both adapters
@@ -1026,7 +1026,7 @@ mod tests {
             window(1, 1, true),
         )])));
         assert_eq!(state.focused_window().unwrap().id, 1);
-        assert!(state.windows.get(&2).is_none());
+        assert!(!state.windows.contains_key(&2));
     }
 
     #[test]
@@ -1055,6 +1055,6 @@ mod tests {
         assert_eq!(state.focused_window().unwrap().id, 2);
         state.apply(SessionEvent::WindowClosed(2));
         assert!(state.focused_window().is_none());
-        assert!(state.windows.get(&2).is_none());
+        assert!(!state.windows.contains_key(&2));
     }
 }

@@ -524,7 +524,7 @@ mod tests {
         search_content_stream(&dir, "needle", true, &tx);
         drop(tx);
         let mut count = 0;
-        while let Ok(_) = rx.try_recv() {
+        while rx.try_recv().is_ok() {
             count += 1;
         }
         assert_eq!(count, 3);

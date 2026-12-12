@@ -859,10 +859,10 @@ fn run_action(job: Job, watch: Arc<Mutex<Option<String>>>, done: Arc<AtomicBool>
                 // a progress note is kept as its words, not its JSON, in
                 // case it ends up as the reason for a failure
                 let capped = progress_note(&capped).unwrap_or(capped);
-                if let Some(step) = step_text(line) {
-                    if let Ok(mut guard) = watch.lock() {
-                        *guard = Some(step.chars().take(160).collect());
-                    }
+                if let Some(step) = step_text(line)
+                    && let Ok(mut guard) = watch.lock()
+                {
+                    *guard = Some(step.chars().take(160).collect());
                 }
                 if let Ok(mut guard) = last_err.lock() {
                     *guard = Some(capped);
@@ -1048,7 +1048,7 @@ fn persist_staged(staged: &Staged) {
     persist_staged_at(&state_path(), &boot_id(), staged)
 }
 
-fn persist_staged_at(path: &PathBuf, boot: &str, staged: &Staged) {
+fn persist_staged_at(path: &std::path::Path, boot: &str, staged: &Staged) {
     #[derive(serde::Serialize)]
     struct StagedState<'a> {
         staged: bool,
@@ -1081,10 +1081,10 @@ fn clear_staged() {
 }
 
 fn clear_staged_at(path: &PathBuf) {
-    if let Err(err) = std::fs::remove_file(path) {
-        if err.kind() != std::io::ErrorKind::NotFound {
-            warn!("updates: could not clear the staged flag: {err}");
-        }
+    if let Err(err) = std::fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        warn!("updates: could not clear the staged flag: {err}");
     }
 }
 

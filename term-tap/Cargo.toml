@@ -9,3 +9,6 @@ repository = "https://github.com/Letdown2491/kumaUI"
 [dependencies]
 # deliberately none: this parser rides the same attacker-controllable
 # stream as the vte grid parser, and the fuzz target drives it standalone
+
+[lints]
+workspace = true

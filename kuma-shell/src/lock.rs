@@ -925,7 +925,7 @@ fn brightness(bgra: &[u8]) -> u8 {
     let step = (pixels / 20_000).max(1);
     let mut counts = [0usize; 256];
     let mut total = 0;
-    for pixel in bgra.chunks_exact(4).step_by(step) {
+    for pixel in bgra.as_chunks::<4>().0.iter().step_by(step) {
         let [b, g, r] = [pixel[0], pixel[1], pixel[2]].map(u32::from);
         counts[((r * 54 + g * 183 + b * 19) >> 8) as usize] += 1;
         total += 1;
@@ -1284,26 +1284,15 @@ mod tests {
         };
         use pam_client2::ConversationHandler;
         let finger = conversation
-            .prompt_echo_off(
-                &std::ffi::CStr::from_bytes_with_nul(
-                    b"Place your finger on the fingerprint reader\0",
-                )
-                .unwrap(),
-            )
+            .prompt_echo_off(c"Place your finger on the fingerprint reader")
             .unwrap();
         assert_eq!(finger.to_string_lossy(), "");
         // a real secret prompt still gets the password
-        let secret = conversation
-            .prompt_echo_off(&std::ffi::CStr::from_bytes_with_nul(b"Password: \0").unwrap())
-            .unwrap();
+        let secret = conversation.prompt_echo_off(c"Password: ").unwrap();
         assert_eq!(secret.to_string_lossy(), "hunter2");
         // and the echo-on refusal stands (a re-prompt is refused, not
         // answered)
-        assert!(
-            conversation
-                .prompt_echo_on(&std::ffi::CStr::from_bytes_with_nul(b"login: \0").unwrap())
-                .is_err()
-        );
+        assert!(conversation.prompt_echo_on(c"login: ").is_err());
     }
 
     #[test]

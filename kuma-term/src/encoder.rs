@@ -61,10 +61,10 @@ fn top_function_key(c: char, k: &Keystroke) -> Vec<u8> {
 /// program asked for disambiguation, ambiguous chords shift into the
 /// CSI-u form before the legacy encoder ever sees them.
 pub fn encode(k: &Keystroke, app_cursor: bool, kitty_flags: u16) -> Option<Vec<u8>> {
-    if kitty_flags & DISAMBIGUATE != 0 {
-        if let Some(bytes) = encode_kitty(k) {
-            return Some(bytes);
-        }
+    if kitty_flags & DISAMBIGUATE != 0
+        && let Some(bytes) = encode_kitty(k)
+    {
+        return Some(bytes);
     }
     encode_legacy(k, app_cursor)
 }
@@ -214,14 +214,14 @@ fn encode_legacy(k: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
         return None;
     }
 
-    if let Some(text) = &k.key_char {
-        if !text.is_empty() {
-            let mut bytes = text.as_bytes().to_vec();
-            if alt {
-                bytes.insert(0, 0x1b);
-            }
-            return Some(bytes);
+    if let Some(text) = &k.key_char
+        && !text.is_empty()
+    {
+        let mut bytes = text.as_bytes().to_vec();
+        if alt {
+            bytes.insert(0, 0x1b);
         }
+        return Some(bytes);
     }
 
     None

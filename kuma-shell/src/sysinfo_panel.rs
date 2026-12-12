@@ -63,18 +63,10 @@ impl SysPanelView {
                 .iter()
                 .map(|usage| (usage.clamp(0.0, 1.0) * 100.0) as u32)
                 .collect(),
-            SysPanel::Ram => sysmon
-                .ram_history
-                .iter()
-                .map(|percent| u32::from(*percent))
-                .collect(),
-            SysPanel::Temp => sysmon.temp_history.iter().map(|sample| *sample).collect(),
-            SysPanel::Disk => sysmon.disk_history.iter().map(|sample| *sample).collect(),
-            SysPanel::Battery => sysmon
-                .battery_history
-                .iter()
-                .map(|sample| *sample)
-                .collect(),
+            SysPanel::Ram => sysmon.ram_history.to_vec(),
+            SysPanel::Temp => sysmon.temp_history.to_vec(),
+            SysPanel::Disk => sysmon.disk_history.to_vec(),
+            SysPanel::Battery => sysmon.battery_history.to_vec(),
         }
     }
 
@@ -267,7 +259,7 @@ impl Render for SysPanelView {
                 div()
                     .w(px(4.))
                     .mr(px(1.))
-                    .h(px(((*sample as f32 / 100.0).max(0.04) * 48.0) as f32))
+                    .h(px((*sample as f32 / 100.0).max(0.04) * 48.0))
                     .rounded_sm()
                     .bg(rgb(if *sample >= 85 {
                         crate::theme::URGENT

@@ -34,7 +34,7 @@ fn main() {
                 "Kamuy",
                 860.,
                 640.,
-                |window, cx| view::MonitorView::new(window, cx),
+                view::MonitorView::new,
             ) else {
                 return;
             };

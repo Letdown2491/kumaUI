@@ -1210,8 +1210,6 @@ impl Render for Browser {
                                     .child(catcher)
                                     .on_drag_move::<RubberSelect>(cx.listener(
                                         |this, event: &DragMoveEvent<RubberSelect>, _, cx| {
-                                            if this.rubber_current.is_none() {
-                                            }
                                             this.rubber_current = Some(event.event.position);
                                             this.rubber_bounds = Some(event.bounds);
                                             this.rubber_ctrl =

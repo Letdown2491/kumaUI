@@ -198,12 +198,6 @@ pub struct RecordingState {
     pub elapsed_secs: u64,
 }
 
-/// A subprocess read bounded like every poll and verb in this file:
-/// the shared `timed_output` (the platform's: `timeout` bounds the
-/// direct child, a process-group deadline kill bounds backgrounded
-/// writers, and the capture is capped), so one hung CLI costs
-/// seconds, not that subsystem's updates for the rest of the session.
-
 fn read_recording() -> Option<RecordingState> {
     // walk /proc directly: no pgrep subprocess. This read never stops
     // (the recording indicator renders whenever a recorder runs,
@@ -1090,8 +1084,6 @@ impl SysMon {
         .detach();
     }
 
-    /// Delete a remembered connection. The next scan reconciles; a
-
     /// One request seam for brightness (the quick-settings slider): optimistic
     /// snapshot write, queue, rollback on error.
     pub fn request_set_brightness(&mut self, percent: u8, cx: &mut Context<Self>) {
@@ -1754,7 +1746,7 @@ fn spawn_network_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings
                         None
                     }
                 },
-                |scan_wifi| read_network(scan_wifi),
+                read_network,
                 |sysmon, network, cx| {
                     if sysmon.network != network {
                         sysmon.network = network;
@@ -1787,7 +1779,7 @@ fn spawn_streams_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings
                 |app| {
                     read_gates(&settings, app)
                         .streams
-                        .then(|| (PANEL_INTERVAL, ()))
+                        .then_some((PANEL_INTERVAL, ()))
                 },
                 |()| read_streams(),
                 |sysmon, streams, cx| {
@@ -2418,10 +2410,8 @@ fn apply_device_status(network: &mut NetworkState, output: &str) {
                         decided = true;
                     }
                 }
-                "vpn" | "wireguard" => {
-                    if network.vpn.is_none() {
-                        network.vpn = Some(fields[2].clone());
-                    }
+                "vpn" | "wireguard" if network.vpn.is_none() => {
+                    network.vpn = Some(fields[2].clone());
                 }
                 _ => {}
             }
@@ -2650,12 +2640,8 @@ fn read_cpu_temp() -> Option<u32> {
             // forget it and walk again
             *resolved = None;
         }
-        Some(CpuSensor::Absent(since)) => {
-            if since.elapsed() < CPU_SENSOR_RETRY {
-                return None;
-            }
-        }
-        None => {}
+        Some(CpuSensor::Absent(since)) if since.elapsed() < CPU_SENSOR_RETRY => return None,
+        Some(CpuSensor::Absent(_)) | None => {}
     }
     let Some(path) = kuma_platform::sysfs::probe_cpu_sensor() else {
         *resolved = Some(CpuSensor::Absent(Instant::now()));
@@ -2754,7 +2740,7 @@ fn mount_fstype_of(mounts: &str, path: &str) -> Option<String> {
             || (path.starts_with(&point)
                 && (path.len() == point.len() || path[point.len()..].starts_with('/')));
         // equal depth: the later entry shadowed the earlier one
-        if covers && best.as_ref().map_or(true, |(len, _)| point.len() >= *len) {
+        if covers && best.as_ref().is_none_or(|(len, _)| point.len() >= *len) {
             best = Some((point.len(), fstype.to_string()));
         }
     }
@@ -2768,12 +2754,13 @@ fn unescape_mount_path(point: &str) -> String {
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'\\' && i + 3 < bytes.len() {
-            if let Ok(value) = u8::from_str_radix(&point[i + 1..i + 4], 8) {
-                out.push(value);
-                i += 4;
-                continue;
-            }
+        if bytes[i] == b'\\'
+            && i + 3 < bytes.len()
+            && let Ok(value) = u8::from_str_radix(&point[i + 1..i + 4], 8)
+        {
+            out.push(value);
+            i += 4;
+            continue;
         }
         out.push(bytes[i]);
         i += 1;
@@ -2889,7 +2876,7 @@ mod tests {
         let mut pending = Vec::new();
         coalesce_request(
             &mut pending,
-            AvRequest::Volume(VolumeRequest::Change(5), previous.clone()),
+            AvRequest::Volume(VolumeRequest::Change(5), previous),
         );
         coalesce_request(
             &mut pending,
@@ -3056,10 +3043,7 @@ mod tests {
             kuma_platform::sysfs::cpu_sample("cpu  99106 646 27178 5737528 25604 0 9318 0 0 0\n")
                 .unwrap();
         assert_eq!(sample.idle, 5737528 + 25604);
-        assert_eq!(
-            sample.total,
-            99106 + 646 + 27178 + 5737528 + 25604 + 0 + 9318 + 0 + 0 + 0
-        );
+        assert_eq!(sample.total, 99106 + 646 + 27178 + 5737528 + 25604 + 9318);
         assert!(kuma_platform::sysfs::cpu_sample("garbage").is_none());
     }
 

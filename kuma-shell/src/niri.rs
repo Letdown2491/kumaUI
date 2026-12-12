@@ -141,11 +141,11 @@ fn run_event_stream(event_tx: Sender<SessionEvent>) -> Result<()> {
                 // the hint (ADR-0018). Sent after the workspace event
                 // so the mirror's workspaces are fresh when the
                 // surfaces reconcile.
-                if let SessionEvent::Workspaces(workspaces) = &event {
-                    if outputs_changed(&mut last_outputs, workspaces) {
-                        event_tx.send_blocking(SessionEvent::OutputsChanged)?;
-                        info!("session: outputs changed");
-                    }
+                if let SessionEvent::Workspaces(workspaces) = &event
+                    && outputs_changed(&mut last_outputs, workspaces)
+                {
+                    event_tx.send_blocking(SessionEvent::OutputsChanged)?;
+                    info!("session: outputs changed");
                 }
                 event_tx.send_blocking(event)?
             }
@@ -444,10 +444,11 @@ mod tests {
 
     #[test]
     fn ignores_unknown_events() {
-        assert!(matches!(
-            parse_event(r#"{"ConfigLoaded":{"failed":false}}"#).unwrap(),
-            None
-        ));
+        assert!(
+            parse_event(r#"{"ConfigLoaded":{"failed":false}}"#)
+                .unwrap()
+                .is_none()
+        );
         assert!(parse_event("not json").is_err());
     }
 

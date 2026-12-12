@@ -43,9 +43,7 @@ impl gpui::Global for Hosts {}
 /// on a file) grows one when a dir activation or a bare poke asks
 /// for the manager.
 pub(crate) fn ensure_browser(cx: &mut App) -> Option<gpui::WindowHandle<Browser>> {
-    if let Some(handle) = cx
-        .try_global::<Hosts>()
-        .and_then(|hosts| hosts.browser.clone())
+    if let Some(handle) = cx.try_global::<Hosts>().and_then(|hosts| hosts.browser)
         && handle.update(cx, |_, _, _| {}).is_ok()
     {
         return Some(handle);
@@ -64,11 +62,9 @@ pub(crate) fn ensure_browser(cx: &mut App) -> Option<gpui::WindowHandle<Browser>
         |window, cx| cx.new(|cx| Browser::new(None, window, cx)),
     ) {
         Ok(handle) => {
-            let viewer = cx
-                .try_global::<Hosts>()
-                .and_then(|hosts| hosts.viewer.clone());
+            let viewer = cx.try_global::<Hosts>().and_then(|hosts| hosts.viewer);
             cx.set_global(Hosts {
-                browser: Some(handle.clone()),
+                browser: Some(handle),
                 viewer,
             });
             Some(handle)
@@ -84,9 +80,7 @@ pub(crate) fn ensure_browser(cx: &mut App) -> Option<gpui::WindowHandle<Browser>
 /// so a stream of opens replaces the content instead of stacking
 /// windows.
 pub(crate) fn open_or_focus(path: PathBuf, cx: &mut App) {
-    if let Some(handle) = cx
-        .try_global::<Hosts>()
-        .and_then(|hosts| hosts.viewer.clone())
+    if let Some(handle) = cx.try_global::<Hosts>().and_then(|hosts| hosts.viewer)
         && handle
             .update(cx, |viewer, window, cx| {
                 viewer.show(path.clone(), window, cx);
@@ -110,9 +104,7 @@ pub(crate) fn open_or_focus(path: PathBuf, cx: &mut App) {
         |window, cx| cx.new(|cx| Viewer::new(path, window, cx)),
     ) {
         Ok(handle) => {
-            let browser = cx
-                .try_global::<Hosts>()
-                .and_then(|hosts| hosts.browser.clone());
+            let browser = cx.try_global::<Hosts>().and_then(|hosts| hosts.browser);
             cx.set_global(Hosts {
                 browser,
                 viewer: Some(handle),
@@ -349,10 +341,10 @@ impl Viewer {
     /// asks fresh.
     fn stop_video(&mut self, cx: &mut Context<Self>) {
         self.video_asked = false;
-        if let Some(mut vid) = self.video.take() {
-            if let Some((image, _)) = vid.frame.take() {
-                cx.drop_image(image, None);
-            }
+        if let Some(mut vid) = self.video.take()
+            && let Some((image, _)) = vid.frame.take()
+        {
+            cx.drop_image(image, None);
         }
     }
 

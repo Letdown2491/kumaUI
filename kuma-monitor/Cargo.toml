@@ -22,3 +22,6 @@ serde_json = "1"
 # view-level tests drive the real gpui event loop
 gpui = { workspace = true, features = ["test-support"] }
 gpui_wgpu = { workspace = true }
+
+[lints]
+workspace = true

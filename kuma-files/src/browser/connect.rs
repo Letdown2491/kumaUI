@@ -347,10 +347,10 @@ pub(super) fn mask_prompt(text: &str) -> bool {
 /// Kill the pump's child through its cell; a taken cell means it is
 /// already exiting under the pump's control.
 pub(super) fn child_cell_lock_kill(cell: &Mutex<Option<std::process::Child>>) {
-    if let Ok(mut guard) = cell.lock() {
-        if let Some(child) = guard.as_mut() {
-            let _ = child.kill();
-        }
+    if let Ok(mut guard) = cell.lock()
+        && let Some(child) = guard.as_mut()
+    {
+        let _ = child.kill();
     }
 }
 
@@ -392,10 +392,10 @@ pub(super) fn ensure_gvfs_fuse() {
     let runtime = PathBuf::from(runtime);
     let gvfs = runtime.join("gvfs");
     use std::os::unix::fs::MetadataExt;
-    if let (Ok(parent), Ok(mount)) = (fs::metadata(&runtime), fs::metadata(&gvfs)) {
-        if parent.dev() != mount.dev() {
-            return; // bridge already mounted
-        }
+    if let (Ok(parent), Ok(mount)) = (fs::metadata(&runtime), fs::metadata(&gvfs))
+        && parent.dev() != mount.dev()
+    {
+        return; // bridge already mounted
     }
     let _ = fs::create_dir_all(&gvfs);
     let bin = gvfs_fuse_bin().unwrap_or_else(|| "gvfsd-fuse".into());
@@ -492,7 +492,7 @@ pub(super) fn run_mount_process(
             carry.clear();
             if ev.send(ConnectEvent::Prompt { text, mask }).is_err() {
                 // the view is gone (window closed): kill the child
-                let _ = child_cell_lock_kill(&child);
+                child_cell_lock_kill(&child);
                 return;
             }
             match answers.recv() {
@@ -500,7 +500,7 @@ pub(super) fn run_mount_process(
                     let _ = writeln!(stdin, "{answer}");
                 }
                 Err(_) => {
-                    let _ = child_cell_lock_kill(&child);
+                    child_cell_lock_kill(&child);
                     return;
                 }
             }
@@ -610,12 +610,12 @@ impl Browser {
     /// Click a protocol button in the connect dialog: swap the field
     /// layout, keep the buffers, caret back to Host.
     pub(super) fn set_connect_proto(&mut self, proto: ConnectProto, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.connect.as_mut() {
-            if dialog.session.is_none() {
-                dialog.proto = proto;
-                dialog.focus = FIELD_HOST;
-                cx.notify();
-            }
+        if let Some(dialog) = self.connect.as_mut()
+            && dialog.session.is_none()
+        {
+            dialog.proto = proto;
+            dialog.focus = FIELD_HOST;
+            cx.notify();
         }
     }
 
@@ -623,12 +623,12 @@ impl Browser {
     /// collapses; mouse-position placement needs text metrics Koguma
     /// does not have).
     pub(super) fn set_connect_focus(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.connect.as_mut() {
-            if dialog.session.is_none() {
-                dialog.fields[dialog.focus].collapse();
-                dialog.focus = ix;
-                cx.notify();
-            }
+        if let Some(dialog) = self.connect.as_mut()
+            && dialog.session.is_none()
+        {
+            dialog.fields[dialog.focus].collapse();
+            dialog.focus = ix;
+            cx.notify();
         }
     }
 
@@ -946,14 +946,14 @@ impl Browser {
 
     /// Cancel: kill the gio child and close the dialog.
     pub(super) fn cancel_connect(&mut self, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.connect.take() {
-            if let Some(session) = dialog.session {
-                log::info!("connect: cancelled");
-                if let Ok(mut cell) = session.child.lock() {
-                    if let Some(child) = cell.as_mut() {
-                        let _ = child.kill();
-                    }
-                }
+        if let Some(dialog) = self.connect.take()
+            && let Some(session) = dialog.session
+        {
+            log::info!("connect: cancelled");
+            if let Ok(mut cell) = session.child.lock()
+                && let Some(child) = cell.as_mut()
+            {
+                let _ = child.kill();
             }
         }
         cx.notify();

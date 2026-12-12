@@ -247,7 +247,7 @@ fn fuzzy_score(query: &str, text: &str) -> Option<i32> {
         score += 1;
     }
     // prefer matches closer to the start
-    score += (text.len() - text_index).min(10) as i32 * -1;
+    score -= (text.len() - text_index).min(10) as i32;
     Some(score)
 }
 
@@ -527,10 +527,10 @@ pub(crate) fn scope_and_reap(mut child: std::process::Child, exec: &str) -> Star
     let began = std::time::Instant::now();
     std::thread::spawn(move || {
         // still running? (a fast exit skips the scope call entirely)
-        if matches!(child.try_wait(), Ok(None)) {
-            if let Err(err) = scope_app(pid, &name) {
-                log::warn!("scoping {name} failed, app runs in the shell's cgroup: {err}");
-            }
+        if matches!(child.try_wait(), Ok(None))
+            && let Err(err) = scope_app(pid, &name)
+        {
+            log::warn!("scoping {name} failed, app runs in the shell's cgroup: {err}");
         }
         if let Ok(status) = child.wait()
             && never_ran(status.code(), began.elapsed())
@@ -844,10 +844,10 @@ impl LauncherView {
     }
 
     fn launch_at(&mut self, app_index: usize, cx: &mut Context<Self>) -> bool {
-        if let Some(app) = self.apps.get(app_index) {
-            if !report_launch(&app.name, launch_app(app), cx) {
-                return false;
-            }
+        if let Some(app) = self.apps.get(app_index)
+            && !report_launch(&app.name, launch_app(app), cx)
+        {
+            return false;
         }
         crate::panel::close_panels(cx);
         true

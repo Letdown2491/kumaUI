@@ -177,7 +177,7 @@ impl Tap {
         }
         let params = std::str::from_utf8(&self.buf[..self.len]).unwrap_or("");
         let numbers: Vec<u16> = params
-            .trim_start_matches(|c: char| c == '>' || c == '<' || c == '=')
+            .trim_start_matches(['>', '<', '='])
             .split(';')
             .map(|n| n.parse::<u16>().unwrap_or(0))
             .collect();
@@ -191,7 +191,7 @@ impl Tap {
             }
             Some(b'<') => {
                 // the spec's default pop count is one
-                modes.apply_pop(if numbers.first().is_some() { first } else { 1 });
+                modes.apply_pop(if !numbers.is_empty() { first } else { 1 });
                 false
             }
             Some(b'=') => {
@@ -260,7 +260,7 @@ mod tests {
         let mut tap = Tap::default();
         assert!(!tap.feed(b"\x1b[", &modes));
         assert!(!tap.feed(b">1", &modes));
-        assert_eq!(tap.feed(b"u", &modes), false);
+        assert!(!tap.feed(b"u", &modes));
         assert_eq!(modes.active(), 1);
     }
 

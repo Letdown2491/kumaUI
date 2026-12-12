@@ -35,3 +35,6 @@ libc = "0.2"
 [dev-dependencies]
 # view-level tests drive the real gpui event loop
 gpui = { workspace = true, features = ["test-support"] }
+
+[lints]
+workspace = true

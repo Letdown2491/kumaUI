@@ -178,9 +178,15 @@ mod tests {
     fn a_missing_directory_is_watched_from_above() {
         let root = scratch("targets");
         let deep = root.join("flatpak/exports/applications");
-        assert_eq!(targets(&[deep.clone()]), HashSet::from([root.clone()]));
+        assert_eq!(
+            targets(std::slice::from_ref(&deep)),
+            HashSet::from([root.clone()])
+        );
         std::fs::create_dir_all(&deep).unwrap();
-        assert_eq!(targets(&[deep.clone()]), HashSet::from([deep]));
+        assert_eq!(
+            targets(std::slice::from_ref(&deep)),
+            HashSet::from([deep.clone()])
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 

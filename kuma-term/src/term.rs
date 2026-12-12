@@ -776,10 +776,7 @@ impl Engine {
         });
         let mut options = match argv {
             Some(argv) => tty::Options {
-                shell: Some(tty::Shell::new(
-                    argv[0].clone(),
-                    argv[1..].iter().cloned().collect(),
-                )),
+                shell: Some(tty::Shell::new(argv[0].clone(), argv[1..].to_vec())),
                 ..Default::default()
             },
             None => tty::Options::default(),
@@ -1374,7 +1371,7 @@ fn fill_rows(
             &mut link_cells[row],
             theme,
             content.colors,
-            &indexed.cell,
+            indexed.cell,
         );
     }
 
@@ -1905,9 +1902,9 @@ mod tests {
             }
         }
         // wide char first, spacer second, then the x
-        assert_eq!(row0[0].1, false);
-        assert_eq!(row0[1].1, true);
-        assert_eq!(row0[2].1, false);
+        assert!(!row0[0].1);
+        assert!(row0[1].1);
+        assert!(!row0[2].1);
     }
 
     /// Mirror of the engine's gesture: anchor, drag, park on the term.

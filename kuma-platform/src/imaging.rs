@@ -26,7 +26,7 @@ fn limits() -> image::Limits {
 /// gpui paints from out.
 pub fn render_image(rgba: image::RgbaImage) -> gpui::RenderImage {
     let mut bgra = rgba;
-    for pixel in bgra.chunks_exact_mut(4) {
+    for pixel in bgra.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     gpui::RenderImage::new(SmallVec::from_buf([image::Frame::new(bgra)]))
@@ -47,7 +47,7 @@ pub fn argb32_to_render_image(
         return None;
     }
     // wire order is A,R,G,B per pixel; gpui wants B,G,R,A
-    for pixel in data.chunks_exact_mut(4) {
+    for pixel in data.as_chunks_mut::<4>().0 {
         pixel.swap(0, 3);
         pixel.swap(1, 2);
     }
