@@ -39,9 +39,12 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// The release check reads one manifest (kuma bounds that read at 60
 /// seconds); the rest is local.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(3 * 60);
-/// An action pulls, and for Fedora updates also builds: generous by
-/// design.
-const APPLY_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// An action pulls, and for Fedora updates also builds. Past this the
+/// panel says it is taking too long. Nothing is stopped: once pkexec has
+/// the password the action runs as root, so the shell could not stop it
+/// (`timeout` can't either), and stopping an install partway would be
+/// worse than waiting (#213).
+const APPLY_EXPECTED: Duration = Duration::from_secs(60 * 60);
 /// How much of an action's stdout is kept for its closing document.
 const STDOUT_CAP: usize = 1 << 20;
 
@@ -164,6 +167,8 @@ pub struct UpdatesState {
     pub checking: bool,
     /// The action that is running, if any. Only one runs at a time.
     pub applying: Option<Job>,
+    /// It has run longer than [`APPLY_EXPECTED`].
+    pub applying_overdue: bool,
     /// The action's live position: the newest step line it printed, a
     /// poll behind the pipe.
     pub progress: Option<String>,
@@ -187,6 +192,8 @@ pub struct UpdatesState {
     /// The device whose firmware is installing, and fwupd's percentage.
     pub firmware_installing: Option<String>,
     pub firmware_progress: Option<u32>,
+    /// It has run longer than [`crate::firmware::INSTALL_EXPECTED`].
+    pub firmware_overdue: bool,
     /// The last install's device name and how it ended.
     pub firmware_outcome: Option<(String, InstallOutcome)>,
     /// Devices installed this session whose firmware waits for the
@@ -207,6 +214,7 @@ impl Default for UpdatesState {
             checked_at: None,
             checking: false,
             applying: None,
+            applying_overdue: false,
             progress: None,
             reboot_refused: false,
             available: false,
@@ -217,6 +225,7 @@ impl Default for UpdatesState {
             firmware_checked: None,
             firmware_installing: None,
             firmware_progress: None,
+            firmware_overdue: false,
             firmware_outcome: None,
             firmware_restart: Vec::new(),
         }
@@ -294,8 +303,10 @@ impl UpdatesState {
         }
         self.firmware_installing = Some(update.device_id.clone());
         self.firmware_progress = None;
+        self.firmware_overdue = false;
         self.firmware_outcome = None;
         cx.notify();
+        let started = Instant::now();
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
         let id = update.device_id.clone();
@@ -316,12 +327,19 @@ impl UpdatesState {
                         state.firmware_progress = percent;
                         cx.notify();
                     }
+                    let overdue = started.elapsed() >= crate::firmware::INSTALL_EXPECTED;
+                    if overdue && !state.firmware_overdue {
+                        warn!("a firmware install is taking longer than expected");
+                        state.firmware_overdue = true;
+                        cx.notify();
+                    }
                 });
             }
             let outcome = handle.await;
             let _ = this.update(cx, |state, cx| {
                 state.firmware_installing = None;
                 state.firmware_progress = None;
+                state.firmware_overdue = false;
                 if outcome == InstallOutcome::Installed
                     && update.needs_restart
                     && !state.firmware_restart.contains(&update.name)
@@ -361,7 +379,7 @@ impl UpdatesState {
 
     /// Both checks, one after the other, off the foreground: each
     /// bounded, each keeping its last answer when it fails.
-    fn check(&mut self, cx: &mut Context<Self>) {
+    pub fn check(&mut self, cx: &mut Context<Self>) {
         if self.checking || !self.available {
             return;
         }
@@ -432,10 +450,12 @@ impl UpdatesState {
             return;
         }
         self.applying = Some(job);
+        self.applying_overdue = false;
         self.outcome = None;
         self.progress = None;
         self.reboot_refused = false;
         cx.notify();
+        let started = Instant::now();
         let lines: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let watch = lines.clone();
         let done = Arc::new(AtomicBool::new(false));
@@ -456,11 +476,17 @@ impl UpdatesState {
                         state.progress = latest;
                         cx.notify();
                     }
+                    if started.elapsed() >= APPLY_EXPECTED && !state.applying_overdue {
+                        warn!("kuma {} is taking longer than expected", job.name());
+                        state.applying_overdue = true;
+                        cx.notify();
+                    }
                 });
             }
             let result = handle.await;
             let _ = this.update(cx, |state, cx| {
                 state.applying = None;
+                state.applying_overdue = false;
                 state.progress = None;
                 match result {
                     ApplyOutcome::Staged { version } => {
@@ -761,15 +787,13 @@ fn version_parts(version: &str) -> Option<Vec<u64>> {
     Some(parts)
 }
 
-/// Run one action under `pkexec` and the generous timeout. Its step
+/// Run one action under `pkexec`, for as long as it takes. Its step
 /// lines are sipped off stderr by a reader thread (podman numbers its
 /// steps, `COMMIT` closes the build, bootc says what it fetches, and
 /// kuma writes its own notes; see `step_text`); stdout carries the closing
 /// document that says whether anything was staged.
 fn run_action(job: Job, watch: Arc<Mutex<Option<String>>>, done: Arc<AtomicBool>) -> ApplyOutcome {
-    let mut child = match Command::new("timeout")
-        .arg(APPLY_TIMEOUT.as_secs().to_string())
-        .arg("pkexec")
+    let mut child = match Command::new("pkexec")
         .args(job.args())
         .arg("--json")
         .stdin(Stdio::null())

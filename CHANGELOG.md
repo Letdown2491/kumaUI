@@ -11,6 +11,8 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - The lock screen no longer leaves a file open after every fingerprint check. After many hours locked, the shell could run out of open files, and unlocking might then have failed. Restart the shell after updating to clear the ones already open.
 - Unlocking with a password now ends the fingerprint check at once, instead of leaving the reader busy for up to 30 seconds.
 - Apps opened from the shell no longer inherit files it has open.
+- An update or firmware install that hangs no longer says Installing forever. After an hour (45 minutes for firmware), the Updates panel says it's taking much longer than expected, and offers to check again. The install is never stopped, as that could do more harm.
+- A firmware service that stops answering no longer leaves the Updates panel checking forever.
 
 ## v0.16.1 (2026-12-09)
 

@@ -156,7 +156,8 @@ impl UpdatesPanelView {
             return section.child(
                 boxed()
                     .child(title(name))
-                    .child(progress_line(state.progress.clone(), fallback)),
+                    .child(progress_line(state.progress.clone(), fallback))
+                    .children(state.applying_overdue.then(|| self.overdue("release", UpdatesState::check))),
             );
         }
 
@@ -281,10 +282,12 @@ impl UpdatesPanelView {
         }
 
         if state.applying == Some(Job::Fedora) {
-            return section.child(progress_line(
-                state.progress.clone(),
-                "Building the update on this computer. This can take a while.",
-            ));
+            return section
+                .child(progress_line(
+                    state.progress.clone(),
+                    "Building the update on this computer. This can take a while.",
+                ))
+                .children(state.applying_overdue.then(|| self.overdue("fedora", UpdatesState::check)));
         }
 
         if state.updates.is_empty() {
@@ -571,6 +574,9 @@ impl UpdatesPanelView {
                             )
                             .child(line(progress)),
                     );
+                    if state.firmware_overdue {
+                        rows = rows.child(self.overdue("firmware", UpdatesState::check_firmware).pl(px(42.)));
+                    }
                 }
                 if self.confirming_firmware.as_deref() == Some(update.device_id.as_str()) {
                     rows = rows.child(self.firmware_confirm(update, this));
@@ -798,6 +804,31 @@ impl UpdatesPanelView {
                 state.update(cx, |state, cx| state.apply(Job::Release, cx));
             },
         )
+    }
+
+    /// Said under an install that has run far past its time. It may
+    /// still finish, so its section keeps its place and its result.
+    fn overdue(
+        &self,
+        id: &'static str,
+        check: fn(&mut UpdatesState, &mut gpui::Context<UpdatesState>),
+    ) -> Div {
+        let state = self.state.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(line(
+                "This is taking much longer than expected. It may still be running, so don't turn \
+                 the computer off.",
+            ))
+            .child(action_row(kit::button(
+                SharedString::from(format!("{id}-overdue-check")),
+                "Check again",
+                Some("icons/refresh.svg"),
+                kit::ButtonVariant::Ghost,
+                move |_, _, cx| state.update(cx, check),
+            )))
     }
 
     fn restart_button(&self, id: &'static str) -> gpui::Stateful<Div> {

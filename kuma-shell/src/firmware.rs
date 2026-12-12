@@ -22,9 +22,10 @@ const STATE_NEEDS_REBOOT: u32 = 4;
 /// Metadata older than this reads as stale: fwupd's refresh timer runs
 /// daily, so a month means it stopped.
 const METADATA_STALE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-/// An install's budget: a large capsule or a slow device takes minutes,
-/// never an hour.
-pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(45 * 60);
+/// A large capsule or a slow device takes minutes, never an hour. Past
+/// this the panel says the install is taking too long. Nothing is
+/// stopped (see `APPLY_EXPECTED` in updates.rs).
+pub const INSTALL_EXPECTED: Duration = Duration::from_secs(45 * 60);
 
 type Dict = HashMap<String, OwnedValue>;
 
@@ -171,6 +172,14 @@ fn assemble(devices: Vec<Device>, mut upgrades: impl FnMut(&str) -> Option<Dict>
     list
 }
 
+/// The system bus, with a limit on each answer: a hung fwupd must not
+/// hang the check, or the install's progress and its time limit.
+fn bus(limit: Duration) -> Result<zbus::blocking::Connection, String> {
+    zbus::blocking::connection::Builder::system()
+        .and_then(|builder| builder.method_timeout(limit).build())
+        .map_err(|err| format!("no system bus: {err}"))
+}
+
 fn proxy(conn: &zbus::blocking::Connection) -> Result<zbus::blocking::Proxy<'static>, String> {
     zbus::blocking::Proxy::new(conn, "org.freedesktop.fwupd", "/", "org.freedesktop.fwupd")
         .map_err(|err| format!("fwupd isn't reachable: {err}"))
@@ -179,7 +188,7 @@ fn proxy(conn: &zbus::blocking::Connection) -> Result<zbus::blocking::Proxy<'sta
 /// Ask fwupd what it can update. Blocking: the caller runs it in the
 /// background. An error means the check failed, never "no updates".
 pub fn check() -> Result<FirmwareList, String> {
-    let conn = zbus::blocking::Connection::system().map_err(|err| format!("no system bus: {err}"))?;
+    let conn = bus(Duration::from_secs(60))?;
     let fwupd = proxy(&conn)?;
     let devices: Vec<Dict> = fwupd.call("GetDevices", &()).map_err(|err| match err {
         zbus::Error::MethodError(name, _, _) if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" => {
@@ -227,7 +236,7 @@ fn now_secs() -> u64 {
 
 /// fwupd's progress through the running install, 0 to 100.
 pub fn percentage() -> Option<u32> {
-    let conn = zbus::blocking::Connection::system().ok()?;
+    let conn = bus(Duration::from_secs(5)).ok()?;
     let fwupd = proxy(&conn).ok()?;
     let percent: u32 = fwupd.get_property("Percentage").ok()?;
     (1..=100).contains(&percent).then_some(percent)
@@ -246,10 +255,8 @@ pub enum InstallOutcome {
 /// that device alone, with every question answered (`--json` turns the
 /// prompts off) and no reboot of its own; the panel offers the restart.
 pub fn install(device_id: &str) -> InstallOutcome {
-    let child = Command::new("timeout")
-        .arg(INSTALL_TIMEOUT.as_secs().to_string())
+    let child = Command::new("pkexec")
         .args([
-            "pkexec",
             "fwupdmgr",
             "update",
             device_id,
@@ -279,9 +286,6 @@ pub fn install(device_id: &str) -> InstallOutcome {
 /// fwupd's own words for a failed install: the JSON error when there is
 /// one, else the last line it printed, else the exit code.
 fn failure_words(code: Option<i32>, stdout: &str, stderr: &str) -> String {
-    if code == Some(124) {
-        return "The install took too long and was stopped.".into();
-    }
     if let Ok(doc) = serde_json::from_str::<serde_json::Value>(stdout.trim())
         && let Some(message) = doc
             .pointer("/Error/Message")
@@ -384,7 +388,6 @@ mod tests {
             "System requires external power source"
         );
         assert_eq!(failure_words(Some(1), "", "Decompressing…\nDevice is locked\n"), "Device is locked");
-        assert_eq!(failure_words(Some(124), "", ""), "The install took too long and was stopped.");
         assert_eq!(failure_words(Some(3), "", ""), "fwupdmgr exited 3");
     }
 }
