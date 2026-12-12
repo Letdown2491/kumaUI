@@ -1,11 +1,10 @@
-use kuma_platform::design;
 use crate::keys::KeyTarget as _;
+use kuma_platform::design;
 use std::time::Duration;
 
 use chrono::{Datelike, Local, NaiveDate, Timelike};
 use gpui::{
-    App, Context, Div, Entity, FontWeight, Render, SharedString, Window, div, prelude::*, px,
-    rgb,
+    App, Context, Div, Entity, FontWeight, Render, SharedString, Window, div, prelude::*, px, rgb,
 };
 
 use crate::panel_kit as kit;
@@ -97,15 +96,18 @@ impl CalendarView {
                     .items_baseline()
                     .gap(px(6.))
                     .font_weight(FontWeight::SEMIBOLD)
-                    .child(div().text_size(px(TIME_SIZE)).line_height(px(40.)).child(time))
-                    .children(half.map(|half| {
-                        div().text_size(px(design::TEXT_TITLE)).child(half)
-                    })),
+                    .child(
+                        div()
+                            .text_size(px(TIME_SIZE))
+                            .line_height(px(40.))
+                            .child(time),
+                    )
+                    .children(half.map(|half| div().text_size(px(design::TEXT_TITLE)).child(half))),
             )
             .child(
-                div().text_size(px(design::TEXT_HEADING)).child(
-                    now.format_localized("%A, %B %-d, %Y", locale).to_string(),
-                ),
+                div()
+                    .text_size(px(design::TEXT_HEADING))
+                    .child(now.format_localized("%A, %B %-d, %Y", locale).to_string()),
             )
     }
 
@@ -122,30 +124,33 @@ impl CalendarView {
                 .p(px(design::SPACE_XS))
                 .rounded(px(design::RADIUS_CONTROL))
                 .bg(rgb(theme.inset))
-                .children([(true, "12-hour"), (false, "24-hour")].map(|(twelve, label)| {
-                    div()
-                        .id(label)
-                        .px(px(design::SPACE_MD))
-                        .py(px(design::SPACE_XS))
-                        .rounded(px(design::RADIUS_CONTROL))
-                        .text_size(px(design::TEXT_BODY))
-                        .key_stop()
-                        .cursor_pointer()
-                        .map(|el| {
-                            if twelve == current {
-                                el.bg(rgb(theme.accent)).text_color(rgb(theme.accent_text))
-                            } else {
-                                el.text_color(rgb(theme.text)).hover(|el| {
-                                    el.bg(rgb(crate::theme::current().surface_hover))
-                                })
-                            }
-                        })
-                        .child(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.settings
-                                .update(cx, |settings, cx| settings.set_twelve_hour(twelve, cx));
-                        }))
-                })),
+                .children(
+                    [(true, "12-hour"), (false, "24-hour")].map(|(twelve, label)| {
+                        div()
+                            .id(label)
+                            .px(px(design::SPACE_MD))
+                            .py(px(design::SPACE_XS))
+                            .rounded(px(design::RADIUS_CONTROL))
+                            .text_size(px(design::TEXT_BODY))
+                            .key_stop()
+                            .cursor_pointer()
+                            .map(|el| {
+                                if twelve == current {
+                                    el.bg(rgb(theme.accent)).text_color(rgb(theme.accent_text))
+                                } else {
+                                    el.text_color(rgb(theme.text)).hover(|el| {
+                                        el.bg(rgb(crate::theme::current().surface_hover))
+                                    })
+                                }
+                            })
+                            .child(label)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.settings.update(cx, |settings, cx| {
+                                    settings.set_twelve_hour(twelve, cx)
+                                });
+                            }))
+                    }),
+                ),
         )
     }
 
@@ -198,19 +203,19 @@ impl Render for CalendarView {
                             .child(header),
                     )
                     .child(
-                    div()
-                        .flex()
-                        .child(nav_button(
-                            "cal-prev",
-                            "icons/chevron-left.svg",
-                            cx.listener(|this, _, _, cx| this.step(-1, cx)),
-                        ))
-                        .child(nav_button(
-                            "cal-next",
-                            "icons/chevron-right.svg",
-                            cx.listener(|this, _, _, cx| this.step(1, cx)),
-                        )),
-                ),
+                        div()
+                            .flex()
+                            .child(nav_button(
+                                "cal-prev",
+                                "icons/chevron-left.svg",
+                                cx.listener(|this, _, _, cx| this.step(-1, cx)),
+                            ))
+                            .child(nav_button(
+                                "cal-next",
+                                "icons/chevron-right.svg",
+                                cx.listener(|this, _, _, cx| this.step(1, cx)),
+                            )),
+                    ),
             )
             .child(weekday_row(locale))
             .child(
@@ -344,7 +349,9 @@ fn day_cell(date: NaiveDate, is_today: bool) -> gpui::Stateful<Div> {
         .child(day);
     if is_today {
         // fill the whole cell and round it into the oval badge
-        cell.bg(rgb(crate::theme::current().accent)).rounded_full().font_weight(FontWeight::SEMIBOLD)
+        cell.bg(rgb(crate::theme::current().accent))
+            .rounded_full()
+            .font_weight(FontWeight::SEMIBOLD)
     } else {
         cell.hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
     }

@@ -80,7 +80,9 @@ pub(crate) fn decode_icon_sized(path: &Path, size: u32) -> Option<IconImage> {
             .ok()?;
         return Some(IconImage::Raster(image));
     }
-    decode_thumbnail(path, size, size).map(Arc::new).map(IconImage::Raster)
+    decode_thumbnail(path, size, size)
+        .map(Arc::new)
+        .map(IconImage::Raster)
 }
 
 pub fn decode_rgba(bytes: &[u8]) -> Option<gpui::RenderImage> {
@@ -165,7 +167,9 @@ fn walk_icon_trees(roots: &[PathBuf]) -> (std::collections::HashMap<String, Path
                 }
             }
         }
-        let mtime = std::fs::metadata(&dir).and_then(|meta| meta.modified()).ok();
+        let mtime = std::fs::metadata(&dir)
+            .and_then(|meta| meta.modified())
+            .ok();
         dirs.push((dir, count, mtime));
     }
     dirs.sort_by(|a, b| a.0.cmp(&b.0));
@@ -448,7 +452,10 @@ mod tests {
         format!("{}/icons/clock.svg", env!("CARGO_MANIFEST_DIR"))
     }
     fn raster_key() -> String {
-        format!("{}/../kuma-files/packaging/kuma-files.png", env!("CARGO_MANIFEST_DIR"))
+        format!(
+            "{}/../kuma-files/packaging/kuma-files.png",
+            env!("CARGO_MANIFEST_DIR")
+        )
     }
 
     #[test]
@@ -508,7 +515,8 @@ mod tests {
 
     impl ScratchTree {
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir().join(format!("kuma-imaging-{}-{name}", std::process::id()));
+            let root =
+                std::env::temp_dir().join(format!("kuma-imaging-{}-{name}", std::process::id()));
             std::fs::create_dir_all(root.join("hicolor/scalable/apps")).expect("scratch dirs");
             Self(root)
         }
@@ -539,15 +547,15 @@ mod tests {
 
         let (map, fingerprint) = walk_icon_trees(&[tree.0.clone()]);
         assert_eq!(map["alpha"], tree.icon("alpha"));
-        assert!(
-            !map.contains_key("beta"),
-            "only what exists is indexed"
-        );
+        assert!(!map.contains_key("beta"), "only what exists is indexed");
 
         // a new file in a walked dir: same tree shape, new fingerprint
         tree.write_icon("beta");
         let (map, moved) = walk_icon_trees(&[tree.0.clone()]);
-        assert_ne!(fingerprint, moved, "an added icon file moves the fingerprint");
+        assert_ne!(
+            fingerprint, moved,
+            "an added icon file moves the fingerprint"
+        );
         assert!(map.contains_key("alpha") && map.contains_key("beta"));
     }
 
@@ -610,9 +618,11 @@ mod tests {
         let miss = RegistryKey("miss".into(), 32);
         registry.put(
             hit.clone(),
-            Some(Arc::new(IconImage::Raster(Arc::new(gpui::RenderImage::new(
-                smallvec::smallvec![image::Frame::new(image::RgbaImage::new(1, 1))],
-            ))))),
+            Some(Arc::new(IconImage::Raster(Arc::new(
+                gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(
+                    image::RgbaImage::new(1, 1)
+                )]),
+            )))),
         );
         registry.put(miss, None);
 

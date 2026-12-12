@@ -189,9 +189,9 @@ fn parse_event(line: &str) -> Result<Option<SessionEvent>> {
         return Ok(None);
     };
     let event = match key.as_str() {
-        "WorkspacesChanged" => SessionEvent::Workspaces(serde_json::from_value(
-            payload["workspaces"].clone(),
-        )?),
+        "WorkspacesChanged" => {
+            SessionEvent::Workspaces(serde_json::from_value(payload["workspaces"].clone())?)
+        }
         "WorkspaceActivated" => {
             let event: WorkspaceActivatedEvent = serde_json::from_value(payload.clone())?;
             SessionEvent::WorkspaceActivated {
@@ -209,9 +209,9 @@ fn parse_event(line: &str) -> Result<Option<SessionEvent>> {
                     .collect(),
             )
         }
-        "WindowOpenedOrChanged" => SessionEvent::WindowOpenedOrChanged(serde_json::from_value(
-            payload["window"].clone(),
-        )?),
+        "WindowOpenedOrChanged" => {
+            SessionEvent::WindowOpenedOrChanged(serde_json::from_value(payload["window"].clone())?)
+        }
         "WindowClosed" => SessionEvent::WindowClosed(
             serde_json::from_value::<WindowClosedEvent>(payload.clone())?.id,
         ),
@@ -220,16 +220,22 @@ fn parse_event(line: &str) -> Result<Option<SessionEvent>> {
         ),
         "WindowUrgencyChanged" => {
             let event: UrgencyChangedEvent = serde_json::from_value(payload.clone())?;
-            SessionEvent::WindowUrgencyChanged { id: event.id, urgent: event.urgent }
+            SessionEvent::WindowUrgencyChanged {
+                id: event.id,
+                urgent: event.urgent,
+            }
         }
         "WorkspaceUrgencyChanged" => {
             let event: UrgencyChangedEvent = serde_json::from_value(payload.clone())?;
-            SessionEvent::WorkspaceUrgencyChanged { id: event.id, urgent: event.urgent }
+            SessionEvent::WorkspaceUrgencyChanged {
+                id: event.id,
+                urgent: event.urgent,
+            }
         }
         "CastsChanged" => SessionEvent::Casts(serde_json::from_value(payload["casts"].clone())?),
-        "CastStartedOrChanged" => SessionEvent::CastStartedOrChanged(serde_json::from_value(
-            payload["cast"].clone(),
-        )?),
+        "CastStartedOrChanged" => {
+            SessionEvent::CastStartedOrChanged(serde_json::from_value(payload["cast"].clone())?)
+        }
         "CastStopped" => SessionEvent::CastStopped(
             serde_json::from_value::<CastStoppedEvent>(payload.clone())?.stream_id,
         ),
@@ -335,11 +341,17 @@ mod tests {
     fn parses_urgency_and_focus_times() {
         assert!(matches!(
             parse_event(r#"{"WindowUrgencyChanged":{"id":7,"urgent":true}}"#).unwrap(),
-            Some(SessionEvent::WindowUrgencyChanged { id: 7, urgent: true })
+            Some(SessionEvent::WindowUrgencyChanged {
+                id: 7,
+                urgent: true
+            })
         ));
         assert!(matches!(
             parse_event(r#"{"WorkspaceUrgencyChanged":{"id":2,"urgent":false}}"#).unwrap(),
-            Some(SessionEvent::WorkspaceUrgencyChanged { id: 2, urgent: false })
+            Some(SessionEvent::WorkspaceUrgencyChanged {
+                id: 2,
+                urgent: false
+            })
         ));
         let event = parse_event(
             r#"{"WindowsChanged":{"windows":[{"id":1,"focus_timestamp":{"secs":5,"nanos":6}},{"id":2,"focus_timestamp":null}]}}"#,
@@ -355,8 +367,14 @@ mod tests {
     #[test]
     fn reads_a_line_and_reports_the_clean_eof() {
         let mut reader = BufReader::new(&b"first\nsecond\n"[..]);
-        assert_eq!(read_capped_line(&mut reader).unwrap(), Some("first\n".into()));
-        assert_eq!(read_capped_line(&mut reader).unwrap(), Some("second\n".into()));
+        assert_eq!(
+            read_capped_line(&mut reader).unwrap(),
+            Some("first\n".into())
+        );
+        assert_eq!(
+            read_capped_line(&mut reader).unwrap(),
+            Some("second\n".into())
+        );
         // a clean EOF reads None: the caller ends the attempt
         assert_eq!(read_capped_line(&mut reader).unwrap(), None);
     }
@@ -365,10 +383,12 @@ mod tests {
     fn a_line_past_the_cap_ends_the_attempt() {
         let long = "x".repeat(MAX_IPC_PAYLOAD as usize + 1);
         let mut reader = BufReader::new(long.as_bytes());
-        assert!(read_capped_line(&mut reader)
-            .unwrap_err()
-            .to_string()
-            .contains("payload cap"));
+        assert!(
+            read_capped_line(&mut reader)
+                .unwrap_err()
+                .to_string()
+                .contains("payload cap")
+        );
     }
 
     #[test]
@@ -384,8 +404,14 @@ mod tests {
         // BufReader over a pipe hands out whatever arrived; the
         // reader must reassemble across fills
         let mut reader = BufReader::with_capacity(4, &b"{\"a\":1}\n{\"b\":2}\n"[..]);
-        assert_eq!(read_capped_line(&mut reader).unwrap(), Some("{\"a\":1}\n".into()));
-        assert_eq!(read_capped_line(&mut reader).unwrap(), Some("{\"b\":2}\n".into()));
+        assert_eq!(
+            read_capped_line(&mut reader).unwrap(),
+            Some("{\"a\":1}\n".into())
+        );
+        assert_eq!(
+            read_capped_line(&mut reader).unwrap(),
+            Some("{\"b\":2}\n".into())
+        );
     }
 
     #[test]
@@ -449,15 +475,21 @@ mod tests {
             &[workspace_on("eDP-1"), workspace_on("eDP-1")]
         ));
         // plug
-        assert!(outputs_changed(&mut last, &[workspace_on("eDP-1"), workspace_on("DP-1")]));
+        assert!(outputs_changed(
+            &mut last,
+            &[workspace_on("eDP-1"), workspace_on("DP-1")]
+        ));
         // unplug: the orphaned workspaces move to the survivor
         assert!(outputs_changed(&mut last, &[workspace_on("eDP-1")]));
         // a workspace on no output (niri's scratch, a disabled slot)
         // contributes nothing to the set
-        let scratch = &[Workspace {
-            output: None,
-            ..Default::default()
-        }, workspace_on("eDP-1")];
+        let scratch = &[
+            Workspace {
+                output: None,
+                ..Default::default()
+            },
+            workspace_on("eDP-1"),
+        ];
         assert!(!outputs_changed(&mut last, scratch));
     }
 

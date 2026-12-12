@@ -164,9 +164,15 @@ mod tests {
     #[test]
     fn the_fetch_is_https_alone_redirects_included() {
         let command = fetch_command("https://example.com/a.jpg");
-        let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
+        let args: Vec<_> = command
+            .get_args()
+            .map(|arg| arg.to_str().unwrap())
+            .collect();
         assert!(args.windows(2).any(|pair| pair == ["--proto", "=https"]));
-        assert!(args.windows(2).any(|pair| pair == ["--proto-redir", "=https"]));
+        assert!(
+            args.windows(2)
+                .any(|pair| pair == ["--proto-redir", "=https"])
+        );
         // curl honors -q only as its first argument
         assert!(args.windows(2).any(|pair| pair == ["curl", "-q"]));
         assert_eq!(args[args.len() - 2..], ["--", "https://example.com/a.jpg"]);

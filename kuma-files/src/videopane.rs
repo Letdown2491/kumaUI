@@ -15,10 +15,10 @@
 //! without the `video` feature `Player::open` always errs and every
 //! pane stands in its card.
 
-use crate::video::{duration_label, Player, PlayerMsg, PosterFail};
+use crate::video::{Player, PlayerMsg, PosterFail, duration_label};
 use gpui::{
-    canvas, div, prelude::*, px, relative, Bounds, Context, Div, MouseButton, MouseDownEvent,
-    MouseMoveEvent, Pixels, RenderImage, Stateful, Styled,
+    Bounds, Context, Div, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, RenderImage,
+    Stateful, Styled, canvas, div, prelude::*, px, relative,
 };
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -134,11 +134,7 @@ impl VideoPane {
 
     /// The gain the sink should run at: zero while muted.
     pub(crate) fn gain(&self) -> u32 {
-        if self.muted {
-            0
-        } else {
-            self.volume
-        }
+        if self.muted { 0 } else { self.volume }
     }
 
     /// The position the time label and the bar show: a scrub shows
@@ -164,13 +160,7 @@ pub(crate) trait Host: 'static + Sized {
     /// Where a failed open lands (the named card's state).
     fn pane_failed(&mut self, path: &Path, fail: PosterFail);
     fn stop_player(&mut self, cx: &mut Context<Self>);
-    fn replay(
-        &mut self,
-        path: PathBuf,
-        target: Option<f64>,
-        playing: bool,
-        cx: &mut Context<Self>,
-    );
+    fn replay(&mut self, path: PathBuf, target: Option<f64>, playing: bool, cx: &mut Context<Self>);
 }
 
 /// The pane's open: the engine's open runs on the background
@@ -249,9 +239,7 @@ pub(crate) fn pump<H: Host>(h: &mut H, cx: &mut Context<H>) {
     let threshold = {
         let pane = h.pane().as_ref().unwrap();
         match (&pane.ahead, &pane.frame) {
-            (Some((_, ahead_pts, _)), Some((_, pts))) => {
-                (ahead_pts - pts).clamp(0.04, 0.1)
-            }
+            (Some((_, ahead_pts, _)), Some((_, pts))) => (ahead_pts - pts).clamp(0.04, 0.1),
             _ => 0.04,
         }
     };
@@ -365,11 +353,7 @@ pub(crate) fn toggle<H: Host>(h: &mut H, cx: &mut Context<H>) -> bool {
 /// from the shown position (the clock while playing, the frozen
 /// stamp at rest).
 pub(crate) fn seek<H: Host>(h: &mut H, delta: f64, cx: &mut Context<H>) {
-    let from = h
-        .pane()
-        .as_ref()
-        .map(|vid| vid.shown_at())
-        .unwrap_or(0.0);
+    let from = h.pane().as_ref().map(|vid| vid.shown_at()).unwrap_or(0.0);
     seek_to(h, from + delta, cx);
 }
 

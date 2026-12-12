@@ -12,7 +12,6 @@ use gpui::{
     quad, rgb, size, svg,
 };
 
-
 /// Per-frame track-bounds stash, shared between the canvas (writer) and the
 /// drag handlers (reader).
 pub type TrackStash = Rc<Cell<Option<Bounds<Pixels>>>>;
@@ -39,11 +38,7 @@ pub fn slider_track(value: u8, stash: TrackStash) -> Canvas<Bounds<Pixels>> {
 
 /// The same slider with its own track color, for a card whose fill
 /// would hide the usual one.
-pub fn slider_track_on(
-    color: u32,
-    value: u8,
-    stash: TrackStash,
-) -> Canvas<Bounds<Pixels>> {
+pub fn slider_track_on(color: u32, value: u8, stash: TrackStash) -> Canvas<Bounds<Pixels>> {
     let stash_painting = stash.clone();
     let value = f32::from(value) / 100.;
     canvas(
@@ -169,14 +164,22 @@ pub fn toggle_row_with_note(
             svg()
                 .path(icon_path)
                 .size(px(16.))
-                .text_color(rgb(if enabled { crate::theme::current().text } else { crate::theme::current().text_dim })),
+                .text_color(rgb(if enabled {
+                    crate::theme::current().text
+                } else {
+                    crate::theme::current().text_dim
+                })),
         )
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .text_size(px(design::TEXT_BODY))
-                .text_color(rgb(if enabled { crate::theme::current().text } else { crate::theme::current().text_dim }))
+                .text_color(rgb(if enabled {
+                    crate::theme::current().text
+                } else {
+                    crate::theme::current().text_dim
+                }))
                 .child(label.to_string())
                 .when(!note.is_empty(), |el| {
                     el.child(
@@ -249,7 +252,11 @@ pub fn toggle_switch(enabled: bool) -> Div {
         .w(track)
         .h(px(16.))
         .rounded_full()
-        .bg(rgb(if enabled { crate::theme::current().accent } else { crate::theme::current().inset }))
+        .bg(rgb(if enabled {
+            crate::theme::current().accent
+        } else {
+            crate::theme::current().inset
+        }))
         .border_1()
         .border_color(rgb(crate::theme::current().divider))
         .flex()

@@ -59,9 +59,17 @@ fn heading(name: &str, value: String, warns: bool) -> Div {
         .child(kit::card_title(name))
         .child(
             div()
-                .text_size(px(if warns { design::TEXT_TITLE } else { design::TEXT_HEADING }))
+                .text_size(px(if warns {
+                    design::TEXT_TITLE
+                } else {
+                    design::TEXT_HEADING
+                }))
                 .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(if warns { crate::theme::WARNING } else { theme.text }))
+                .text_color(rgb(if warns {
+                    crate::theme::WARNING
+                } else {
+                    theme.text
+                }))
                 .child(value),
         )
 }
@@ -88,10 +96,18 @@ fn detail(name: &str, value: String, warns: bool) -> Div {
         .flex()
         .justify_between()
         .text_size(px(design::TEXT_BODY))
-        .child(div().text_color(rgb(theme.text_dim)).child(name.to_string()))
         .child(
             div()
-                .text_color(rgb(if warns { crate::theme::WARNING } else { theme.text }))
+                .text_color(rgb(theme.text_dim))
+                .child(name.to_string()),
+        )
+        .child(
+            div()
+                .text_color(rgb(if warns {
+                    crate::theme::WARNING
+                } else {
+                    theme.text
+                }))
                 .child(value),
         )
 }
@@ -133,7 +149,12 @@ fn uptime(secs: u64) -> String {
 impl Render for SystemPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let sysmon = self.sysmon.read(cx);
-        let warns = |metric| sysmon.system_alerts.iter().any(|alert| alert.metric == metric);
+        let warns = |metric| {
+            sysmon
+                .system_alerts
+                .iter()
+                .any(|alert| alert.metric == metric)
+        };
         let used = |used: u64, total: u64| {
             let size = |mib: u64| kuma_platform::format::human_bytes(mib * 1024 * 1024);
             format!("{} of {} used", size(used), size(total))

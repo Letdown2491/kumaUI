@@ -15,7 +15,6 @@ use gpui::{
     ParentElement, Render, SharedString, Window, anchored, deferred, div, px, rgb, rgba,
 };
 
-
 /// The card: a column wearing fill and radius, with an id (the
 /// reconciler's identity), so a list whose cards come and go reuses
 /// the right node. Cards hold one decision or one fact group; a pane
@@ -37,7 +36,10 @@ pub const MENU_ROW: f32 = 36.;
 pub const MENU_PADDING: f32 = design::SPACE_SM;
 
 /// One row of a menu. The caller adds what it does.
-pub fn menu_row(id: impl Into<SharedString>, label: impl Into<SharedString>) -> gpui::Stateful<Div> {
+pub fn menu_row(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+) -> gpui::Stateful<Div> {
     div()
         .id(id.into())
         .flex()
@@ -70,7 +72,9 @@ pub fn text_width(text: &str, size: f32, window: &Window) -> f32 {
     // one line: shaping takes no line breaks
     let text = text.replace(['\n', '\r'], " ");
     let runs = [window.text_style().to_run(text.len())];
-    let line = window.text_system().shape_line(text.into(), px(size), &runs, None);
+    let line = window
+        .text_system()
+        .shape_line(text.into(), px(size), &runs, None);
     f32::from(line.width())
 }
 
@@ -125,15 +129,13 @@ pub fn dropdown<V: 'static>(
         let on_close = on_close.clone();
         move |this, _: &gpui::MouseDownEvent, window, cx| on_close(this, window, cx)
     });
-    let picks: Vec<std::rc::Rc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>> = (0
-        ..options.len())
+    let picks: Vec<std::rc::Rc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>> = (0..options
+        .len())
         .map(|index| {
             let on_pick = on_pick.clone();
-            let listener = cx.listener(
-                move |this: &mut V, _: &gpui::ClickEvent, window, cx| {
-                    on_pick(index, this, window, cx)
-                },
-            );
+            let listener = cx.listener(move |this: &mut V, _: &gpui::ClickEvent, window, cx| {
+                on_pick(index, this, window, cx)
+            });
             std::rc::Rc::new(listener) as _
         })
         .collect();
@@ -168,30 +170,34 @@ pub fn dropdown<V: 'static>(
     let list_keys = {
         let focus = focus.clone();
         let on_close = on_close.clone();
-        cx.listener(move |this: &mut V, event: &gpui::KeyDownEvent, window, cx| {
-            let options = &focus[..focus.len() - 1];
-            let at = options.iter().position(|handle| handle.is_focused(window));
-            let key = &event.keystroke;
-            let shift = key.modifiers.shift;
-            let step = match key.key.as_str() {
-                _ if key.modifiers.control || key.modifiers.alt || key.modifiers.platform => None,
-                "tab" if shift => Some(-1),
-                "tab" | "down" => Some(1),
-                "up" => Some(-1),
-                "escape" => {
-                    on_close(this, window, cx);
-                    focus[focus.len() - 1].focus(window, cx);
+        cx.listener(
+            move |this: &mut V, event: &gpui::KeyDownEvent, window, cx| {
+                let options = &focus[..focus.len() - 1];
+                let at = options.iter().position(|handle| handle.is_focused(window));
+                let key = &event.keystroke;
+                let shift = key.modifiers.shift;
+                let step = match key.key.as_str() {
+                    _ if key.modifiers.control || key.modifiers.alt || key.modifiers.platform => {
+                        None
+                    }
+                    "tab" if shift => Some(-1),
+                    "tab" | "down" => Some(1),
+                    "up" => Some(-1),
+                    "escape" => {
+                        on_close(this, window, cx);
+                        focus[focus.len() - 1].focus(window, cx);
+                        cx.stop_propagation();
+                        None
+                    }
+                    _ => None,
+                };
+                if let (Some(step), Some(at)) = (step, at) {
+                    let next = (at as isize + step).rem_euclid(options.len() as isize) as usize;
+                    options[next].focus(window, cx);
                     cx.stop_propagation();
-                    None
                 }
-                _ => None,
-            };
-            if let (Some(step), Some(at)) = (step, at) {
-                let next = (at as isize + step).rem_euclid(options.len() as isize) as usize;
-                options[next].focus(window, cx);
-                cx.stop_propagation();
-            }
-        })
+            },
+        )
     };
     div()
         .id(SharedString::from(id))
@@ -258,18 +264,14 @@ pub fn dropdown<V: 'static>(
                                     let pick = picks[index].clone();
                                     let option_focus = focus[index].clone();
                                     div()
-                                        .id(SharedString::from(format!(
-                                            "{id}-opt-{index}"
-                                        )))
+                                        .id(SharedString::from(format!("{id}-opt-{index}")))
                                         .flex()
                                         .items_center()
                                         .px_2p5()
                                         .py_1p5()
                                         .cursor_pointer()
                                         .hover(|el| {
-                                            el.bg(rgb(
-                                                crate::theme::current().surface_hover,
-                                            ))
+                                            el.bg(rgb(crate::theme::current().surface_hover))
                                         })
                                         .track_focus(&option_focus)
                                         .key_stop()
@@ -304,12 +306,18 @@ struct DropdownFocus(std::collections::HashMap<String, Vec<FocusHandle>>);
 impl gpui::Global for DropdownFocus {}
 
 fn dropdown_focus(cx: &mut App, id: &str, count: usize) -> Vec<FocusHandle> {
-    let mut handles = cx.default_global::<DropdownFocus>().0.remove(id).unwrap_or_default();
+    let mut handles = cx
+        .default_global::<DropdownFocus>()
+        .0
+        .remove(id)
+        .unwrap_or_default();
     while handles.len() < count {
         handles.push(cx.focus_handle().tab_stop(true));
     }
     handles.truncate(count);
-    cx.default_global::<DropdownFocus>().0.insert(id.to_string(), handles.clone());
+    cx.default_global::<DropdownFocus>()
+        .0
+        .insert(id.to_string(), handles.clone());
     handles
 }
 
@@ -409,7 +417,12 @@ pub fn tabbed_pane(header: Div, body: impl IntoElement) -> Div {
         .min_w_0()
         .gap_2p5()
         .child(header)
-        .child(div().h(px(1.)).w_full().bg(rgba(crate::theme::current().divider_soft)))
+        .child(
+            div()
+                .h(px(1.))
+                .w_full()
+                .bg(rgba(crate::theme::current().divider_soft)),
+        )
         .child(body)
 }
 
@@ -492,12 +505,20 @@ pub fn rail_tab(
             gpui::svg()
                 .path(icon)
                 .size(px(16.))
-                .text_color(rgb(if active { crate::theme::current().accent } else { crate::theme::current().text_dim })),
+                .text_color(rgb(if active {
+                    crate::theme::current().accent
+                } else {
+                    crate::theme::current().text_dim
+                })),
         )
         .children(badge.map(|count| {
             div()
                 .text_size(px(design::TEXT_LABEL))
-                .text_color(rgb(if active { crate::theme::current().accent } else { crate::theme::current().text_dim }))
+                .text_color(rgb(if active {
+                    crate::theme::current().accent
+                } else {
+                    crate::theme::current().text_dim
+                }))
                 .child(count.to_string())
         }))
 }
@@ -555,9 +576,18 @@ pub fn button(
     on_click: impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static,
 ) -> gpui::Stateful<Div> {
     let (fg, glyph) = match variant {
-        ButtonVariant::Primary => (crate::theme::current().accent_text, crate::theme::current().accent_text),
-        ButtonVariant::Ghost => (crate::theme::current().accent, crate::theme::current().accent),
-        ButtonVariant::Destructive => (crate::theme::current().accent_text, crate::theme::current().accent_text),
+        ButtonVariant::Primary => (
+            crate::theme::current().accent_text,
+            crate::theme::current().accent_text,
+        ),
+        ButtonVariant::Ghost => (
+            crate::theme::current().accent,
+            crate::theme::current().accent,
+        ),
+        ButtonVariant::Destructive => (
+            crate::theme::current().accent_text,
+            crate::theme::current().accent_text,
+        ),
     };
     let base = div()
         .id(id.into())
@@ -593,7 +623,10 @@ pub fn icon_button(
 ) -> gpui::Stateful<Div> {
     let (rest, hover) = match variant {
         ButtonVariant::Destructive => (crate::theme::URGENT, crate::theme::URGENT),
-        _ => (crate::theme::current().text_dim, crate::theme::current().text),
+        _ => (
+            crate::theme::current().text_dim,
+            crate::theme::current().text,
+        ),
     };
     div()
         .id(id.into())
@@ -604,7 +637,10 @@ pub fn icon_button(
         .rounded_sm()
         .cursor_pointer()
         .text_color(rgb(rest))
-        .hover(move |el| el.bg(rgb(crate::theme::current().surface)).text_color(rgb(hover)))
+        .hover(move |el| {
+            el.bg(rgb(crate::theme::current().surface))
+                .text_color(rgb(hover))
+        })
         .child(gpui::svg().path(icon).size(px(13.)).text_color(rgb(rest)))
         .key_stop()
         .on_click(on_click)
@@ -626,27 +662,31 @@ mod tests {
 
     impl Render for Picker {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            div().size_full().track_focus(&self.panel).on_key_down(crate::keys::navigate).child(dropdown(
-                cx,
-                "picker",
-                "Middle".into(),
-                vec!["First".into(), "Middle".into(), "Last".into()],
-                self.current,
-                self.open,
-                |this: &mut Picker, _, cx| {
-                    this.open = !this.open;
-                    cx.notify();
-                },
-                |index, this: &mut Picker, _, cx| {
-                    this.current = index;
-                    this.open = false;
-                    cx.notify();
-                },
-                |this: &mut Picker, _, cx| {
-                    this.open = false;
-                    cx.notify();
-                },
-            ))
+            div()
+                .size_full()
+                .track_focus(&self.panel)
+                .on_key_down(crate::keys::navigate)
+                .child(dropdown(
+                    cx,
+                    "picker",
+                    "Middle".into(),
+                    vec!["First".into(), "Middle".into(), "Last".into()],
+                    self.current,
+                    self.open,
+                    |this: &mut Picker, _, cx| {
+                        this.open = !this.open;
+                        cx.notify();
+                    },
+                    |index, this: &mut Picker, _, cx| {
+                        this.current = index;
+                        this.open = false;
+                        cx.notify();
+                    },
+                    |this: &mut Picker, _, cx| {
+                        this.open = false;
+                        cx.notify();
+                    },
+                ))
         }
     }
 
@@ -658,7 +698,10 @@ mod tests {
         app.update(|cx| {
             cx.update_window(handle, |_, window, cx| {
                 let keystroke = gpui::Keystroke::parse(key).unwrap();
-                window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+                window.dispatch_event(
+                    gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }),
+                    cx,
+                );
             })
             .unwrap();
         });
@@ -677,7 +720,9 @@ mod tests {
         // which of the options (0 to 2) or the button (3) has the focus
         let focused = |window: &mut gpui::TestAppWindow<Picker>| {
             window.update(|_, window, cx| {
-                cx.global::<DropdownFocus>().0["picker"].iter().position(|focus| focus.is_focused(window))
+                cx.global::<DropdownFocus>().0["picker"]
+                    .iter()
+                    .position(|focus| focus.is_focused(window))
             })
         };
         window.update(|picker, window, cx| picker.panel.focus(window, cx));
@@ -702,6 +747,9 @@ mod tests {
         press(&mut app, &mut window, "enter");
         window.simulate_keystroke("down");
         press(&mut app, &mut window, "enter");
-        assert_eq!(window.update(|picker, _, _| (picker.open, picker.current)), (false, 2));
+        assert_eq!(
+            window.update(|picker, _, _| (picker.open, picker.current)),
+            (false, 2)
+        );
     }
 }

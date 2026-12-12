@@ -89,11 +89,7 @@ pub fn decode_bytes_fit(
 
 /// A decoded image, downscaled to the bounds and converted. The
 /// special-format decoders (svg, pdf, video posters) land here.
-pub fn fit(
-    image: image::DynamicImage,
-    max_width: u32,
-    max_height: u32,
-) -> gpui::RenderImage {
+pub fn fit(image: image::DynamicImage, max_width: u32, max_height: u32) -> gpui::RenderImage {
     render_image(image.thumbnail(max_width, max_height).to_rgba8())
 }
 
@@ -140,7 +136,10 @@ mod tests {
         }));
         let mut bytes = Vec::new();
         image
-            .write_to(&mut std::io::Cursor::new(&mut bytes), image::ImageFormat::Png)
+            .write_to(
+                &mut std::io::Cursor::new(&mut bytes),
+                image::ImageFormat::Png,
+            )
             .expect("encoding an 8x8 png");
         let mut reader = image::ImageReader::new(std::io::Cursor::new(&bytes))
             .with_guessed_format()
@@ -148,7 +147,10 @@ mod tests {
         reader.limits(limits());
         let decoded = match reader.decode() {
             Ok(decoded) => decoded,
-            Err(err) => panic!("decode failed: {err}; head: {:x?}", &bytes[..8.min(bytes.len())]),
+            Err(err) => panic!(
+                "decode failed: {err}; head: {:x?}",
+                &bytes[..8.min(bytes.len())]
+            ),
         };
         assert_eq!(decoded.dimensions(), (8, 8));
         let rendered = decode_bytes(&bytes).expect("decode_bytes matches the raw reader");

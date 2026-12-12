@@ -9,21 +9,20 @@
 //! transient and grid-coupled; this one is a plain window an
 //! xdg-open can land in.
 
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
-use std::fs;
 
 use gpui::{
-    div, img, prelude::*, px, size, App, AppContext, Bounds, FocusHandle, Focusable, ImageSource,
-    KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Point,
-    Render, RenderImage, ScrollEvent, SharedString, TitlebarOptions, Window, WindowBounds,
-    WindowOptions,
+    App, AppContext, Bounds, FocusHandle, Focusable, ImageSource, KeyDownEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, RenderImage, ScrollEvent, SharedString,
+    TitlebarOptions, Window, WindowBounds, WindowOptions, div, img, prelude::*, px, size,
 };
 
 use crate::browser::{
-    csv_lines, human_size, line_list_pane, parse_pdf_pages, ql_clamp_pan, ql_fit_scale,
-    read_text_capped, text_kind, write_recent, Browser, QL_DECODE_MAX, QL_ZOOM_MAX, TextKind,
+    Browser, QL_DECODE_MAX, QL_ZOOM_MAX, TextKind, csv_lines, human_size, line_list_pane,
+    parse_pdf_pages, ql_clamp_pan, ql_fit_scale, read_text_capped, text_kind, write_recent,
 };
 use crate::videopane;
 use crate::{icons, theme};
@@ -44,7 +43,9 @@ impl gpui::Global for Hosts {}
 /// on a file) grows one when a dir activation or a bare poke asks
 /// for the manager.
 pub(crate) fn ensure_browser(cx: &mut App) -> Option<gpui::WindowHandle<Browser>> {
-    if let Some(handle) = cx.try_global::<Hosts>().and_then(|hosts| hosts.browser.clone())
+    if let Some(handle) = cx
+        .try_global::<Hosts>()
+        .and_then(|hosts| hosts.browser.clone())
         && handle.update(cx, |_, _, _| {}).is_ok()
     {
         return Some(handle);
@@ -63,7 +64,9 @@ pub(crate) fn ensure_browser(cx: &mut App) -> Option<gpui::WindowHandle<Browser>
         |window, cx| cx.new(|cx| Browser::new(None, window, cx)),
     ) {
         Ok(handle) => {
-            let viewer = cx.try_global::<Hosts>().and_then(|hosts| hosts.viewer.clone());
+            let viewer = cx
+                .try_global::<Hosts>()
+                .and_then(|hosts| hosts.viewer.clone());
             cx.set_global(Hosts {
                 browser: Some(handle.clone()),
                 viewer,
@@ -81,7 +84,9 @@ pub(crate) fn ensure_browser(cx: &mut App) -> Option<gpui::WindowHandle<Browser>
 /// so a stream of opens replaces the content instead of stacking
 /// windows.
 pub(crate) fn open_or_focus(path: PathBuf, cx: &mut App) {
-    if let Some(handle) = cx.try_global::<Hosts>().and_then(|hosts| hosts.viewer.clone())
+    if let Some(handle) = cx
+        .try_global::<Hosts>()
+        .and_then(|hosts| hosts.viewer.clone())
         && handle
             .update(cx, |viewer, window, cx| {
                 viewer.show(path.clone(), window, cx);
@@ -105,7 +110,9 @@ pub(crate) fn open_or_focus(path: PathBuf, cx: &mut App) {
         |window, cx| cx.new(|cx| Viewer::new(path, window, cx)),
     ) {
         Ok(handle) => {
-            let browser = cx.try_global::<Hosts>().and_then(|hosts| hosts.browser.clone());
+            let browser = cx
+                .try_global::<Hosts>()
+                .and_then(|hosts| hosts.browser.clone());
             cx.set_global(Hosts {
                 browser,
                 viewer: Some(handle),
@@ -128,10 +135,7 @@ fn file_title(path: &Path) -> String {
 /// decoder) and claims now that it does. SVGs claim through the
 /// in-process rasterizer; videos play through the shared pane.
 pub(crate) fn is_openable(name: &str) -> bool {
-    icons::is_pdf(name)
-        || icons::is_svg(name)
-        || icons::is_video(name)
-        || icons::is_image(name)
+    icons::is_pdf(name) || icons::is_svg(name) || icons::is_video(name) || icons::is_image(name)
 }
 
 /// The viewer's decode budget: the peek's own cap, shared.
@@ -226,12 +230,7 @@ impl Viewer {
     /// Point the viewer at a file: the nav range, the fresh state,
     /// the title, the recency note, and the decode kick. Everything
     /// a launch, an in-grid Enter, or an arrow step needs.
-    pub(crate) fn show(
-        &mut self,
-        path: PathBuf,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn show(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         self.load(path, window, cx);
     }
 
@@ -247,7 +246,11 @@ impl Viewer {
             self.dir = dir;
             self.reload_siblings();
         }
-        self.index = self.siblings.iter().position(|p| *p == self.path).unwrap_or(0);
+        self.index = self
+            .siblings
+            .iter()
+            .position(|p| *p == self.path)
+            .unwrap_or(0);
         self.render = None;
         self.inflight = None;
         self.text = None;
@@ -264,13 +267,7 @@ impl Viewer {
         window.set_window_title(&file_title(&self.path));
         write_recent(&self.path);
         self.kick(cx);
-        if icons::is_pdf(
-            &self
-                .path
-                .file_name()
-                .unwrap_or_default()
-                .to_string_lossy(),
-        ) {
+        if icons::is_pdf(&self.path.file_name().unwrap_or_default().to_string_lossy()) {
             self.request_pages(cx);
         }
         cx.notify();
@@ -530,8 +527,7 @@ impl Viewer {
         if self.siblings.is_empty() {
             return;
         }
-        let next = (self.index as isize + step)
-            .clamp(0, self.siblings.len() as isize - 1) as usize;
+        let next = (self.index as isize + step).clamp(0, self.siblings.len() as isize - 1) as usize;
         if next == self.index {
             return;
         }
@@ -673,12 +669,9 @@ impl Render for Viewer {
         // the loop armed while a video plays (notify-only, so the
         // pump never runs inside a held entity update)
         videopane::pump(self, cx);
-        let video_pumping = self
-            .video
-            .as_ref()
-            .is_some_and(|vid| {
-                (!vid.playing && vid.seeking.is_some()) || (vid.playing && !vid.ended)
-            });
+        let video_pumping = self.video.as_ref().is_some_and(|vid| {
+            (!vid.playing && vid.seeking.is_some()) || (vid.playing && !vid.ended)
+        });
         if video_pumping {
             window.request_animation_frame();
         }
@@ -689,7 +682,8 @@ impl Render for Viewer {
         let pos_label = (!self.siblings.is_empty())
             .then(|| format!("{} of {}", self.index + 1, self.siblings.len()));
         let page_label = if is_pdf {
-            self.pages.map(|pages| format!("page {} / {}", self.page, pages))
+            self.pages
+                .map(|pages| format!("page {} / {}", self.page, pages))
         } else {
             None
         };
@@ -708,7 +702,8 @@ impl Render for Viewer {
             "←/→ files · +/- zoom · R rotate · Esc closes".to_string()
         };
         let failed = self.failed;
-        let held = self            .render
+        let held = self
+            .render
             .as_ref()
             .filter(|(p, pg, _)| *p == self.path && *pg == if is_pdf { self.page } else { 0 })
             .map(|(_, _, render)| render.clone());
@@ -837,27 +832,28 @@ impl Render for Viewer {
                         this.drag_from = Some((event.position, this.pan));
                     }),
                 )
-                .on_mouse_move(cx.listener(
-                    |this, event: &MouseMoveEvent, _, cx| {
-                        let Some((from, from_pan)) = this.drag_from else {
-                            return;
-                        };
-                        if event.pressed_button != Some(MouseButton::Left) {
-                            this.drag_from = None;
-                            cx.notify();
-                            return;
-                        }
-                        let dx: f32 = (event.position.x - from.x).into();
-                        let dy: f32 = (event.position.y - from.y).into();
-                        this.pan = (from_pan.0 + dx, from_pan.1 + dy);
+                .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                    let Some((from, from_pan)) = this.drag_from else {
+                        return;
+                    };
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        this.drag_from = None;
                         cx.notify();
-                    },
-                ))
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    if this.drag_from.take().is_some() {
-                        cx.notify();
+                        return;
                     }
+                    let dx: f32 = (event.position.x - from.x).into();
+                    let dy: f32 = (event.position.y - from.y).into();
+                    this.pan = (from_pan.0 + dx, from_pan.1 + dy);
+                    cx.notify();
                 }))
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        if this.drag_from.take().is_some() {
+                            cx.notify();
+                        }
+                    }),
+                )
                 .child(
                     img(ImageSource::Render(render))
                         .w(px(display.0))
@@ -906,21 +902,20 @@ impl Render for Viewer {
                 )
                 // the named state: the container parses but this
                 // system's libav has no decoder for the codec
-                .children(self
-                    .video_fail
-                    .as_ref()
-                    .filter(|(p, _)| *p == self.path)
-                    .is_some_and(|(_, fail)| {
-                        *fail == crate::video::PosterFail::CodecMissing
-                    })
-                    .then(|| {
-                        div()
-                            .debug_selector(|| "viewer-codec-missing".into())
-                            .max_w(px(320.))
-                            .text_size(px(12.))
-                            .text_color(theme::text_dim())
-                            .child("codec unavailable in this system's libav")
-                    }))
+                .children(
+                    self.video_fail
+                        .as_ref()
+                        .filter(|(p, _)| *p == self.path)
+                        .is_some_and(|(_, fail)| *fail == crate::video::PosterFail::CodecMissing)
+                        .then(|| {
+                            div()
+                                .debug_selector(|| "viewer-codec-missing".into())
+                                .max_w(px(320.))
+                                .text_size(px(12.))
+                                .text_color(theme::text_dim())
+                                .child("codec unavailable in this system's libav")
+                        }),
+                )
         };
 
         let footer = videopane::footer(self.video.as_ref(), cx);
@@ -930,9 +925,9 @@ impl Render for Viewer {
             .flex()
             .flex_col()
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(
-                |this, event: &KeyDownEvent, window, cx| this.route_key(event, window, cx),
-            ))
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                this.route_key(event, window, cx)
+            }))
             .bg(theme::bg())
             .text_color(theme::text())
             .child(header)
@@ -945,9 +940,12 @@ impl Render for Viewer {
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 videopane::scrub_move(this, event, cx);
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                videopane::scrub_up(this, cx);
-            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    videopane::scrub_up(this, cx);
+                }),
+            )
     }
 }
 
@@ -1051,11 +1049,8 @@ mod tests {
 
     impl Lab {
         fn new(name: &str) -> Self {
-            let dir = std::env::temp_dir().join(format!(
-                "koguma-viewer-{}-{}",
-                name,
-                std::process::id()
-            ));
+            let dir =
+                std::env::temp_dir().join(format!("koguma-viewer-{}-{}", name, std::process::id()));
             let _ = fs::remove_dir_all(&dir);
             fs::create_dir_all(&dir).unwrap();
             Self { dir }
@@ -1105,10 +1100,12 @@ mod tests {
         let mut window = open_viewer(&mut app, &clip);
         app.run_until_parked(); // the player lands
         window.update(|viewer, _, _| {
-            assert!(viewer
-                .video
-                .as_ref()
-                .is_some_and(|vid| vid.path == clip && vid.playing));
+            assert!(
+                viewer
+                    .video
+                    .as_ref()
+                    .is_some_and(|vid| vid.path == clip && vid.playing)
+            );
         });
         window.update(|viewer, _, cx| {
             // the frame at media time zero is due on the first pump
@@ -1169,8 +1166,7 @@ mod tests {
         });
         app.run_until_parked();
         // the window is gone: the root handle no longer updates
-        assert!(app
-            .update(|cx| window.handle().update(cx, |_, _, _| {}).is_err()));
+        assert!(app.update(|cx| window.handle().update(cx, |_, _, _| {}).is_err()));
     }
 
     #[test]
@@ -1186,10 +1182,10 @@ mod tests {
         let mut window = open_viewer(&mut app, &lab.dir.join("a.png"));
         window.update(|viewer, _, _| {
             // plain name sort, hidden files and other kinds gone
-            assert_eq!(viewer.siblings, vec![
-                lab.dir.join("a.png"),
-                lab.dir.join("b.jpg")
-            ]);
+            assert_eq!(
+                viewer.siblings,
+                vec![lab.dir.join("a.png"), lab.dir.join("b.jpg")]
+            );
             assert_eq!(viewer.index, 0);
             assert!(!viewer.failed);
         });
@@ -1272,10 +1268,12 @@ mod tests {
         window.update(|viewer, _, _| {
             // pdfinfo counted the pages; the first renders
             assert_eq!(viewer.pages, Some(2));
-            assert!(viewer
-                .render
-                .as_ref()
-                .is_some_and(|(p, pg, _)| *p == lab.dir.join("doc.pdf") && *pg == 1));
+            assert!(
+                viewer
+                    .render
+                    .as_ref()
+                    .is_some_and(|(p, pg, _)| *p == lab.dir.join("doc.pdf") && *pg == 1)
+            );
         });
         window.update(|viewer, window, cx| {
             viewer.route_key(&key("pagedown"), window, cx);
@@ -1283,10 +1281,12 @@ mod tests {
         });
         app.run_until_parked();
         window.update(|viewer, window, cx| {
-            assert!(viewer
-                .render
-                .as_ref()
-                .is_some_and(|(p, pg, _)| *p == lab.dir.join("doc.pdf") && *pg == 2));
+            assert!(
+                viewer
+                    .render
+                    .as_ref()
+                    .is_some_and(|(p, pg, _)| *p == lab.dir.join("doc.pdf") && *pg == 2)
+            );
             // same-kind nav: the other pdf is one flip away
             viewer.route_key(&key("right"), window, cx);
             assert_eq!(viewer.path, lab.dir.join("doc2.pdf"));

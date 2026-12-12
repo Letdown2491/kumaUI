@@ -177,31 +177,32 @@ impl Browser {
         // gvfs-FUSE bridges that back samba, MTP, phones, and friends.
         // Mounted volumes appear here without any protocol code on our
         // side (gio mount / the desktop session do that part).
-        let mount_root = |root: PathBuf, classify: fn(&str) -> MountKind, places: &mut Vec<Place>| {
-            let Ok(read) = fs::read_dir(&root) else {
-                return;
+        let mount_root =
+            |root: PathBuf, classify: fn(&str) -> MountKind, places: &mut Vec<Place>| {
+                let Ok(read) = fs::read_dir(&root) else {
+                    return;
+                };
+                let mut mounts: Vec<Place> = read
+                    .flatten()
+                    .map(|entry| {
+                        let raw = entry.file_name().to_string_lossy().into_owned();
+                        let kind = classify(&raw);
+                        let name = match kind {
+                            MountKind::Network => mount_label(&raw),
+                            MountKind::Removable => raw,
+                        };
+                        Place {
+                            name,
+                            path: entry.path(),
+                            bookmark: false,
+                            mount: Some(kind),
+                            stale: false,
+                        }
+                    })
+                    .collect();
+                mounts.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+                places.extend(mounts);
             };
-            let mut mounts: Vec<Place> = read
-                .flatten()
-                .map(|entry| {
-                    let raw = entry.file_name().to_string_lossy().into_owned();
-                    let kind = classify(&raw);
-                    let name = match kind {
-                        MountKind::Network => mount_label(&raw),
-                        MountKind::Removable => raw,
-                    };
-                    Place {
-                        name,
-                        path: entry.path(),
-                        bookmark: false,
-                        mount: Some(kind),
-                        stale: false,
-                    }
-                })
-                .collect();
-            mounts.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-            places.extend(mounts);
-        };
         if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
             let mut gvfs = PathBuf::from(&runtime);
             gvfs.push("gvfs");
@@ -271,13 +272,13 @@ impl Browser {
         self.places_refresh = Instant::now();
         let next = self.ordered_places();
         let changed = next.len() != self.places.len()
-            || next
-                .iter()
-                .zip(&self.places)
-                .any(|(a, b)| {
-                    a.name != b.name || a.path != b.path || a.bookmark != b.bookmark
-                        || a.mount != b.mount || a.stale != b.stale
-                });
+            || next.iter().zip(&self.places).any(|(a, b)| {
+                a.name != b.name
+                    || a.path != b.path
+                    || a.bookmark != b.bookmark
+                    || a.mount != b.mount
+                    || a.stale != b.stale
+            });
         if changed {
             self.places = next;
         }
@@ -388,19 +389,25 @@ impl Browser {
     /// A dragged place row landed on another: the dragged place takes
     /// the target's slot. The order is ours (state file), unlike the
     /// bookmarks file whose order belongs to every GTK app.
-    pub(super) fn reorder_places(&mut self, dragged: PathBuf, target: PathBuf, cx: &mut Context<Self>) {
-        let live: Vec<PathBuf> = self
-            .places
-            .iter()
-            .map(|place| place.path.clone())
-            .collect();
+    pub(super) fn reorder_places(
+        &mut self,
+        dragged: PathBuf,
+        target: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let live: Vec<PathBuf> = self.places.iter().map(|place| place.path.clone()).collect();
         self.place_order = apply_place_order(self.place_order.clone(), &live, &dragged, &target);
         self.refresh_places_now();
         self.save_state(cx);
         cx.notify();
     }
 
-    pub(super) fn place_row(&self, ix: usize, place: &Place, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn place_row(
+        &self,
+        ix: usize,
+        place: &Place,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let here = !place.stale && self.tab().current_dir() == Some(place.path.as_path());
         let path = place.path.clone();
         let unbookmark_path = place.path.clone();
@@ -415,16 +422,13 @@ impl Browser {
         let external_name = place.name.clone();
         div()
             .id(format!("place-{ix}"))
-            .on_drag(
-                place_drag,
-                |dragged: &PlaceDrag, position, _, cx| {
-                    let name = dragged
-                        .0
-                        .file_name()
-                        .map_or_else(|| "folder".into(), |n| n.to_string_lossy().into_owned());
-                    cx.new(|_| Ghost { name, position })
-                },
-            )
+            .on_drag(place_drag, |dragged: &PlaceDrag, position, _, cx| {
+                let name = dragged
+                    .0
+                    .file_name()
+                    .map_or_else(|| "folder".into(), |n| n.to_string_lossy().into_owned());
+                cx.new(|_| Ghost { name, position })
+            })
             .drag_over::<PlaceDrag>(|style, _, _, _| style.bg(theme::drag_over()))
             .on_drop(cx.listener(move |this, dragged: &PlaceDrag, _, cx| {
                 this.reorder_places(dragged.0.clone(), reorder_drag.clone(), cx);
@@ -436,9 +440,8 @@ impl Browser {
                 this.move_into(dragged, &move_target, cx);
             }))
             .on_drop(cx.listener(move |this, _paths: &ExternalPaths, _, cx| {
-                this.status = format!(
-                    "external drop onto {external_name}: imports land with the queue"
-                );
+                this.status =
+                    format!("external drop onto {external_name}: imports land with the queue");
                 cx.notify();
             }))
             .px_3()
@@ -510,7 +513,8 @@ impl Browser {
                     }
                     cx.notify();
                 }),
-            )            .flex()
+            )
+            .flex()
             .items_center()
             .gap_2()
             .child(
@@ -632,7 +636,10 @@ sftp://remote/share skip-me
         assert_eq!(again, order);
 
         // dropping a place on itself changes nothing
-        assert_eq!(apply_place_order(order.clone(), &live, &games, &games), order);
+        assert_eq!(
+            apply_place_order(order.clone(), &live, &games, &games),
+            order
+        );
 
         // a mount that disappeared is forgotten, a new one appends
         let mounts_gone = vec![home.clone(), docs.clone()];
@@ -647,26 +654,22 @@ sftp://remote/share skip-me
         let order = apply_place_order(order, &with_new, &games, &docs);
         assert_eq!(
             order,
-            vec![
-                home.clone(),
-                games,
-                docs,
-                PathBuf::from("/run/media/u/USB")
-            ]
+            vec![home.clone(), games, docs, PathBuf::from("/run/media/u/USB")]
         );
     }
 
     #[test]
     fn places_group_into_sections() {
-        let place = |name: &str, path: PathBuf, bookmark: bool, mount: Option<MountKind>, stale: bool| {
-            Place {
-                name: name.into(),
-                path,
-                bookmark,
-                mount,
-                stale,
-            }
-        };
+        let place =
+            |name: &str, path: PathBuf, bookmark: bool, mount: Option<MountKind>, stale: bool| {
+                Place {
+                    name: name.into(),
+                    path,
+                    bookmark,
+                    mount,
+                    stale,
+                }
+            };
         let home = dirs::home_dir().expect("tests run with a home dir");
         assert_eq!(
             place_section(&place("Home", home.clone(), false, None, false)),
@@ -688,7 +691,13 @@ sftp://remote/share skip-me
         );
         let share = PathBuf::from("/run/user/1/gvfs/smb-share:server=NAS,share=media");
         assert_eq!(
-            place_section(&place("NAS/media", share.clone(), false, Some(MountKind::Network), false)),
+            place_section(&place(
+                "NAS/media",
+                share.clone(),
+                false,
+                Some(MountKind::Network),
+                false
+            )),
             PlaceSection::Network
         );
         // a stale network bookmark keeps its network seat

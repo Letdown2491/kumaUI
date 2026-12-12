@@ -42,7 +42,10 @@ pub(super) const KEY_HINTS: &[(&str, &str)] = &[
 ];
 
 /// The modal's two columns: the hint list split down the middle.
-pub(super) fn key_columns() -> (&'static [(&'static str, &'static str)], &'static [(&'static str, &'static str)]) {
+pub(super) fn key_columns() -> (
+    &'static [(&'static str, &'static str)],
+    &'static [(&'static str, &'static str)],
+) {
     let half = KEY_HINTS.len().div_ceil(2);
     (&KEY_HINTS[..half], &KEY_HINTS[half..])
 }
@@ -274,12 +277,8 @@ impl Browser {
                 "escape" => self.close_quicklook(cx),
                 // shift+arrows: same direction, bigger step, a page
                 // instead of a file
-                "up" | "left" if keystroke.modifiers.shift => {
-                    self.quicklook_page_step(-1, cx)
-                }
-                "down" | "right" if keystroke.modifiers.shift => {
-                    self.quicklook_page_step(1, cx)
-                }
+                "up" | "left" if keystroke.modifiers.shift => self.quicklook_page_step(-1, cx),
+                "down" | "right" if keystroke.modifiers.shift => self.quicklook_page_step(1, cx),
                 "up" | "left" => self.quicklook_flip(-1, cx),
                 "down" | "right" => self.quicklook_flip(1, cx),
                 // enter hands off: a file goes to the system opener
@@ -296,12 +295,8 @@ impl Browser {
                 "j" => self.quicklook_video_seek(-10.0, cx),
                 "l" => self.quicklook_video_seek(10.0, cx),
                 "m" => self.quicklook_video_mute(cx),
-                "=" | "+" if self.ql_video.is_some() => {
-                    self.quicklook_video_volume(32, cx)
-                }
-                "-" | "_" if self.ql_video.is_some() => {
-                    self.quicklook_video_volume(-32, cx)
-                }
+                "=" | "+" if self.ql_video.is_some() => self.quicklook_video_volume(32, cx),
+                "-" | "_" if self.ql_video.is_some() => self.quicklook_video_volume(-32, cx),
                 "=" | "+" => self.quicklook_zoom_step(1.2, cx),
                 "-" | "_" => self.quicklook_zoom_step(1.0 / 1.2, cx),
                 // PDF paging: no-ops while the count is unknown
@@ -309,11 +304,7 @@ impl Browser {
                 "pagedown" => self.quicklook_page_step(1, cx),
                 "home" => self.quicklook_page(1, cx),
                 "end" => {
-                    let last = self
-                        .quicklook
-                        .as_ref()
-                        .and_then(|ql| ql.pages)
-                        .unwrap_or(1);
+                    let last = self.quicklook.as_ref().and_then(|ql| ql.pages).unwrap_or(1);
                     self.quicklook_page(last, cx);
                 }
                 "0" => {
@@ -393,8 +384,7 @@ impl Browser {
                 // match, the typed text never moves
                 "tab" => {
                     if !self.path_matches.is_empty() {
-                        self.path_match_ix =
-                            (self.path_match_ix + 1) % self.path_matches.len();
+                        self.path_match_ix = (self.path_match_ix + 1) % self.path_matches.len();
                         self.refresh_path_ghost();
                         cx.notify();
                     }
@@ -571,7 +561,7 @@ impl Browser {
                 if let Some(entry_ix) = last {
                     self.jump_cursor(entry_ix, cx);
                 }
-            },
+            }
             "a" if keystroke.modifiers.control => {
                 tab.selection = tab.entries.iter().map(|e| e.key.clone()).collect();
                 cx.notify();
@@ -598,12 +588,8 @@ impl Browser {
             "=" | "+" if keystroke.modifiers.control => self.zoom_in(cx),
             "-" | "_" if keystroke.modifiers.control => self.zoom_out(cx),
             "0" if keystroke.modifiers.control => self.zoom_reset(cx),
-            "n" if keystroke.modifiers.control && keystroke.modifiers.shift => {
-                self.new_folder(cx)
-            }
-            "n" if keystroke.modifiers.control && keystroke.modifiers.alt => {
-                self.new_file(cx)
-            }
+            "n" if keystroke.modifiers.control && keystroke.modifiers.shift => self.new_folder(cx),
+            "n" if keystroke.modifiers.control && keystroke.modifiers.alt => self.new_file(cx),
             // bare single characters feed the type-in filter; shift is
             // allowed (uppercase), everything else filters it out
             _ if !keystroke.modifiers.control
@@ -683,12 +669,10 @@ impl Browser {
             offset = point(px(0.), px(0.));
         } else if pos + 1 == visible.len() {
             offset.y = -self.list_scroll.max_offset().y;
-        } else if let Some(row) = self
-            .painted_rows
-            .lock()
-            .ok()
-            .and_then(|rows| rows.get(pos - self.list_window_start.load(Ordering::Relaxed)).copied())
-        {
+        } else if let Some(row) = self.painted_rows.lock().ok().and_then(|rows| {
+            rows.get(pos - self.list_window_start.load(Ordering::Relaxed))
+                .copied()
+        }) {
             let view_top: f32 = view.origin.y.into();
             let view_bottom = view_top + f32::from(view.size.height);
             let row_top: f32 = row.origin.y.into();
@@ -753,8 +737,8 @@ impl Browser {
                     }
                     next
                 } else {
-                    (pos as isize + d_row * per_line as isize)
-                        .clamp(0, visible.len() as isize - 1) as usize
+                    (pos as isize + d_row * per_line as isize).clamp(0, visible.len() as isize - 1)
+                        as usize
                 }
             }
             None => 0,
@@ -806,8 +790,12 @@ impl Browser {
         }
         let (left, right) = key_columns();
         let column = |tag: &str, rows: &'static [(&'static str, &'static str)]| {
-            div().flex_1().flex().flex_col().gap_0p5().children(
-                rows.iter().enumerate().map(|(ix, (key, action))| {
+            div()
+                .flex_1()
+                .flex()
+                .flex_col()
+                .gap_0p5()
+                .children(rows.iter().enumerate().map(|(ix, (key, action))| {
                     div()
                         .id(format!("keys-{tag}-{ix}"))
                         .flex()
@@ -824,8 +812,7 @@ impl Browser {
                                 .text_color(theme::text_dim())
                                 .child(*action),
                         )
-                }),
-            )
+                }))
         };
         Some(
             div()
@@ -837,10 +824,13 @@ impl Browser {
                 .justify_center()
                 .bg(rgba(0x00000066))
                 // a click outside the card closes it
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    this.keys_modal = false;
-                    cx.notify();
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.keys_modal = false;
+                        cx.notify();
+                    }),
+                )
                 .child(
                     div()
                         .w(px(640.))
@@ -906,9 +896,11 @@ mod tests {
         // no row leaks between columns
         assert!(left.iter().all(|row| !right.contains(row)));
         // every row is populated
-        assert!(KEY_HINTS
-            .iter()
-            .all(|(key, action)| !key.is_empty() && !action.is_empty()));
+        assert!(
+            KEY_HINTS
+                .iter()
+                .all(|(key, action)| !key.is_empty() && !action.is_empty())
+        );
     }
 
     #[test]

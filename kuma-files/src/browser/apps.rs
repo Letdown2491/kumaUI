@@ -101,7 +101,11 @@ pub(super) fn scan_desktop_apps() -> Vec<DesktopApp> {
     let mut seen: HashSet<String> = HashSet::new();
     for scanned in kuma_platform::desktop::scan_applications(None) {
         let entry = scanned.entry;
-        let label = if entry.name.is_empty() { entry.exec.clone() } else { entry.name };
+        let label = if entry.name.is_empty() {
+            entry.exec.clone()
+        } else {
+            entry.name
+        };
         if seen.insert(label.clone()) {
             apps.push(DesktopApp {
                 name: label,
@@ -189,16 +193,20 @@ impl Browser {
         let mut ranked: Vec<(DesktopApp, bool)> = Vec::new();
         let push_ranked =
             |app: &DesktopApp, fallback: bool, ranked: &mut Vec<(DesktopApp, bool)>| {
-            // the same program often ships several .desktop entries
-            // (kitty vs kitty-open); show it once
-            let program = app.exec.split_whitespace().next().unwrap_or(&app.exec);
-            if !ranked.iter().any(|(seen, _)| {
-                seen.exec.split_whitespace().next() == Some(program)
-            }) {
-                ranked.push((app.clone(), fallback));
-            }
-        };
-        for claimant in apps.iter().filter(|app| app.mimes.iter().any(|m| m == mime)) {
+                // the same program often ships several .desktop entries
+                // (kitty vs kitty-open); show it once
+                let program = app.exec.split_whitespace().next().unwrap_or(&app.exec);
+                if !ranked
+                    .iter()
+                    .any(|(seen, _)| seen.exec.split_whitespace().next() == Some(program))
+                {
+                    ranked.push((app.clone(), fallback));
+                }
+            };
+        for claimant in apps
+            .iter()
+            .filter(|app| app.mimes.iter().any(|m| m == mime))
+        {
             push_ranked(claimant, false, &mut ranked);
         }
         if mime != "text/plain" && ranked.is_empty() {
@@ -212,11 +220,7 @@ impl Browser {
         if ranked.is_empty() {
             for claimant in apps
                 .iter()
-                .filter(|app| {
-                    app.mimes
-                        .iter()
-                        .any(|m| m == "application/octet-stream")
-                })
+                .filter(|app| app.mimes.iter().any(|m| m == "application/octet-stream"))
             {
                 push_ranked(claimant, true, &mut ranked);
             }
@@ -351,15 +355,16 @@ mod tests {
             exec_argv("eogui --loose", path, "eogui"),
             vec!["eogui", "--loose", "/tmp/a b/f.txt"]
         );
-        assert_eq!(exec_argv("%c %u", path, "Editor"), vec!["Editor", "/tmp/a b/f.txt"]);
+        assert_eq!(
+            exec_argv("%c %u", path, "Editor"),
+            vec!["Editor", "/tmp/a b/f.txt"]
+        );
     }
 
     #[test]
     fn mimeapps_creates_section_and_merges_defaults() {
-        let path = std::env::temp_dir().join(format!(
-            "koguma-mimeapps-{}-1.list",
-            std::process::id()
-        ));
+        let path =
+            std::env::temp_dir().join(format!("koguma-mimeapps-{}-1.list", std::process::id()));
         let _ = fs::remove_file(&path);
 
         // fresh file: section + entry appear

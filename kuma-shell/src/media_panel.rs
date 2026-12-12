@@ -1,5 +1,5 @@
-use std::sync::Arc;
 use crate::keys::KeyTarget as _;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
@@ -61,9 +61,9 @@ impl MediaPanelView {
         cx.spawn(async move |this, cx| {
             let mut bus = None;
             loop {
-                let Ok(owner) = this.read_with(cx, |this, cx| {
-                    this.sysmon.read(cx).media_target.clone()
-                }) else {
+                let Ok(owner) =
+                    this.read_with(cx, |this, cx| this.sysmon.read(cx).media_target.clone())
+                else {
                     break;
                 };
                 if bus.is_none() {
@@ -402,26 +402,35 @@ impl MediaPanelView {
             .flex_col()
             .gap(px(design::SPACE_LG))
             .child(
-                div().flex().items_center().gap(px(design::SPACE_LG)).child(self.art()).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_size(px(design::TEXT_TITLE))
-                                .line_height(px(24.))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(theme.text))
-                                .line_clamp(2)
-                                .child(title),
-                        )
-                        .children(line(&player.media.artist, design::TEXT_BODY, theme.text))
-                        .children(line(&player.album, design::TEXT_BODY, theme.text_dim))
-                        .children(line(&player.media.player, design::TEXT_SMALL, theme.text_dim)),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(design::SPACE_LG))
+                    .child(self.art())
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_size(px(design::TEXT_TITLE))
+                                    .line_height(px(24.))
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(rgb(theme.text))
+                                    .line_clamp(2)
+                                    .child(title),
+                            )
+                            .children(line(&player.media.artist, design::TEXT_BODY, theme.text))
+                            .children(line(&player.album, design::TEXT_BODY, theme.text_dim))
+                            .children(line(
+                                &player.media.player,
+                                design::TEXT_SMALL,
+                                theme.text_dim,
+                            )),
+                    ),
             )
             .children(self.progress(player, cx))
             .child(
@@ -438,7 +447,11 @@ impl MediaPanelView {
                     ))
                     .child(self.control(
                         MediaAct::PlayPause,
-                        if playing { "icons/pause.svg" } else { "icons/play.svg" },
+                        if playing {
+                            "icons/pause.svg"
+                        } else {
+                            "icons/play.svg"
+                        },
                         player.can_play_pause,
                         cx,
                     ))

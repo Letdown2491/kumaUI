@@ -15,7 +15,9 @@ impl AssetSource for KumaAssets {
             "icons/apps.svg" => Some(include_bytes!("../icons/apps.svg").as_slice()),
             "icons/wifi-off.svg" => Some(include_bytes!("../icons/wifi-off.svg").as_slice()),
             "icons/wired.svg" => Some(include_bytes!("../icons/wired.svg").as_slice()),
-            "icons/volume-muted.svg" => Some(include_bytes!("../icons/volume-muted.svg").as_slice()),
+            "icons/volume-muted.svg" => {
+                Some(include_bytes!("../icons/volume-muted.svg").as_slice())
+            }
             "icons/system.svg" => Some(include_bytes!("../icons/system.svg").as_slice()),
             "icons/media.svg" => Some(include_bytes!("../icons/media.svg").as_slice()),
             "icons/play.svg" => Some(include_bytes!("../icons/play.svg").as_slice()),
@@ -61,7 +63,9 @@ impl AssetSource for KumaAssets {
             "icons/check.svg" => Some(include_bytes!("../icons/check.svg").as_slice()),
             "icons/layers.svg" => Some(include_bytes!("../icons/layers.svg").as_slice()),
             "icons/package.svg" => Some(include_bytes!("../icons/package.svg").as_slice()),
-            "icons/circle-check.svg" => Some(include_bytes!("../icons/circle-check.svg").as_slice()),
+            "icons/circle-check.svg" => {
+                Some(include_bytes!("../icons/circle-check.svg").as_slice())
+            }
             "icons/x.svg" => Some(include_bytes!("../icons/x.svg").as_slice()),
             "icons/chevron-right.svg" => {
                 Some(include_bytes!("../icons/chevron-right.svg").as_slice())
@@ -101,16 +105,12 @@ impl AssetSource for KumaAssets {
             "icons/enter.svg" => Some(include_bytes!("../icons/enter.svg").as_slice()),
             "icons/terminal.svg" => Some(include_bytes!("../icons/terminal.svg").as_slice()),
             "icons/updates.svg" => Some(include_bytes!("../icons/updates.svg").as_slice()),
-            "icons/arrow-right.svg" => {
-                Some(include_bytes!("../icons/arrow-right.svg").as_slice())
-            }
+            "icons/arrow-right.svg" => Some(include_bytes!("../icons/arrow-right.svg").as_slice()),
             "icons/chevron-down.svg" => {
                 Some(include_bytes!("../icons/chevron-down.svg").as_slice())
             }
             "icons/caps-lock.svg" => Some(include_bytes!("../icons/caps-lock.svg").as_slice()),
-            "icons/fingerprint.svg" => {
-                Some(include_bytes!("../icons/fingerprint.svg").as_slice())
-            }
+            "icons/fingerprint.svg" => Some(include_bytes!("../icons/fingerprint.svg").as_slice()),
             "icons/alert.svg" => Some(include_bytes!("../icons/alert.svg").as_slice()),
             "icons/calc.svg" => Some(include_bytes!("../icons/calc.svg").as_slice()),
             "icons/info.svg" => Some(include_bytes!("../icons/info.svg").as_slice()),

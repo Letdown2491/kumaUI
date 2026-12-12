@@ -2,7 +2,9 @@
 //! in the row itself: a panel takes clicks only inside its own body,
 //! so a list hanging out of a short panel could not be clicked.
 
-use gpui::{Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgb, svg};
+use gpui::{
+    Context, Div, FontWeight, SharedString, Stateful, Window, div, prelude::*, px, rgb, svg,
+};
 use kuma_platform::design;
 
 use crate::keys::KeyTarget as _;
@@ -137,7 +139,11 @@ impl Schedule {
             .child(label)
             .child(
                 svg()
-                    .path(if open { "icons/arrow-up.svg" } else { "icons/arrow-down.svg" })
+                    .path(if open {
+                        "icons/arrow-up.svg"
+                    } else {
+                        "icons/arrow-down.svg"
+                    })
                     .size(px(10.))
                     .flex_none()
                     .text_color(rgb(theme.text_dim)),

@@ -15,8 +15,7 @@ impl Lab {
     /// src holds the clipboard payloads of the same names. The
     /// name keeps parallel tests out of each other's dirs.
     pub(crate) fn new(name: &str) -> Self {
-        let base =
-            std::env::temp_dir().join(format!("koguma-ux-{name}-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("koguma-ux-{name}-{}", std::process::id()));
         let dir = base.join("dir");
         let src = base.join("src");
         fs::create_dir_all(&dir).unwrap();
@@ -46,12 +45,8 @@ pub(crate) fn key(k: &str) -> KeyDownEvent {
     }
 }
 
-pub(crate) fn open_browser(
-    app: &mut gpui::TestApp,
-    dir: &Path,
-) -> gpui::TestAppWindow<Browser> {
-    let window =
-        app.open_window(|window, cx| Browser::new(Some(dir.to_path_buf()), window, cx));
+pub(crate) fn open_browser(app: &mut gpui::TestApp, dir: &Path) -> gpui::TestAppWindow<Browser> {
+    let window = app.open_window(|window, cx| Browser::new(Some(dir.to_path_buf()), window, cx));
     app.run_until_parked();
     window
 }

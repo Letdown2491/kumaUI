@@ -329,9 +329,7 @@ impl Browser {
         let value: Div = match &self.checksum {
             None => div().flex().child(
                 button("sum-compute", true)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.compute_checksum(Algo::Sha256, cx)
-                    }))
+                    .on_click(cx.listener(|this, _, _, cx| this.compute_checksum(Algo::Sha256, cx)))
                     .child("Compute SHA-256"),
             ),
             Some(Checksum {
@@ -354,13 +352,11 @@ impl Browser {
                             .flex()
                             .items_center()
                             .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .child(format!("{} · {}%", algo.label(), (fraction * 100.) as u32)),
-                            )
+                            .child(div().flex_1().min_w_0().truncate().child(format!(
+                                "{} · {}%",
+                                algo.label(),
+                                (fraction * 100.) as u32
+                            )))
                             .child(
                                 button("sum-cancel", false)
                                     .on_click(cx.listener(|this, _, _, cx| {
@@ -371,11 +367,13 @@ impl Browser {
                             ),
                     )
                     .child(
-                        div()
-                            .h(px(4.))
-                            .rounded_sm()
-                            .bg(theme::row())
-                            .child(div().h(px(4.)).w(relative(fraction)).rounded_sm().bg(theme::accent())),
+                        div().h(px(4.)).rounded_sm().bg(theme::row()).child(
+                            div()
+                                .h(px(4.))
+                                .w(relative(fraction))
+                                .rounded_sm()
+                                .bg(theme::accent()),
+                        ),
                     )
             }
             Some(Checksum {
@@ -398,7 +396,12 @@ impl Browser {
                                 div()
                                     .flex()
                                     .gap_1p5()
-                                    .child(div().flex_none().text_color(theme::text_dim()).child(algo.label()))
+                                    .child(
+                                        div()
+                                            .flex_none()
+                                            .text_color(theme::text_dim())
+                                            .child(algo.label()),
+                                    )
                                     .child(
                                         div()
                                             .min_w_0()
@@ -497,7 +500,12 @@ impl Browser {
         ) {
             rows.push(row_with(
                 "compare",
-                div().flex().flex_col().gap_1().child(field).children(verdict_line),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(field)
+                    .children(verdict_line),
             ));
         }
         rows
@@ -526,7 +534,14 @@ fn row_with(label: &str, value: Div) -> Div {
                 .text_color(theme::text_dim())
                 .child(label.to_string()),
         )
-        .child(div().flex_1().min_w_0().overflow_hidden().text_color(theme::text()).child(value))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .overflow_hidden()
+                .text_color(theme::text())
+                .child(value),
+        )
 }
 
 #[cfg(test)]
@@ -557,8 +572,14 @@ mod tests {
             parse_expected("d41d8cd9 8f00b204 e9800998 ecf8427e"),
             Some((Algo::Md5, "d41d8cd98f00b204e9800998ecf8427e".into()))
         );
-        assert_eq!(parse_expected("da39a3ee5e6b4b0d3255bfef95601890afd80709").map(|(a, _)| a), Some(Algo::Sha1));
-        assert_eq!(parse_expected(&"a".repeat(128)).map(|(a, _)| a), Some(Algo::Sha512));
+        assert_eq!(
+            parse_expected("da39a3ee5e6b4b0d3255bfef95601890afd80709").map(|(a, _)| a),
+            Some(Algo::Sha1)
+        );
+        assert_eq!(
+            parse_expected(&"a".repeat(128)).map(|(a, _)| a),
+            Some(Algo::Sha512)
+        );
         // not a checksum
         assert_eq!(parse_expected("hello"), None);
         assert_eq!(parse_expected(&"g".repeat(64)), None);
@@ -583,7 +604,11 @@ mod tests {
             hash(Algo::Sha512),
             "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"
         );
-        assert_eq!(read.load(Ordering::Relaxed), 12, "four reads of three bytes");
+        assert_eq!(
+            read.load(Ordering::Relaxed),
+            12,
+            "four reads of three bytes"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -630,20 +655,37 @@ mod tests {
         let mut window = open_browser(&mut app, &lab.dir);
         let a = lab.dir.join("a.txt");
         window.update(|browser, _, cx| {
-            let ix = browser.tab().entries.iter().position(|e| e.path == a).unwrap();
+            let ix = browser
+                .tab()
+                .entries
+                .iter()
+                .position(|e| e.path == a)
+                .unwrap();
             browser.tab_mut().cursor = Some(ix);
-            assert_eq!(browser.checksum_rows(cx).len(), 1, "no compare row before a checksum");
+            assert_eq!(
+                browser.checksum_rows(cx).len(),
+                1,
+                "no compare row before a checksum"
+            );
             browser.compute_checksum(Algo::Sha256, cx);
         });
         app.run_until_parked();
         let want = "0".repeat(64);
         window.update(|browser, _, cx| {
-            let Some(Checksum { job: SumJob::Done(hex), .. }) = &browser.checksum else {
+            let Some(Checksum {
+                job: SumJob::Done(hex),
+                ..
+            }) = &browser.checksum
+            else {
                 panic!("the checksum landed");
             };
             let hex = hex.clone();
             assert_eq!(hex.len(), 64);
-            assert_eq!(browser.checksum_rows(cx).len(), 2, "the compare row once it is done");
+            assert_eq!(
+                browser.checksum_rows(cx).len(),
+                2,
+                "the compare row once it is done"
+            );
             assert_ne!(hex, want);
             browser.sum_field = input::Field::new(hex.to_ascii_uppercase());
             browser.sum_field_changed(cx);
@@ -663,7 +705,12 @@ mod tests {
             assert_eq!(browser.checksum_verdict(), Some(Verdict::Differs));
             // another file in the pane: everything goes
             let b = lab.dir.join("b.txt");
-            let ix = browser.tab().entries.iter().position(|e| e.path == b).unwrap();
+            let ix = browser
+                .tab()
+                .entries
+                .iter()
+                .position(|e| e.path == b)
+                .unwrap();
             browser.tab_mut().cursor = Some(ix);
             browser.sync_checksum();
             assert!(browser.checksum.is_none());

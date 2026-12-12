@@ -98,9 +98,7 @@ impl Browser {
         let source = self.tab().source.clone();
         let (live, in_snapshot, current_id) = match &source {
             Source::Dir(dir) => (Some(dir.clone()), false, None),
-            Source::Snapshot { live, id, .. } => {
-                (Some(live.clone()), true, Some(id.clone()))
-            }
+            Source::Snapshot { live, id, .. } => (Some(live.clone()), true, Some(id.clone())),
             _ => (None, false, None),
         };
         let Some(live) = live else {
@@ -110,8 +108,7 @@ impl Browser {
             Source::Snapshot { target, .. } => target.clone(),
             _ => self.snapshots.target.clone(),
         };
-        let snaps = crate::snapshots::KumaSnapshots { target }
-            .snapshots_for(&live);
+        let snaps = crate::snapshots::KumaSnapshots { target }.snapshots_for(&live);
         if snaps.is_empty() {
             self.status = "no snapshots yet".into();
             cx.notify();
@@ -218,11 +215,9 @@ impl Browser {
                         .child(detail.clone()),
                 );
             }
-            panel = panel.child(
-                row.child(item.label.clone()).on_click(
-                    cx.listener(move |this, _, _, cx| this.run_menu_action(action.clone(), cx)),
-                ),
-            );
+            panel = panel.child(row.child(item.label.clone()).on_click(
+                cx.listener(move |this, _, _, cx| this.run_menu_action(action.clone(), cx)),
+            ));
         }
         if let Some(hint) = &menu.hint {
             panel = panel.child(
@@ -315,7 +310,12 @@ impl Browser {
     }
 
     pub(super) fn open_menu(&mut self, x: f32, y: f32, items: Vec<MenuItem>) {
-        self.menu = Some(ContextMenu { x, y, items, hint: None });
+        self.menu = Some(ContextMenu {
+            x,
+            y,
+            items,
+            hint: None,
+        });
     }
 
     /// Shift+F10 or the Menu key: the row menu for the keyboard
@@ -431,10 +431,7 @@ impl Browser {
         if !is_dir {
             items.push(MenuItem::new("Open With…", MenuAction::OpenWith));
         }
-        items.push(MenuItem::new(
-            "Restore to live folder",
-            MenuAction::Restore,
-        ));
+        items.push(MenuItem::new("Restore to live folder", MenuAction::Restore));
         items.extend([
             MenuItem::new("Copy Path", MenuAction::CopyPath),
             MenuItem::new("Copy URI", MenuAction::CopyUri),
@@ -544,9 +541,9 @@ mod tests {
 #[cfg(test)]
 mod overlay_click_repro {
     use super::*;
-    use gpui::{point, TestApp};
-    use std::rc::Rc;
+    use gpui::{TestApp, point};
     use std::cell::Cell;
+    use std::rc::Rc;
 
     struct OverlayRepro {
         menu_open: bool,
@@ -585,10 +582,14 @@ mod overlay_click_repro {
                         .absolute()
                         .inset_0()
                         .occlude()
-                        .child(div().absolute().inset_0().on_mouse_down(
-                            MouseButton::Left,
-                            move |_, _, _| backdrop_closed.set(true),
-                        ))
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                                    backdrop_closed.set(true)
+                                }),
+                        )
                         .child(
                             div()
                                 .absolute()
@@ -668,9 +669,7 @@ mod browser_menu_repro {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
-        let mut window = app.open_window(|window, cx| {
-            Browser::new(Some(dir.clone()), window, cx)
-        });
+        let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
         // let the async directory load land before poking at entries
         app.run_until_parked();
         window.update(|browser, window, cx| {
@@ -714,10 +713,7 @@ mod browser_menu_repro {
                 browser.menu.is_none(),
                 "menu did not close: item click never dispatched"
             );
-            assert!(
-                browser.tab().renaming.is_some(),
-                "Rename action never ran"
-            );
+            assert!(browser.tab().renaming.is_some(), "Rename action never ran");
         });
         let _ = fs::remove_dir_all(&dir);
     }

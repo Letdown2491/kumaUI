@@ -84,8 +84,8 @@ impl Browser {
         let cell_h = 116. * scale;
         let gap = 4. * scale;
         let pad = 8. * scale;
-        let per_line = (((f32::from(bounds.size.width) - 2. * pad) / (cell_w + gap)).floor())
-            .max(1.) as i32;
+        let per_line =
+            (((f32::from(bounds.size.width) - 2. * pad) / (cell_w + gap)).floor()).max(1.) as i32;
         // the band is in the viewport's coords; the cells live in
         // content coords, scrolled up by the handle's (negative)
         // offset. The band must read the same space, or a band drawn

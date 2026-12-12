@@ -35,7 +35,11 @@ pub fn hours_label((from, to): (u8, u8), twelve_hour: bool) -> String {
 impl DndOptions {
     pub fn new(settings: Entity<Settings>, cx: &mut Context<Self>) -> Self {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
-        Self { settings, open: None, last: None }
+        Self {
+            settings,
+            open: None,
+            last: None,
+        }
     }
 
     fn toggle_quiet_hours(&mut self, cx: &mut Context<Self>) {

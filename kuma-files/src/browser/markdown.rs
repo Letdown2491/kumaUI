@@ -321,9 +321,11 @@ mod tests {
             2
         );
         assert!(blocks.iter().any(|b| matches!(b, MdBlock::Quote(_))));
-        assert!(blocks
-            .iter()
-            .any(|b| matches!(b, MdBlock::Code(lines) if lines.len() == 1)));
+        assert!(
+            blocks
+                .iter()
+                .any(|b| matches!(b, MdBlock::Code(lines) if lines.len() == 1))
+        );
     }
 
     #[test]
@@ -344,18 +346,19 @@ mod tests {
             "| Phase | Weeks |\n|---|---|\n\
              | 4 \u{2014} Half | Half marathon month 6\u{2013}7, add running volume |",
         );
-        assert!(blocks
-            .iter()
-            .any(|b| matches!(b, MdBlock::Table(rows) if rows.len() == 2)));
+        assert!(
+            blocks
+                .iter()
+                .any(|b| matches!(b, MdBlock::Table(rows) if rows.len() == 2))
+        );
     }
 
     #[test]
     fn markdown_table_keeps_commas_inside_cells() {
         // regression: cells went through a join(",")/split(",") round
         // trip, so a cell with commas rendered as several fake columns
-        let blocks = parse_markdown(
-            "| food | note |\n|---|---|\n| beef | iron, zinc, creatine |\n",
-        );
+        let blocks =
+            parse_markdown("| food | note |\n|---|---|\n| beef | iron, zinc, creatine |\n");
         let MdBlock::Table(lines) = &blocks[0] else {
             panic!("expected table");
         };

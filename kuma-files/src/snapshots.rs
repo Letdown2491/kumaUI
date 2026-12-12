@@ -150,7 +150,8 @@ mod tests {
 
     impl Store {
         fn new(name: &str) -> Self {
-            let base = std::env::temp_dir().join(format!("koguma-snap-{name}-{}", std::process::id()));
+            let base =
+                std::env::temp_dir().join(format!("koguma-snap-{name}-{}", std::process::id()));
             let store = base.join(".snapshots");
             for id in ["2026-08-08T134347", "2026-10-20T091500"] {
                 let doc = store.join(id).join("home/martin/Documents");
@@ -228,7 +229,11 @@ mod tests {
     fn resolve_refuses_bad_ids_and_pruned_snapshots() {
         let store = Store::new("refuse");
         let snapshots = store.snapshots();
-        assert!(snapshots.resolve(&store.documents(), "not-a-snapshot").is_none());
+        assert!(
+            snapshots
+                .resolve(&store.documents(), "not-a-snapshot")
+                .is_none()
+        );
         assert!(
             snapshots
                 .resolve(&store.documents(), "2026-13-99T999999")
@@ -237,7 +242,8 @@ mod tests {
         );
         // the folder has no copy in the one real snapshot? it does;
         // but an id that exists without the folder does not resolve
-        std::fs::create_dir_all(store.base.join(".snapshots/2026-08-08T134347/home/other")).unwrap();
+        std::fs::create_dir_all(store.base.join(".snapshots/2026-08-08T134347/home/other"))
+            .unwrap();
         assert!(
             snapshots
                 .resolve(&store.base.join("home/other"), "2026-08-08T134347")
@@ -250,7 +256,11 @@ mod tests {
         let store = Store::new("outside");
         let snapshots = store.snapshots();
         assert!(snapshots.snapshots_for(&std::env::temp_dir()).is_empty());
-        assert!(snapshots.resolve(&std::env::temp_dir(), "2026-08-08T134347").is_none());
+        assert!(
+            snapshots
+                .resolve(&std::env::temp_dir(), "2026-08-08T134347")
+                .is_none()
+        );
     }
 
     #[test]
@@ -262,6 +272,11 @@ mod tests {
             .base
             .join(".snapshots/2026-08-08T134347/home/martin/Documents");
         assert!(store.snapshots().snapshots_for(&inside).is_empty());
-        assert!(store.snapshots().relative(&store.base.join(".snapshots")).is_none());
+        assert!(
+            store
+                .snapshots()
+                .relative(&store.base.join(".snapshots"))
+                .is_none()
+        );
     }
 }

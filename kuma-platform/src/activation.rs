@@ -15,10 +15,7 @@ use std::path::PathBuf;
 fn socket_path_in(runtime: Option<std::ffi::OsString>, app_id: &str) -> PathBuf {
     match runtime {
         Some(runtime) => PathBuf::from(runtime).join(format!("{app_id}.sock")),
-        None => PathBuf::from(format!(
-            "/tmp/{app_id}-{}.sock",
-            unsafe { libc::getuid() }
-        )),
+        None => PathBuf::from(format!("/tmp/{app_id}-{}.sock", unsafe { libc::getuid() })),
     }
 }
 
@@ -144,9 +141,8 @@ mod tests {
         // crashed instance's signature
         drop(std::os::unix::net::UnixListener::bind(&path).expect("stale bind"));
 
-        let listener =
-            become_single_instance_in(app_id, "", Some(runtime.into_os_string()))
-                .expect("stale socket recovers");
+        let listener = become_single_instance_in(app_id, "", Some(runtime.into_os_string()))
+            .expect("stale socket recovers");
         assert!(listener.local_addr().is_ok());
         // the rebound socket is live: a second bind cannot take it
         assert!(std::os::unix::net::UnixListener::bind(&path).is_err());

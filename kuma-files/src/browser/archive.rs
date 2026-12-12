@@ -326,9 +326,9 @@ impl Browser {
                                         .text_color(theme::accent())
                                         .bg(theme::row())
                                         .hover(|this| this.bg(theme::row_hover()))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.compress_create(cx)
-                                        }))
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.compress_create(cx)),
+                                        )
                                         .child("Create"),
                                 ),
                         ),

@@ -11,16 +11,39 @@ pub(super) const UNDO_MAX_OPS: usize = 1000;
 /// so the undo stack is the same type and Ctrl+Z walks it back.
 #[derive(Clone, Debug)]
 pub(super) enum Op {
-    Copy { from: PathBuf, to: PathBuf, replace: bool },
-    Move { from: PathBuf, to: PathBuf, replace: bool },
-    Remove { path: PathBuf, is_dir: bool },
-    Trash { paths: Vec<PathBuf> },
-    Restore { items: Vec<TrashItem> },
-    Purge { items: Vec<TrashItem> },
+    Copy {
+        from: PathBuf,
+        to: PathBuf,
+        replace: bool,
+    },
+    Move {
+        from: PathBuf,
+        to: PathBuf,
+        replace: bool,
+    },
+    Remove {
+        path: PathBuf,
+        is_dir: bool,
+    },
+    Trash {
+        paths: Vec<PathBuf>,
+    },
+    Restore {
+        items: Vec<TrashItem>,
+    },
+    Purge {
+        items: Vec<TrashItem>,
+    },
     /// Unpack an archive into its own folder next to it.
-    Extract { archive: PathBuf, dest: PathBuf },
+    Extract {
+        archive: PathBuf,
+        dest: PathBuf,
+    },
     /// Pack the selection into a new archive.
-    Compress { files: Vec<PathBuf>, archive: PathBuf },
+    Compress {
+        files: Vec<PathBuf>,
+        archive: PathBuf,
+    },
     /// A conflict resolved as Skip: filtered out before the queue runs.
     Nop,
 }
@@ -83,9 +106,7 @@ impl RunState {
     /// from an op is a failure, but an error while the flag is set is
     /// the cancellation surfacing from wherever it was noticed.
     pub(super) fn failure_if_cancelled(&self, err: String) -> Option<String> {
-        self.cancelled()
-            .then(|| CANCELLED.into())
-            .or(Some(err))
+        self.cancelled().then(|| CANCELLED.into()).or(Some(err))
     }
 }
 
@@ -209,7 +230,7 @@ pub(super) fn ops_total_bytes(ops: &[Op]) -> u64 {
                     }
                 }
                 sum
-            },
+            }
             Ok(meta) => meta.len(),
             Err(_) => 0,
         }
@@ -253,10 +274,7 @@ impl Op {
                         // same-named children with no prompt (the
                         // conflict plan only offers Replace for
                         // file-onto-file, so this is a plan/run race)
-                        return Err(format!(
-                            "copy: {} is a directory",
-                            to.display()
-                        ));
+                        return Err(format!("copy: {} is a directory", to.display()));
                     }
                     copy_dir_all(from, to, state).map_err(|err| format!("copy: {err}"))?;
                 } else if from.is_file() {
@@ -293,9 +311,7 @@ impl Op {
                             "copy: {err}{}",
                             restore
                                 .err()
-                                .map(|e| format!(
-                                    " (the old target could not be restored: {e})"
-                                ))
+                                .map(|e| format!(" (the old target could not be restored: {e})"))
                                 .unwrap_or_default()
                         ));
                     }
@@ -312,10 +328,7 @@ impl Op {
                 } else {
                     // a FIFO or device file: reading it could block
                     // forever with no writer, wedging the whole queue
-                    return Err(format!(
-                        "copy: {} is not a regular file",
-                        from.display()
-                    ));
+                    return Err(format!("copy: {} is not a regular file", from.display()));
                 }
                 Ok(Some(Op::Remove {
                     path: to.clone(),
@@ -339,7 +352,10 @@ impl Op {
                         let restore = fs::rename(&aside, to);
                         return Err(format!(
                             "move: {err}{}",
-                            restore.err().map(|e| format!(" (the old target could not be restored: {e})")).unwrap_or_default()
+                            restore
+                                .err()
+                                .map(|e| format!(" (the old target could not be restored: {e})"))
+                                .unwrap_or_default()
                         ));
                     }
                     // the aside copy is the old target, replaced: garbage
@@ -393,9 +409,7 @@ impl Op {
                 Ok(None)
             }
             Op::Extract { archive, dest } => Self::run_extract(archive.clone(), dest.clone()),
-            Op::Compress { files, archive } => {
-                Self::run_compress(files.clone(), archive.clone())
-            }
+            Op::Compress { files, archive } => Self::run_compress(files.clone(), archive.clone()),
         }
     }
 
@@ -408,24 +422,22 @@ impl Op {
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or_default();
-        let kind =
-            archive_kind(name).ok_or_else(|| format!("{name} is not an archive"))?;
-        let waited = |out: Result<std::process::Output, io::Error>,
-                      tool: &str|
-         -> Result<(), String> {
-            match out {
-                Ok(out) if out.status.success() => Ok(()),
-                Ok(out) => {
-                    let noise = String::from_utf8_lossy(&out.stderr).trim().to_string();
-                    Err(if noise.is_empty() {
-                        format!("{tool} exited with an error")
-                    } else {
-                        format!("{tool}: {noise}")
-                    })
+        let kind = archive_kind(name).ok_or_else(|| format!("{name} is not an archive"))?;
+        let waited =
+            |out: Result<std::process::Output, io::Error>, tool: &str| -> Result<(), String> {
+                match out {
+                    Ok(out) if out.status.success() => Ok(()),
+                    Ok(out) => {
+                        let noise = String::from_utf8_lossy(&out.stderr).trim().to_string();
+                        Err(if noise.is_empty() {
+                            format!("{tool} exited with an error")
+                        } else {
+                            format!("{tool}: {noise}")
+                        })
+                    }
+                    Err(err) => Err(format!("{tool}: {err}")),
                 }
-                Err(err) => Err(format!("{tool}: {err}")),
-            }
-        };
+            };
         match kind {
             "gz" | "bz2" | "xz" | "zst" => {
                 let tool = match kind {
@@ -437,8 +449,7 @@ impl Op {
                 if have_tool(tool) {
                     // decompress the single file into dest/<stem>
                     let inner = dest.join(archive_stem(name).unwrap_or_else(|| name.to_string()));
-                    let file = fs::File::create(&inner)
-                        .map_err(|err| format!("extract: {err}"))?;
+                    let file = fs::File::create(&inner).map_err(|err| format!("extract: {err}"))?;
                     waited(
                         Command::new("timeout")
                             .arg(ARCHIVE_TIMEOUT_SECS)
@@ -512,7 +523,10 @@ impl Op {
 
     /// Pack the selection. tar.gz rides the universal tar; zip needs
     /// file-roller, whose add-to infers the format from the extension.
-    pub(super) fn run_compress(files: Vec<PathBuf>, archive: PathBuf) -> Result<Option<Op>, String> {
+    pub(super) fn run_compress(
+        files: Vec<PathBuf>,
+        archive: PathBuf,
+    ) -> Result<Option<Op>, String> {
         if files.is_empty() {
             return Err("nothing to compress".into());
         }
@@ -542,10 +556,8 @@ impl Op {
                 .args(&files)
                 .output()
         } else {
-            let basenames: Vec<&std::ffi::OsStr> = files
-                .iter()
-                .filter_map(|f| f.file_name())
-                .collect();
+            let basenames: Vec<&std::ffi::OsStr> =
+                files.iter().filter_map(|f| f.file_name()).collect();
             if basenames.len() != files.len() {
                 return Err("compress: bad path".into());
             }
@@ -598,7 +610,12 @@ pub(super) fn copy_dir_all(from: &Path, to: &Path, state: &RunState) -> io::Resu
 /// a stack overflow.
 pub(super) const COPY_DEPTH_CAP: usize = 128;
 
-pub(super) fn copy_dir_all_bounded(from: &Path, to: &Path, depth: usize, state: &RunState) -> io::Result<()> {
+pub(super) fn copy_dir_all_bounded(
+    from: &Path,
+    to: &Path,
+    depth: usize,
+    state: &RunState,
+) -> io::Result<()> {
     if depth > COPY_DEPTH_CAP {
         return Err(io::Error::other("directory tree too deep (a mount cycle?)"));
     }
@@ -711,9 +728,7 @@ pub(super) fn unique_dest(to: &Path) -> PathBuf {
         .file_stem()
         .map(|s| s.to_string_lossy().into_owned())
         .unwrap_or_default();
-    let ext = to
-        .extension()
-        .map(|e| e.to_string_lossy().into_owned());
+    let ext = to.extension().map(|e| e.to_string_lossy().into_owned());
     for n in 1..1000 {
         let suffix = if n == 1 {
             " (copy)".to_string()
@@ -863,7 +878,8 @@ impl Browser {
                 let outcome = {
                     let run_op = op.clone();
                     let run_state = state.clone();
-                    cx.background_spawn(async move { run_op.run(&run_state) }).await
+                    cx.background_spawn(async move { run_op.run(&run_state) })
+                        .await
                 };
                 match outcome {
                     Ok(Some(inverse)) => {
@@ -874,7 +890,8 @@ impl Browser {
                     Err(err) => {
                         // an error while the flag is set is the
                         // cancellation surfacing from inside the op
-                        failure = state.failure_if_cancelled(err)
+                        failure = state
+                            .failure_if_cancelled(err)
                             .map(|msg| format!("{} {}", op.verb(), msg));
                         cancelled = state.cancelled();
                         break;
@@ -896,7 +913,10 @@ impl Browser {
                         let undoable = !undo.is_empty();
                         if let Some(id) = record {
                             if undoable {
-                                this.undo.push(UndoStep { record: id, ops: undo });
+                                this.undo.push(UndoStep {
+                                    record: id,
+                                    ops: undo,
+                                });
                             }
                             let bytes = state.done.load(Ordering::Relaxed);
                             if let Some(entry) = this.record_mut(id) {
@@ -937,8 +957,7 @@ impl Browser {
                 if cancelled && undoing {
                     this.status = "undo cancelled; part of it was undone".into();
                 } else if cancelled {
-                    this.status =
-                        "cancelled; the files that landed stay (Ctrl+Z to undo)".into();
+                    this.status = "cancelled; the files that landed stay (Ctrl+Z to undo)".into();
                 } else {
                     match failure {
                         Some(err) => this.status = err,
@@ -1245,8 +1264,7 @@ impl Browser {
             self.conflict_dialog = Some(dialog);
         } else {
             let is_cut = dialog.is_cut;
-            if self.enqueue(dialog.ops.into_iter().map(PlannedOp::into_op).collect(), cx)
-                && is_cut
+            if self.enqueue(dialog.ops.into_iter().map(PlannedOp::into_op).collect(), cx) && is_cut
             {
                 self.set_clipboard(None);
             }
@@ -1497,10 +1515,9 @@ impl Browser {
                 self.status = format!("renamed to {target_name}");
                 let tab = self.tab_mut();
                 tab.selection.retain(|key| *key != renaming);
-                if let Some(entry) =
-                    std::sync::Arc::make_mut(&mut tab.entries)
-                        .iter_mut()
-                        .find(|e| e.path == renaming)
+                if let Some(entry) = std::sync::Arc::make_mut(&mut tab.entries)
+                    .iter_mut()
+                    .find(|e| e.path == renaming)
                 {
                     entry.path = dest;
                     entry.name = target_name;
@@ -1517,14 +1534,24 @@ impl Browser {
         cx.notify();
     }
 
-    pub(super) fn internal_move(&mut self, dragged: &DragEntry, target: &Entry, cx: &mut Context<Self>) {
+    pub(super) fn internal_move(
+        &mut self,
+        dragged: &DragEntry,
+        target: &Entry,
+        cx: &mut Context<Self>,
+    ) {
         self.move_into(dragged, &target.path, cx);
     }
 
     /// Move a dragged entry into a destination folder. Drops have no
     /// modifier report in gpui, so drop means move; Cut + Paste is the
     /// copy path, same convention as the listing rows.
-    pub(super) fn move_into(&mut self, dragged: &DragEntry, dest_dir: &Path, cx: &mut Context<Self>) {
+    pub(super) fn move_into(
+        &mut self,
+        dragged: &DragEntry,
+        dest_dir: &Path,
+        cx: &mut Context<Self>,
+    ) {
         let name = dragged
             .path
             .file_name()
@@ -1547,10 +1574,10 @@ impl Browser {
         let dialog = self.conflict_dialog.as_ref()?;
         let op_ix = dialog.conflicts.get(dialog.ix).copied()?;
         let op = &dialog.ops[op_ix];
-        let name = op
-            .to
-            .file_name()
-            .map_or_else(|| op.to.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let name = op.to.file_name().map_or_else(
+            || op.to.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
         let can_replace = op.from.is_file() && op.to.is_file();
         let total = dialog.conflicts.len();
         let current = dialog.ix + 1;
@@ -1594,13 +1621,9 @@ impl Browser {
                                         .text_color(theme::text())
                                         .child(format!("\"{name}\" already exists here")),
                                 )
-                                .child(
-                                    div()
-                                        .text_color(theme::text_dim())
-                                        .child(format!(
-                                            "conflict {current} of {total} for this {verb}"
-                                        )),
-                                ),
+                                .child(div().text_color(theme::text_dim()).child(format!(
+                                    "conflict {current} of {total} for this {verb}"
+                                ))),
                         )
                         .child(
                             div()
@@ -1617,10 +1640,7 @@ impl Browser {
                                         .text_color(theme::error())
                                         .hover(|this| this.bg(theme::drag_over()))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.conflict_decide(
-                                                ConflictDecision::Replace,
-                                                cx,
-                                            )
+                                            this.conflict_decide(ConflictDecision::Replace, cx)
                                         }))
                                         .child("Replace (Enter)")
                                 }))
@@ -1634,10 +1654,7 @@ impl Browser {
                                         .bg(theme::row_hover())
                                         .hover(|this| this.bg(theme::drag_over()))
                                         .on_click(cx.listener(|this, _, _, cx| {
-                                            this.conflict_decide(
-                                                ConflictDecision::KeepBoth,
-                                                cx,
-                                            )
+                                            this.conflict_decide(ConflictDecision::KeepBoth, cx)
                                         }))
                                         .child("Keep both (K)"),
                                 )
@@ -1727,7 +1744,10 @@ mod tests {
             to: old.clone(),
             replace: true,
         };
-        let inverse = op.run(&RunState::new(1)).unwrap().expect("a replace-copy has an inverse");
+        let inverse = op
+            .run(&RunState::new(1))
+            .unwrap()
+            .expect("a replace-copy has an inverse");
         assert_eq!(
             fs::read_to_string(&old).unwrap(),
             "the replacement\n",
@@ -1745,10 +1765,7 @@ mod tests {
             "the original\n",
             "undo restores the pre-copy bytes"
         );
-        assert!(
-            new.exists(),
-            "a copy leaves its source in place"
-        );
+        assert!(new.exists(), "a copy leaves its source in place");
 
         let _ = fs::remove_dir_all(&room);
     }
@@ -1882,7 +1899,10 @@ mod tests {
         assert!(!lab.dir.join("a.txt").exists(), "a.txt never trashed");
         assert!(!lab.dir.join("sub").exists(), "sub never trashed");
         window.update(|browser, _, _| {
-            assert!(browser.tab().entries.is_empty(), "the listing never emptied");
+            assert!(
+                browser.tab().entries.is_empty(),
+                "the listing never emptied"
+            );
         });
         // and undo puts everything back
         window.update(|browser, _, cx| {
@@ -1907,15 +1927,31 @@ mod tests {
         let mut window = open_browser(&mut app, &lab.dir);
         let a = lab.dir.join("a.txt");
         window.update(|browser, _, cx| {
-            let key = browser.tab().entries.iter().find(|e| e.path == a).unwrap().key.clone();
+            let key = browser
+                .tab()
+                .entries
+                .iter()
+                .find(|e| e.path == a)
+                .unwrap()
+                .key
+                .clone();
             browser.tab_mut().selection.insert(key);
             browser.cut_selection(cx);
-            assert!(browser.cut_paths.contains(&a), "a cut file is in the cut set");
+            assert!(
+                browser.cut_paths.contains(&a),
+                "a cut file is in the cut set"
+            );
             browser.copy_selection(cx);
-            assert!(browser.cut_paths.is_empty(), "a copy leaves nothing marked cut");
+            assert!(
+                browser.cut_paths.is_empty(),
+                "a copy leaves nothing marked cut"
+            );
             browser.cut_selection(cx);
             browser.paste_into(lab.dir.join("sub"), cx);
-            assert!(browser.cut_paths.is_empty(), "a pasted cut is no longer marked");
+            assert!(
+                browser.cut_paths.is_empty(),
+                "a pasted cut is no longer marked"
+            );
         });
         app.run_until_parked();
         assert!(lab.dir.join("sub").join("a.txt").exists());
@@ -1932,7 +1968,10 @@ mod tests {
         window.update(|browser, _, cx| {
             browser.clipboard = Some((true, vec![lab.src.join("a.txt")]));
             browser.paste_into(lab.dir.join("sub"), cx);
-            assert!(browser.conflict_dialog.is_none(), "empty target dir must not conflict");
+            assert!(
+                browser.conflict_dialog.is_none(),
+                "empty target dir must not conflict"
+            );
         });
         app.run_until_parked();
         assert_eq!(
@@ -2011,19 +2050,17 @@ mod rename_conflict {
         let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
         app.run_until_parked();
 
-        window
-            .update(|browser, _, cx| {
-                {
-                    let tab = browser.tab_mut();
-                    tab.renaming = Some(dir.join("a.txt"));
-                    tab.rename_field = input::Field::new("b.txt");
-                }
-                browser.commit_rename(cx);
-                // the editor stays open on a refused rename: the name
-                // is still editable
-                browser.tab().renaming.is_some()
-            })
-            ;
+        window.update(|browser, _, cx| {
+            {
+                let tab = browser.tab_mut();
+                tab.renaming = Some(dir.join("a.txt"));
+                tab.rename_field = input::Field::new("b.txt");
+            }
+            browser.commit_rename(cx);
+            // the editor stays open on a refused rename: the name
+            // is still editable
+            browser.tab().renaming.is_some()
+        });
         assert_eq!(
             fs::read_to_string(dir.join("b.txt")).unwrap(),
             "the innocent\n",
@@ -2035,14 +2072,12 @@ mod rename_conflict {
         );
 
         // a free name still commits
-        window
-            .update(|browser, _, cx| {
-                let tab = browser.tab_mut();
-                tab.rename_field = input::Field::new("c.txt");
-                browser.commit_rename(cx);
-                true
-            })
-            ;
+        window.update(|browser, _, cx| {
+            let tab = browser.tab_mut();
+            tab.rename_field = input::Field::new("c.txt");
+            browser.commit_rename(cx);
+            true
+        });
         assert!(
             dir.join("c.txt").exists() && !dir.join("a.txt").exists(),
             "the non-conflicting rename went through"
@@ -2081,8 +2116,15 @@ mod op_run {
             "the copy is not byte-exact"
         );
         assert_eq!(state.done.load(Ordering::Relaxed), payload.len() as u64);
-        let mode = fs::metadata(dir.join("out.bin")).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600, "the source permissions did not ride along");
+        let mode = fs::metadata(dir.join("out.bin"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(
+            mode & 0o777,
+            0o600,
+            "the source permissions did not ride along"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
@@ -2093,8 +2135,8 @@ mod op_run {
         let src = dir.join("old.bin");
         fs::write(&src, "history matters").unwrap();
         // a known past date: 2021-06-01, well before the test runs
-        let past = std::time::SystemTime::UNIX_EPOCH
-            + std::time::Duration::from_secs(1_622_524_800);
+        let past =
+            std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_622_524_800);
         let src_file = fs::OpenOptions::new().write(true).open(&src).unwrap();
         src_file
             .set_times(fs::FileTimes::new().set_modified(past))
@@ -2103,9 +2145,14 @@ mod op_run {
 
         let state = RunState::new(1);
         copy_file_progress(&src, &dir.join("out.bin"), &state).unwrap();
-        let kept = fs::metadata(dir.join("out.bin")).unwrap().modified().unwrap();
+        let kept = fs::metadata(dir.join("out.bin"))
+            .unwrap()
+            .modified()
+            .unwrap();
         assert_eq!(
-            kept.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs(),
+            kept.duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_secs(),
             1_622_524_800,
             "the copy showed the paste time, not the file's history"
         );
@@ -2174,16 +2221,32 @@ mod op_run {
         fs::write(&lone, [0u8; 40]).unwrap();
 
         let ops = vec![
-            Op::Copy { from: tree.clone(), to: dir.join("x"), replace: false },
-            Op::Move { from: lone.clone(), to: dir.join("y"), replace: false },
+            Op::Copy {
+                from: tree.clone(),
+                to: dir.join("x"),
+                replace: false,
+            },
+            Op::Move {
+                from: lone.clone(),
+                to: dir.join("y"),
+                replace: false,
+            },
         ];
         assert_eq!(ops_total_bytes(&ops), 1250 + 40);
         // extract counts its archive, compress counts its inputs, and
         // ops with nothing to count contribute nothing
         let ops = vec![
-            Op::Extract { archive: lone.clone(), dest: dir.join("z") },
-            Op::Compress { files: vec![tree.clone()], archive: dir.join("a.tgz") },
-            Op::Trash { paths: vec![lone.clone()] },
+            Op::Extract {
+                archive: lone.clone(),
+                dest: dir.join("z"),
+            },
+            Op::Compress {
+                files: vec![tree.clone()],
+                archive: dir.join("a.tgz"),
+            },
+            Op::Trash {
+                paths: vec![lone.clone()],
+            },
         ];
         assert_eq!(ops_total_bytes(&ops), 40 + 1250);
 
@@ -2220,31 +2283,28 @@ mod op_run {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
-        let mut window = app.open_window(|window, cx| {
-            Browser::new(Some(dest.clone()), window, cx)
-        });
+        let mut window = app.open_window(|window, cx| Browser::new(Some(dest.clone()), window, cx));
         app.run_until_parked();
 
-        window
-            .update(|browser, _, cx| {
-                let ops = vec![
-                    Op::Copy {
-                        from: dir.join("one.txt"),
-                        to: dest.join("one.txt"),
-                        replace: false,
-                    },
-                    Op::Copy {
-                        from: dir.join("two.txt"),
-                        to: dest.join("two.txt"),
-                        replace: false,
-                    },
-                ];
-                assert!(browser.enqueue(ops, cx));
-                // cancel before the background queue even starts: the
-                // loop's per-op check stops it at the first op, so the
-                // assert below does not race the copies
-                browser.cancel_ops(cx);
-            });
+        window.update(|browser, _, cx| {
+            let ops = vec![
+                Op::Copy {
+                    from: dir.join("one.txt"),
+                    to: dest.join("one.txt"),
+                    replace: false,
+                },
+                Op::Copy {
+                    from: dir.join("two.txt"),
+                    to: dest.join("two.txt"),
+                    replace: false,
+                },
+            ];
+            assert!(browser.enqueue(ops, cx));
+            // cancel before the background queue even starts: the
+            // loop's per-op check stops it at the first op, so the
+            // assert below does not race the copies
+            browser.cancel_ops(cx);
+        });
         let mut settled = false;
         for _ in 0..200 {
             settled = window.update(|browser, _, _| !browser.busy);
@@ -2257,10 +2317,14 @@ mod op_run {
         assert!(settled, "the queue never settled after the cancel");
 
         window.update(|browser, _, _| {
-            assert!(browser.run_state.is_none(), "the run state outlived the run");
+            assert!(
+                browser.run_state.is_none(),
+                "the run state outlived the run"
+            );
             assert!(
                 browser.status.starts_with("cancelled"),
-                "the status read {:?}", browser.status
+                "the status read {:?}",
+                browser.status
             );
         });
         assert!(
@@ -2296,8 +2360,7 @@ mod browser_rename {
 
     #[test]
     fn rename_commits_to_disk() {
-        let dir =
-            std::env::temp_dir().join(format!("koguma-rename-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("koguma-rename-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("notes.txt"), "hello").unwrap();
 
@@ -2305,14 +2368,15 @@ mod browser_rename {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
-        let mut window = app.open_window(|window, cx| {
-            Browser::new(Some(dir.clone()), window, cx)
-        });
+        let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
         app.run_until_parked();
         window.update(|browser, _, cx| {
             browser.tab_mut().cursor = Some(0);
             browser.start_rename(cx);
-            assert!(browser.tab().renaming.is_some(), "F2 path never entered rename");
+            assert!(
+                browser.tab().renaming.is_some(),
+                "F2 path never entered rename"
+            );
             // the name opens selected (typing replaces it); end
             // collapses to the caret, then append a 2 and commit
             assert_eq!(browser.tab().rename_field.sel, Some((0, 9)));
@@ -2335,8 +2399,7 @@ mod browser_rename {
 
     #[test]
     fn rename_renders_its_box_in_icon_view() {
-        let dir =
-            std::env::temp_dir().join(format!("koguma-rename-icon-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("koguma-rename-icon-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("notes.txt"), "hello").unwrap();
 
@@ -2344,9 +2407,7 @@ mod browser_rename {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
-        let mut window = app.open_window(|window, cx| {
-            Browser::new(Some(dir.clone()), window, cx)
-        });
+        let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
         app.run_until_parked();
         window.update(|browser, _, cx| {
             browser.set_view_mode(ViewMode::Icons, cx);
@@ -2371,7 +2432,10 @@ mod browser_rename {
             browser.route_key(&key("enter"), cx);
         });
         app.run_until_parked();
-        assert!(dir.join("notes.txt2").exists(), "icon-view rename never committed");
+        assert!(
+            dir.join("notes.txt2").exists(),
+            "icon-view rename never committed"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

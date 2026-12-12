@@ -57,7 +57,12 @@ fn compositor() -> Option<String> {
     let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
     // join keeps an absolute WAYLAND_DISPLAY as it is
     let socket = std::fs::metadata(dir.join(std::env::var_os("WAYLAND_DISPLAY")?)).ok()?;
-    Some(format!("{}:{}.{}", socket.ino(), socket.mtime(), socket.mtime_nsec()))
+    Some(format!(
+        "{}:{}.{}",
+        socket.ino(),
+        socket.mtime(),
+        socket.mtime_nsec()
+    ))
 }
 
 /// Only a record that names another compositor is not this session's. When
@@ -105,7 +110,10 @@ mod tests {
         let path = std::env::temp_dir().join(format!("kuma-lock-record-{}", std::process::id()));
         write_to(&path, Some("12:34.5")).unwrap();
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "12:34.5");
-        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
         clear_at(&path);
         assert!(!path.exists());
         // one that is already gone is fine

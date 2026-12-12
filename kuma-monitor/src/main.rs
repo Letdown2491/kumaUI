@@ -3,7 +3,6 @@
 //! questions: is gpui's list fast enough at a 1s tick, does the niri
 //! join hold, and does the owner want it in the dock a week later.
 
-
 use gpui::App;
 use gpui_platform::application;
 
@@ -39,17 +38,17 @@ fn main() {
             ) else {
                 return;
             };
-        cx.activate(true);
+            cx.activate(true);
 
-        if let Some(listener) = listener {
-            // every later launch pokes: the running window comes
-            // forward, no second Kamuy
-            kuma_platform::activation::pump(listener, cx, move |_, cx| {
-                let _ = handle.update(cx, |_, window, _| window.activate_window());
-                cx.activate(true);
-            });
-        }
-    });
+            if let Some(listener) = listener {
+                // every later launch pokes: the running window comes
+                // forward, no second Kamuy
+                kuma_platform::activation::pump(listener, cx, move |_, cx| {
+                    let _ = handle.update(cx, |_, window, _| window.activate_window());
+                    cx.activate(true);
+                });
+            }
+        });
 }
 
 #[cfg(test)]

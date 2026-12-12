@@ -12,8 +12,7 @@ const LAYOUTS: &str = "/usr/share/X11/xkb/rules/evdev.xml";
 pub fn codes(names: &[String]) -> Vec<String> {
     // read once, the first time there is more than one layout
     static KNOWN: OnceLock<HashMap<String, String>> = OnceLock::new();
-    let known =
-        KNOWN.get_or_init(|| parse(&std::fs::read_to_string(LAYOUTS).unwrap_or_default()));
+    let known = KNOWN.get_or_init(|| parse(&std::fs::read_to_string(LAYOUTS).unwrap_or_default()));
     codes_from(names, known)
 }
 
@@ -52,7 +51,9 @@ fn parse(list: &str) -> HashMap<String, String> {
             let code = tag(item, "shortDescription");
             layout_code = layout_code.or(code);
             if let (Some(name), Some(code)) = (tag(item, "description"), code.or(layout_code)) {
-                known.entry(name.to_string()).or_insert_with(|| code.to_string());
+                known
+                    .entry(name.to_string())
+                    .or_insert_with(|| code.to_string());
             }
         }
     }
@@ -61,7 +62,8 @@ fn parse(list: &str) -> HashMap<String, String> {
 
 fn tag<'a>(text: &'a str, name: &str) -> Option<&'a str> {
     let (_, rest) = text.split_once(&format!("<{name}>"))?;
-    rest.split_once(&format!("</{name}>")).map(|(value, _)| value)
+    rest.split_once(&format!("</{name}>"))
+        .map(|(value, _)| value)
 }
 
 #[cfg(test)]

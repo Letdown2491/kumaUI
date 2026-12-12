@@ -285,7 +285,12 @@ mod tests {
     #[test]
     fn a_headset_reads_whole() {
         let mut objects = Objects::new();
-        add(&mut objects, "/org/bluez/hci0", ADAPTER, &[("Powered", true.into())]);
+        add(
+            &mut objects,
+            "/org/bluez/hci0",
+            ADAPTER,
+            &[("Powered", true.into())],
+        );
         let path = "/org/bluez/hci0/dev_AA";
         add_device(&mut objects, path, "AA", "Headset", true);
         add(&mut objects, path, BATTERY, &[("Percentage", 80u8.into())]);
@@ -315,8 +320,19 @@ mod tests {
     #[test]
     fn a_radio_that_is_off_lists_nothing() {
         let mut objects = Objects::new();
-        add(&mut objects, "/org/bluez/hci0", ADAPTER, &[("Powered", false.into())]);
-        add_device(&mut objects, "/org/bluez/hci0/dev_AA", "AA", "Headset", false);
+        add(
+            &mut objects,
+            "/org/bluez/hci0",
+            ADAPTER,
+            &[("Powered", false.into())],
+        );
+        add_device(
+            &mut objects,
+            "/org/bluez/hci0/dev_AA",
+            "AA",
+            "Headset",
+            false,
+        );
         assert_eq!(
             bluetooth_state(&objects),
             Some(BluetoothState {
@@ -334,7 +350,13 @@ mod tests {
         for (adapter, powered) in [("hci0", true), ("hci1", false), ("hci01", true)] {
             let path = format!("/org/bluez/{adapter}");
             add(&mut objects, &path, ADAPTER, &[("Powered", powered.into())]);
-            add_device(&mut objects, &format!("{path}/dev_X"), adapter, adapter, false);
+            add_device(
+                &mut objects,
+                &format!("{path}/dev_X"),
+                adapter,
+                adapter,
+                false,
+            );
         }
         let state = bluetooth_state(&objects).unwrap();
         assert!(state.enabled);
@@ -345,13 +367,24 @@ mod tests {
     #[test]
     fn connected_devices_lead_and_ties_hold_still() {
         let mut objects = Objects::new();
-        add(&mut objects, "/org/bluez/hci0", ADAPTER, &[("Powered", true.into())]);
+        add(
+            &mut objects,
+            "/org/bluez/hci0",
+            ADAPTER,
+            &[("Powered", true.into())],
+        );
         for (mac, alias, on) in [
             ("C", "mouse", false),
             ("B", "Mouse", false),
             ("A", "zebra", true),
         ] {
-            add_device(&mut objects, &format!("/org/bluez/hci0/dev_{mac}"), mac, alias, on);
+            add_device(
+                &mut objects,
+                &format!("/org/bluez/hci0/dev_{mac}"),
+                mac,
+                alias,
+                on,
+            );
         }
         let state = bluetooth_state(&objects).unwrap();
         let order: Vec<&str> = state.devices.iter().map(|d| d.mac.as_str()).collect();
@@ -361,7 +394,12 @@ mod tests {
     #[test]
     fn missing_and_mistyped_properties_fall_back() {
         let mut objects = Objects::new();
-        add(&mut objects, "/org/bluez/hci0", ADAPTER, &[("Powered", true.into())]);
+        add(
+            &mut objects,
+            "/org/bluez/hci0",
+            ADAPTER,
+            &[("Powered", true.into())],
+        );
         let path = "/org/bluez/hci0/dev_AA";
         add(
             &mut objects,
@@ -369,9 +407,19 @@ mod tests {
             DEVICE,
             &[("Address", "AA".into()), ("Connected", "yes".into())],
         );
-        add(&mut objects, path, BATTERY, &[("Percentage", "full".into())]);
+        add(
+            &mut objects,
+            path,
+            BATTERY,
+            &[("Percentage", "full".into())],
+        );
         // a device with no address cannot be acted on
-        add(&mut objects, "/org/bluez/hci0/dev_BB", DEVICE, &[("Alias", "Ghost".into())]);
+        add(
+            &mut objects,
+            "/org/bluez/hci0/dev_BB",
+            DEVICE,
+            &[("Alias", "Ghost".into())],
+        );
         let state = bluetooth_state(&objects).unwrap();
         assert_eq!(state.devices.len(), 1);
         assert_eq!(state.devices[0].alias, "AA");

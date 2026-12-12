@@ -326,10 +326,12 @@ pub enum Applied {
 pub fn apply(output: &str, pin: &Pin) -> Result<Applied> {
     let request = json!({"Output": {"output": output, "action": output_action(pin)}});
     let reply = crate::niri::request(request)?;
-    Ok(match reply.get("OutputConfigChanged").and_then(Value::as_str) {
-        Some("OutputWasMissing") => Applied::OutputMissing,
-        _ => Applied::Yes,
-    })
+    Ok(
+        match reply.get("OutputConfigChanged").and_then(Value::as_str) {
+            Some("OutputWasMissing") => Applied::OutputMissing,
+            _ => Applied::Yes,
+        },
+    )
 }
 
 fn output_action(pin: &Pin) -> Value {
@@ -413,7 +415,9 @@ struct OutputBlock {
 /// The store file: niri's local.kdl, an include the baked /etc config
 /// carries last, so these blocks win over everything the image ships.
 fn store_path() -> PathBuf {
-    kuma_platform::xdg::config_dir().join("niri").join("local.kdl")
+    kuma_platform::xdg::config_dir()
+        .join("niri")
+        .join("local.kdl")
 }
 
 /// Read the store. A missing file is an empty store (the include is
@@ -427,7 +431,9 @@ static STORE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 fn store_lock() -> std::sync::MutexGuard<'static, ()> {
     // nothing is left half-done under the lock: a panic in one writer
     // leaves the file as the atomic rename left it
-    STORE_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    STORE_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 fn load_store() -> Result<Vec<OutputBlock>> {
@@ -559,9 +565,7 @@ fn upsert(blocks: &mut Vec<OutputBlock>, name: &str, pin: &Pin) {
     match pin {
         Pin::Off(value) => block.off = *value,
         Pin::Scale(value) => block.scale = *value,
-        Pin::Transform(value) => {
-            block.transform = (*value != Transform::Normal).then_some(*value)
-        }
+        Pin::Transform(value) => block.transform = (*value != Transform::Normal).then_some(*value),
         Pin::Position(value) => block.position = *value,
         Pin::Mode(value) => block.mode = *value,
         Pin::Vrr(value) => {
@@ -638,17 +642,14 @@ fn parse_store(text: &str) -> Result<Vec<OutputBlock>> {
                             .ok_or_else(|| fail("unknown node in output block"))?;
                         match node {
                             "scale" => {
-                                let scale: f64 = rest
-                                    .parse()
-                                    .map_err(|_| fail("bad scale"))?;
+                                let scale: f64 = rest.parse().map_err(|_| fail("bad scale"))?;
                                 if !(0.0..=10.0).contains(&scale) {
                                     return Err(fail("scale out of range"));
                                 }
                                 block.scale = Some(scale);
                             }
                             "transform" => {
-                                let name =
-                                    quoted(rest).ok_or_else(|| fail("bad transform"))?;
+                                let name = quoted(rest).ok_or_else(|| fail("bad transform"))?;
                                 block.transform = Some(
                                     Transform::from_kdl_name(name)
                                         .ok_or_else(|| fail("bad transform"))?,
@@ -656,10 +657,8 @@ fn parse_store(text: &str) -> Result<Vec<OutputBlock>> {
                             }
                             "mode" => {
                                 let spec = quoted(rest).ok_or_else(|| fail("bad mode"))?;
-                                block.mode = Some(
-                                    parse_mode_string(spec)
-                                        .ok_or_else(|| fail("bad mode"))?,
-                                );
+                                block.mode =
+                                    Some(parse_mode_string(spec).ok_or_else(|| fail("bad mode"))?);
                             }
                             "position" => {
                                 block.position = Some(parse_position(rest)?);
@@ -703,7 +702,10 @@ fn parse_store(text: &str) -> Result<Vec<OutputBlock>> {
         bail!("local.kdl ended inside an output block");
     }
     if let Some((opening, _)) = fixed {
-        bail!("local.kdl ended inside a {} block", opening.trim_end_matches(" {"));
+        bail!(
+            "local.kdl ended inside a {} block",
+            opening.trim_end_matches(" {")
+        );
     }
     Ok(blocks)
 }
@@ -791,10 +793,7 @@ fn block_text(block: &OutputBlock) -> String {
         out.push_str(&format!("    scale {}\n", fmt_f64(scale)));
     }
     if let Some(transform) = block.transform {
-        out.push_str(&format!(
-            "    transform \"{}\"\n",
-            transform.kdl_name()
-        ));
+        out.push_str(&format!("    transform \"{}\"\n", transform.kdl_name()));
     }
     if let Some((x, y)) = block.position {
         out.push_str(&format!("    position x={x} y={y}\n"));
@@ -861,7 +860,9 @@ fn fixed_interior(opening: &str) -> Vec<String> {
         .map_or("", |(_, text)| *text);
     text.lines()
         .map(|line| line.trim().to_string())
-        .filter(|line| !line.is_empty() && !line.starts_with("//") && line != opening && line != "}")
+        .filter(|line| {
+            !line.is_empty() && !line.starts_with("//") && line != opening && line != "}"
+        })
         .collect()
 }
 
@@ -898,8 +899,7 @@ fn serialize_store(blocks: &[OutputBlock]) -> String {
 fn write_store(blocks: &[OutputBlock]) -> Result<()> {
     let path = store_path();
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)
-            .with_context(|| format!("cannot create {}", dir.display()))?;
+        std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     }
     kuma_platform::files::write_atomic(&path, serialize_store(blocks).as_bytes())
         .with_context(|| format!("cannot write {}", path.display()))?;
@@ -955,7 +955,10 @@ mod tests {
                 Pin::Off(false),
             ]
         );
-        assert!(block("DP-2").pins().is_empty(), "nothing saved is nothing to reset");
+        assert!(
+            block("DP-2").pins().is_empty(),
+            "nothing saved is nothing to reset"
+        );
     }
 
     #[test]
@@ -986,10 +989,17 @@ mod tests {
         assert_eq!(blocks.len(), 1);
         let written = serialize_store(&blocks);
         assert!(written.contains("recent-windows {\n    off\n}"));
-        assert!(written.contains("Alt+Tab { spawn \"kuma-shell\" \"msg\" \"switcher\" \"next\"; }"));
+        assert!(
+            written.contains("Alt+Tab { spawn \"kuma-shell\" \"msg\" \"switcher\" \"next\"; }")
+        );
         assert_eq!(parse_store(&written).unwrap(), blocks, "it reads back");
         let edited = written.replace("\"next\"", "\"launcher-toggle\"");
-        assert!(parse_store(&edited).unwrap_err().to_string().contains("binds"));
+        assert!(
+            parse_store(&edited)
+                .unwrap_err()
+                .to_string()
+                .contains("binds")
+        );
     }
 
     #[test]
@@ -1044,10 +1054,9 @@ mod tests {
 
     #[test]
     fn parse_accepts_comments_and_blank_lines() {
-        let parsed = parse_store(
-            "// hand note\n\noutput \"DP-1\" {\n    // why not\n    scale 2\n}\n",
-        )
-        .unwrap();
+        let parsed =
+            parse_store("// hand note\n\noutput \"DP-1\" {\n    // why not\n    scale 2\n}\n")
+                .unwrap();
         assert_eq!(parsed.len(), 1);
         assert_eq!(parsed[0].scale, Some(2.));
     }
@@ -1074,7 +1083,11 @@ mod tests {
     #[test]
     fn pins_merge_field_level() {
         let mut blocks = vec![block("DP-1")];
-        upsert(&mut blocks, "DP-1", &Pin::Mode(Some(spec(3440, 1440, Some(165004)))));
+        upsert(
+            &mut blocks,
+            "DP-1",
+            &Pin::Mode(Some(spec(3440, 1440, Some(165004)))),
+        );
         upsert(&mut blocks, "DP-1", &Pin::Scale(Some(1.25)));
         let text = serialize_store(&blocks);
         assert!(text.contains("mode \"3440x1440@165.004\""));
@@ -1113,8 +1126,14 @@ mod tests {
 
     #[test]
     fn mode_strings_round_trip_through_niris_parser_shape() {
-        assert_eq!(mode_string(&spec(3440, 1440, Some(165004))), "3440x1440@165.004");
-        assert_eq!(mode_string(&spec(3440, 1440, Some(144000))), "3440x1440@144");
+        assert_eq!(
+            mode_string(&spec(3440, 1440, Some(165004))),
+            "3440x1440@165.004"
+        );
+        assert_eq!(
+            mode_string(&spec(3440, 1440, Some(144000))),
+            "3440x1440@144"
+        );
         assert_eq!(mode_string(&spec(1920, 1080, None)), "1920x1080");
         assert_eq!(
             parse_mode_string("2560x1600@165.004"),
@@ -1234,7 +1253,10 @@ mod tests {
         block.vrr_on_demand = true;
         block.transform = Some(Transform::Rotate90);
         let saved = block.saved();
-        assert_eq!((saved.vrr, saved.transform), (Some(true), Transform::Rotate90));
+        assert_eq!(
+            (saved.vrr, saved.transform),
+            (Some(true), Transform::Rotate90)
+        );
     }
 
     #[test]
@@ -1285,10 +1307,7 @@ mod tests {
         }];
         output.current_mode = Some(0);
         output.scale = 1.25;
-        assert_eq!(
-            output.state_line(),
-            "3440x1440 @ 165.004 Hz, scale 1.25"
-        );
+        assert_eq!(output.state_line(), "3440x1440 @ 165.004 Hz, scale 1.25");
         output.transform = Transform::Rotate90;
         assert!(output.state_line().contains("rotated"));
         output.vrr_enabled = true;

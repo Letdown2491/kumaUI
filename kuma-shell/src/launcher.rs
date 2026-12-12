@@ -39,7 +39,8 @@ fn scan_apps() -> Vec<AppEntry> {
     // volume panel's per-app rows, so all three honor the show-in pair.
     // The walk and parse are the platform's; what stays here is the
     // usage bookkeeping and the dedupe (most-used entry per name wins).
-    let desktop = std::env::var("XDG_CURRENT_DESKTOP").ok()
+    let desktop = std::env::var("XDG_CURRENT_DESKTOP")
+        .ok()
         .filter(|name| !name.is_empty());
     let usage = load_usage();
     let mut apps = Vec::new();
@@ -178,7 +179,9 @@ fn record_usage(desktop_path: &str) {
 /// helper; the real path is `load_apps`'s `From` conversion.
 #[cfg(test)]
 fn parse_desktop_entry(text: &str, desktop: Option<&str>) -> Option<AppEntry> {
-    Some(AppEntry::from(kuma_platform::desktop::parse_entry(text, desktop)?))
+    Some(AppEntry::from(kuma_platform::desktop::parse_entry(
+        text, desktop,
+    )?))
 }
 
 /// An Exec line without its field codes: no path ever substitutes.
@@ -263,7 +266,10 @@ fn calc_result(query: &str) -> Option<String> {
     if !tokens.iter().any(|token| matches!(token, Token::Op(_))) {
         return None;
     }
-    let mut parser = Parser { tokens, position: 0 };
+    let mut parser = Parser {
+        tokens,
+        position: 0,
+    };
     let value = parser.expression(0)?;
     if parser.position != parser.tokens.len() {
         // the parse stopped short of the end ("2 3", "2+2("), so the
@@ -544,7 +550,13 @@ fn scope_name(exec: &str, pid: u32) -> String {
     let basename = first.rsplit('/').next().unwrap_or(first);
     let prog: String = basename
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '-' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' {
+                c
+            } else {
+                '-'
+            }
+        })
         .collect();
     format!("app-kuma-shell-{prog}-{pid}.scope")
 }
@@ -618,8 +630,12 @@ fn filtered_indices(apps: &[AppEntry], query: &str) -> Vec<usize> {
         })
         .collect();
     scored.sort_by(|a, b| {
-        b.0.cmp(&a.0)
-            .then_with(|| apps[a.1].name.to_lowercase().cmp(&apps[b.1].name.to_lowercase()))
+        b.0.cmp(&a.0).then_with(|| {
+            apps[a.1]
+                .name
+                .to_lowercase()
+                .cmp(&apps[b.1].name.to_lowercase())
+        })
     });
     scored.into_iter().map(|(_, index)| index).collect()
 }
@@ -687,13 +703,17 @@ impl LauncherView {
             // the desktop scan is a readdir over several trees plus a
             // read of every .desktop file: it belongs off the open
             // path, and the grid paints empty for the frames it takes
-            let (apps, installed) =
-                cx.background_spawn(async move { load_apps_and_ids() }).await;
+            let (apps, installed) = cx
+                .background_spawn(async move { load_apps_and_ids() })
+                .await;
             let Ok(icon_keys) = this.update(cx, |this, cx| {
                 this.apps = apps;
                 this.installed = installed;
                 cx.notify();
-                this.apps.iter().map(|app| app.icon.clone()).collect::<Vec<String>>()
+                this.apps
+                    .iter()
+                    .map(|app| app.icon.clone())
+                    .collect::<Vec<String>>()
             }) else {
                 return;
             };
@@ -744,7 +764,9 @@ impl LauncherView {
         let (app_index, at) = self.menu?;
         let app = self.apps.get(app_index)?;
         let shown = self.settings.read(cx).dock.shown_pins_with(|id| {
-            self.installed.iter().any(|known| known.eq_ignore_ascii_case(id))
+            self.installed
+                .iter()
+                .any(|known| known.eq_ignore_ascii_case(id))
         });
         let pinned = crate::settings::pin_index(&shown, &app.id).is_some();
         let id = app.id.clone();
@@ -752,7 +774,9 @@ impl LauncherView {
         let bounds = self.bounds.get();
         let height = 2. * (kit::MENU_ROW + kit::MENU_PADDING);
         let inside = |at: gpui::Pixels, room: gpui::Pixels, size: f32| {
-            f32::from(at).min(f32::from(room) - size - design::SPACE_SM).max(design::SPACE_SM)
+            f32::from(at)
+                .min(f32::from(room) - size - design::SPACE_SM)
+                .max(design::SPACE_SM)
         };
         let left = inside(at.x - bounds.origin.x, bounds.size.width, ROW_MENU_WIDTH);
         let top = inside(at.y - bounds.origin.y, bounds.size.height, height);
@@ -773,17 +797,23 @@ impl LauncherView {
             .shadow_lg()
             .occlude()
             .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .child(kit::menu_row("launcher-menu-open", "Open").on_click(cx.listener(
-                move |this, _, _, cx| {
-                    this.menu = None;
-                    this.launch_at(app_index, cx);
-                    cx.notify();
-                },
-            )))
+            .child(
+                kit::menu_row("launcher-menu-open", "Open").on_click(cx.listener(
+                    move |this, _, _, cx| {
+                        this.menu = None;
+                        this.launch_at(app_index, cx);
+                        cx.notify();
+                    },
+                )),
+            )
             .child(
                 kit::menu_row(
                     "launcher-menu-pin",
-                    if pinned { "Unpin from dock" } else { "Pin to dock" },
+                    if pinned {
+                        "Unpin from dock"
+                    } else {
+                        "Pin to dock"
+                    },
                 )
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.menu = None;
@@ -979,16 +1009,14 @@ impl Render for LauncherView {
                     position += 1;
                     // the pointer and the keyboard share one selection:
                     // hovering a row moves the selection to it
-                    let hover = cx.listener(
-                        move |this: &mut Self, _: &gpui::MouseMoveEvent, _, cx| {
+                    let hover =
+                        cx.listener(move |this: &mut Self, _: &gpui::MouseMoveEvent, _, cx| {
                             if this.selected != at {
                                 this.selected = at;
                                 cx.notify();
                             }
-                        },
-                    );
-                    calc_row(self.query.clone(), result, at == selected, hover)
-                        .into_any_element()
+                        });
+                    calc_row(self.query.clone(), result, at == selected, hover).into_any_element()
                 }
                 LauncherItem::Row(app_index) => {
                     let at = position;
@@ -997,14 +1025,13 @@ impl Render for LauncherView {
                     let icon = self.icons.get(&app.icon).cloned().flatten();
                     // the pointer and the keyboard share one selection:
                     // hovering a row moves the selection to it
-                    let hover = cx.listener(
-                        move |this: &mut Self, _: &gpui::MouseMoveEvent, _, cx| {
+                    let hover =
+                        cx.listener(move |this: &mut Self, _: &gpui::MouseMoveEvent, _, cx| {
                             if this.selected != at {
                                 this.selected = at;
                                 cx.notify();
                             }
-                        },
-                    );
+                        });
                     let menu = cx.listener(
                         move |this: &mut Self, event: &gpui::MouseDownEvent, _, cx| {
                             this.menu = Some((app_index, event.position));
@@ -1089,7 +1116,10 @@ impl Render for LauncherView {
                                         div()
                                             .whitespace_nowrap()
                                             .text_color(rgb(crate::theme::current().text))
-                                            .child(crate::typing::text(query.clone(), query_selected)),
+                                            .child(crate::typing::text(
+                                                query.clone(),
+                                                query_selected,
+                                            )),
                                     )
                                 })
                                 .child(
@@ -1219,16 +1249,15 @@ fn app_row(
                             .w(px(22.))
                             .h(px(22.)),
                     ),
-                    IconImage::Svg(bytes) => el.child(
-                        gpui::svg()
-                            .data(&bytes)
-                            .size(px(18.))
-                            .text_color(rgb(if is_selected {
+                    IconImage::Svg(bytes) => {
+                        el.child(gpui::svg().data(&bytes).size(px(18.)).text_color(rgb(
+                            if is_selected {
                                 crate::theme::current().accent
                             } else {
                                 crate::theme::current().text
-                            })),
-                    ),
+                            },
+                        )))
+                    }
                 })
                 .when_none(&icon, |el| {
                     el.text_size(px(design::TEXT_BODY))
@@ -1329,20 +1358,16 @@ fn calc_row(
         .child(
             // the glyph sits directly on the row, tinting accent when
             // the row is selected, like the app rows' icons
-            div()
-                .w(px(24.))
-                .flex()
-                .justify_center()
-                .child(
-                    gpui::svg()
-                        .path("icons/calc.svg")
-                        .size(px(18.))
-                        .text_color(rgb(if is_selected {
-                            crate::theme::current().accent
-                        } else {
-                            crate::theme::current().text
-                        })),
-                ),
+            div().w(px(24.)).flex().justify_center().child(
+                gpui::svg()
+                    .path("icons/calc.svg")
+                    .size(px(18.))
+                    .text_color(rgb(if is_selected {
+                        crate::theme::current().accent
+                    } else {
+                        crate::theme::current().text
+                    })),
+            ),
         )
         .child(
             div()
@@ -1467,33 +1492,41 @@ mod tests {
         // the live find: blueman-adapters gates itself to XFCE;MATE
         let text = "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=XFCE;MATE;\n";
         assert!(parse_desktop_entry(text, Some("niri")).is_none());
-        assert!(parse_desktop_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=niri\n",
-            Some("niri"),
-        )
-        .is_some());
+        assert!(
+            parse_desktop_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=niri\n",
+                Some("niri"),
+            )
+            .is_some()
+        );
         // no gating keys at all: the common case, shown on any desktop
         assert!(parse_desktop_entry("[Desktop Entry]\nName=X\nExec=x\n", Some("niri")).is_some());
         // case-sensitive, like g_str_equal: no folding
-        assert!(parse_desktop_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=NIRI\n",
-            Some("niri"),
-        )
-        .is_none());
+        assert!(
+            parse_desktop_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=NIRI\n",
+                Some("niri"),
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn desktop_entry_not_show_in_hides() {
-        assert!(parse_desktop_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nNotShowIn=niri\n",
-            Some("niri"),
-        )
-        .is_none());
-        assert!(parse_desktop_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nNotShowIn=GNOME\n",
-            Some("niri"),
-        )
-        .is_some());
+        assert!(
+            parse_desktop_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nNotShowIn=niri\n",
+                Some("niri"),
+            )
+            .is_none()
+        );
+        assert!(
+            parse_desktop_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nNotShowIn=GNOME\n",
+                Some("niri"),
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -1501,48 +1534,60 @@ mod tests {
         // glib consults OnlyShowIn before NotShowIn per stacked value, so a
         // value both keys share shows the entry; pinned because we claim
         // exact glib behavior
-        assert!(parse_desktop_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=niri\nNotShowIn=niri\n",
-            Some("niri"),
-        )
-        .is_some());
+        assert!(
+            parse_desktop_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=niri\nNotShowIn=niri\n",
+                Some("niri"),
+            )
+            .is_some()
+        );
         // stacked values: any OnlyShowIn match shows, any NotShowIn match hides
-        assert!(parse_desktop_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=niri\n",
-            Some("xfce:niri"),
-        )
-        .is_some());
-        assert!(parse_desktop_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nNotShowIn=xfce\n",
-            Some("xfce:niri"),
-        )
-        .is_none());
+        assert!(
+            parse_desktop_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=niri\n",
+                Some("xfce:niri"),
+            )
+            .is_some()
+        );
+        assert!(
+            parse_desktop_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nNotShowIn=xfce\n",
+                Some("xfce:niri"),
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn desktop_entry_no_display_wins_over_show_in() {
-        assert!(parse_desktop_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nNoDisplay=true\nOnlyShowIn=niri\n",
-            Some("niri"),
-        )
-        .is_none());
+        assert!(
+            parse_desktop_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nNoDisplay=true\nOnlyShowIn=niri\n",
+                Some("niri"),
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn desktop_entry_hides_hidden() {
         // Hidden=true means the user deleted the entry; same arm as NoDisplay
-        assert!(parse_desktop_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nHidden=true\nOnlyShowIn=niri\n",
-            Some("niri"),
-        )
-        .is_none());
+        assert!(
+            parse_desktop_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nHidden=true\nOnlyShowIn=niri\n",
+                Some("niri"),
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn desktop_entry_gated_entry_hides_without_a_desktop() {
         // glib's tail: only_show_in != NULL with no desktop means hidden
-        assert!(parse_desktop_entry("[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=XFCE\n", None)
-            .is_none());
+        assert!(
+            parse_desktop_entry("[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=XFCE\n", None)
+                .is_none()
+        );
         assert!(parse_desktop_entry("[Desktop Entry]\nName=X\nExec=x\n", None).is_some());
     }
 
@@ -1598,8 +1643,11 @@ mod tests {
     fn entry(name: &str, usage: u64) -> AppEntry {
         AppEntry {
             usage,
-            ..parse_desktop_entry(&format!("[Desktop Entry]\nName={name}\nExec={name}\n"), None)
-                .unwrap()
+            ..parse_desktop_entry(
+                &format!("[Desktop Entry]\nName={name}\nExec={name}\n"),
+                None,
+            )
+            .unwrap()
         }
     }
 
@@ -1623,10 +1671,7 @@ mod tests {
             ]
         );
         // the catalog skips the pinned apps, so nothing repeats
-        assert_eq!(
-            items[4..],
-            [LauncherItem::Row(2), LauncherItem::Row(3)]
-        );
+        assert_eq!(items[4..], [LauncherItem::Row(2), LauncherItem::Row(3)]);
     }
 
     #[test]
@@ -1645,10 +1690,7 @@ mod tests {
     #[test]
     fn a_query_flattens_the_sections_away() {
         let apps = vec![entry("Files", 5), entry("Terminal", 0)];
-        assert_eq!(
-            sectioned_items(&apps, "fil"),
-            [LauncherItem::Row(0)]
-        );
+        assert_eq!(sectioned_items(&apps, "fil"), [LauncherItem::Row(0)]);
     }
 
     #[test]
@@ -1709,8 +1751,10 @@ mod tests {
     #[test]
     fn calc_never_appears_without_a_query() {
         let apps = vec![entry("Files", 0)];
-        assert!(!sectioned_items(&apps, "")
-            .iter()
-            .any(|item| matches!(item, LauncherItem::Calc(_))));
+        assert!(
+            !sectioned_items(&apps, "")
+                .iter()
+                .any(|item| matches!(item, LauncherItem::Calc(_)))
+        );
     }
 }

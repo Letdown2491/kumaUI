@@ -114,11 +114,7 @@ pub fn palette_text(theme: &Theme) -> String {
     // alpha carriers (panel_bg, divider_soft) fold down to plain RGB:
     // the file is a handshake for opaque-surface consumers
     let rgb = |value: u32| {
-        if value > 0xFFFFFF {
-            value >> 8
-        } else {
-            value
-        }
+        if value > 0xFFFFFF { value >> 8 } else { value }
     };
     let mut out = String::new();
     for (key, value) in [
@@ -151,11 +147,7 @@ mod tests {
         let theme = Theme::default();
         let palette = kuma_platform::palette::Palette::default();
         let fold = |value: u32| {
-            if value > 0xFFFFFF {
-                value >> 8
-            } else {
-                value
-            }
+            if value > 0xFFFFFF { value >> 8 } else { value }
         };
         assert_eq!(fold(theme.panel_bg), palette.panel_bg);
         assert_eq!(theme.surface, palette.surface);
@@ -193,4 +185,3 @@ mod tests {
         }
     }
 }
-

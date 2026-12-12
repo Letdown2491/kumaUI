@@ -101,8 +101,12 @@ pub(super) fn kind_of_mime(mime: &str) -> &'static str {
         Some(("audio", _)) => "audio",
         Some(("application", _)) => match mime {
             "application/pdf" => "pdf",
-            "application/zip" | "application/x-tar" | "application/gzip"
-            | "application/x-bzip2" | "application/x-xz" | "application/x-7z-compressed"
+            "application/zip"
+            | "application/x-tar"
+            | "application/gzip"
+            | "application/x-bzip2"
+            | "application/x-xz"
+            | "application/x-7z-compressed"
             | "application/vnd.rar" => "archive",
             "application/json" | "application/toml" | "application/yaml" | "application/xml" => {
                 "config"
@@ -182,9 +186,7 @@ pub(super) fn sniff_mime(path: &Path) -> Option<&'static str> {
         Some("application/x-7z-compressed")
     } else if b.starts_with(b"Rar!\x1a\x07") {
         Some("application/vnd.rar")
-    } else if b.starts_with(b"ID3")
-        || (b.len() >= 2 && b[0] == 0xff && (b[1] & 0xe0) == 0xe0)
-    {
+    } else if b.starts_with(b"ID3") || (b.len() >= 2 && b[0] == 0xff && (b[1] & 0xe0) == 0xe0) {
         Some("audio/mpeg")
     } else if b.starts_with(b"fLaC") {
         Some("audio/flac")
@@ -206,8 +208,12 @@ pub(super) fn icon_for_mime(mime: &str) -> &'static str {
         Some(("text", _)) => "icons/file_text_filled.svg",
         Some(("application", _)) => match mime {
             "application/pdf" => "icons/file_doc.svg",
-            "application/zip" | "application/x-tar" | "application/gzip"
-            | "application/x-bzip2" | "application/x-xz" | "application/x-7z-compressed"
+            "application/zip"
+            | "application/x-tar"
+            | "application/gzip"
+            | "application/x-bzip2"
+            | "application/x-xz"
+            | "application/x-7z-compressed"
             | "application/vnd.rar" => "icons/archive.svg",
             _ => "icons/file_generic.svg",
         },

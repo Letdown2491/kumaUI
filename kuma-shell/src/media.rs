@@ -142,7 +142,10 @@ impl Activity {
                 _ => {
                     self.clock += 1;
                     if status == Playback::Playing
-                        && self.picked.as_ref().is_some_and(|picked| *picked != player.owner)
+                        && self
+                            .picked
+                            .as_ref()
+                            .is_some_and(|picked| *picked != player.owner)
                     {
                         self.picked = None;
                     }
@@ -323,10 +326,16 @@ async fn watch(
 /// and so does a name changing hands.
 fn matters(change: &Message) -> bool {
     let header = change.header();
-    if header.member().is_none_or(|member| member.as_str() != "PropertiesChanged") {
+    if header
+        .member()
+        .is_none_or(|member| member.as_str() != "PropertiesChanged")
+    {
         return true;
     }
-    match change.body().deserialize::<(String, Properties, Vec<String>)>() {
+    match change
+        .body()
+        .deserialize::<(String, Properties, Vec<String>)>()
+    {
         Ok((_, changed, invalidated)) => changed
             .keys()
             .chain(&invalidated)
@@ -424,11 +433,7 @@ fn display_name(name: &str) -> Option<String> {
     (player != PROXY).then(|| player.to_string())
 }
 
-fn media_player(
-    owner: String,
-    player: String,
-    mut properties: Properties,
-) -> Option<MediaPlayer> {
+fn media_player(owner: String, player: String, mut properties: Properties) -> Option<MediaPlayer> {
     let status = properties
         .get("PlaybackStatus")
         .and_then(|value| value.downcast_ref::<&str>().ok())
@@ -655,7 +660,11 @@ mod tests {
         use Playback::{Paused, Playing, Stopped};
         let none = Activity::default();
         assert!(choose(&[], &none).is_none());
-        let players = [player("a", Stopped), player("b", Paused), player("c", Playing)];
+        let players = [
+            player("a", Stopped),
+            player("b", Paused),
+            player("c", Playing),
+        ];
         assert_eq!(chosen(&players, &none), "c");
         assert_eq!(chosen(&players[..2], &none), "b");
         // either order of the same two agrees
@@ -678,13 +687,25 @@ mod tests {
         // and so does stopping it
         assert_eq!(step(&[player("a", Paused), player("z", Stopped)]), "z");
         // a player opening paused takes nothing
-        let opened = [player("a", Paused), player("b", Paused), player("z", Stopped)];
+        let opened = [
+            player("a", Paused),
+            player("b", Paused),
+            player("z", Stopped),
+        ];
         assert_eq!(step(&opened), "z");
         // one that starts playing does
-        let started = [player("a", Paused), player("b", Playing), player("z", Stopped)];
+        let started = [
+            player("a", Paused),
+            player("b", Playing),
+            player("z", Stopped),
+        ];
         assert_eq!(step(&started), "b");
         // of two playing, the later start wins
-        let both = [player("a", Playing), player("b", Playing), player("z", Stopped)];
+        let both = [
+            player("a", Playing),
+            player("b", Playing),
+            player("z", Stopped),
+        ];
         assert_eq!(step(&both), "a");
         // and a track change on the other does not
         let mut moved = both.clone();
@@ -809,7 +830,10 @@ mod tests {
             Value::from(1_u32),
         ] {
             let player = build(
-                vec![("mpris:trackid", none), ("mpris:length", Value::from(0_i64))],
+                vec![
+                    ("mpris:trackid", none),
+                    ("mpris:length", Value::from(0_i64)),
+                ],
                 &[],
             );
             assert_eq!((player.track, player.length), (None, None));
@@ -841,10 +865,8 @@ mod tests {
         assert_eq!(media.artist, "");
 
         // no metadata is still a player; no status is not
-        let bare = Properties::from([(
-            "PlaybackStatus".to_string(),
-            owned(Value::from("Stopped")),
-        )]);
+        let bare =
+            Properties::from([("PlaybackStatus".to_string(), owned(Value::from("Stopped")))]);
         assert_eq!(state("vlc", bare).unwrap().title, "");
         assert!(state("vlc", Properties::new()).is_none());
     }

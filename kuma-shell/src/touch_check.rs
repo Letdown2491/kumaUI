@@ -54,7 +54,10 @@ pub(crate) fn start() -> std::io::Result<(Check, Stop)> {
 
 fn start_command(mut command: Command) -> std::io::Result<(Check, Stop)> {
     kuma_platform::process::standard_handles_only(&mut command);
-    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn()?;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()?;
     let stdin = child.stdin.take().expect("stdin is piped");
     Ok((Check(child), Stop(stdin)))
 }
@@ -85,7 +88,9 @@ impl Check {
             Some(Line::Verified) if exited => Ok(()),
             Some(Line::Rejected) => Err(AuthError::Rejected),
             Some(Line::Failed(text)) => Err(AuthError::Systemic(text)),
-            _ => Err(AuthError::Systemic("the fingerprint check stopped early".into())),
+            _ => Err(AuthError::Systemic(
+                "the fingerprint check stopped early".into(),
+            )),
         }
     }
 }
@@ -100,9 +105,10 @@ pub fn run_helper() -> i32 {
         }
     };
     std::thread::spawn(exit_with_the_shell);
-    let result = crate::lock::authenticate_fingerprint(&crate::fingerprint::current_user(), |text| {
-        say(&out, &Line::Note(text.to_string()));
-    });
+    let result =
+        crate::lock::authenticate_fingerprint(&crate::fingerprint::current_user(), |text| {
+            say(&out, &Line::Note(text.to_string()));
+        });
     let verified = result.is_ok();
     say(
         &out,
@@ -153,8 +159,8 @@ fn exit_with_the_shell() {
     loop {
         // SAFETY: one valid pollfd, for the length of the call
         let ready = unsafe { libc::poll(&mut stdin, 1, LIMIT_MS) };
-        let interrupted = ready < 0
-            && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
+        let interrupted =
+            ready < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
         if !interrupted {
             // SAFETY: ends the process without running exit handlers
             // under the thread that is still inside PAM
@@ -197,7 +203,10 @@ mod tests {
         ] {
             assert!(verdict(no).is_err(), "{no}");
         }
-        assert!(matches!(verdict(r#"echo '"Rejected"'; exit 1"#), Err(AuthError::Rejected)));
+        assert!(matches!(
+            verdict(r#"echo '"Rejected"'; exit 1"#),
+            Err(AuthError::Rejected)
+        ));
         assert!(matches!(
             verdict(r#"echo '{"Failed":"no service"}'; exit 1"#),
             Err(AuthError::Systemic(text)) if text == "no service"

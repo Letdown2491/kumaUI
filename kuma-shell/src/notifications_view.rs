@@ -6,11 +6,8 @@ use kuma_platform::design;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Context, Div, Entity, ImageSource, ObjectFit, Render, SharedString, Window,
-    WindowOptions, div, img,
-    layer_shell::Anchor,
-    prelude::*,
-    px, relative, rgb, rgba, size, svg,
+    Context, Div, Entity, ImageSource, ObjectFit, Render, SharedString, Window, WindowOptions, div,
+    img, layer_shell::Anchor, prelude::*, px, relative, rgb, rgba, size, svg,
 };
 
 use crate::dnd_options::{DndOptions, hours_label, quiet_hours};
@@ -345,7 +342,12 @@ impl Render for ToastView {
                         .rounded_full()
                         .bg(rgba(crate::theme::current().divider_soft))
                         .overflow_hidden()
-                        .child(div().h_full().w(relative(progress)).bg(rgb(crate::theme::current().accent))),
+                        .child(
+                            div()
+                                .h_full()
+                                .w(relative(progress))
+                                .bg(rgb(crate::theme::current().accent)),
+                        ),
                 )
             }));
 
@@ -560,7 +562,11 @@ impl NotificationsView {
             .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
             .child(
                 svg()
-                    .path(if dnd { "icons/bell-off.svg" } else { "icons/bell.svg" })
+                    .path(if dnd {
+                        "icons/bell-off.svg"
+                    } else {
+                        "icons/bell.svg"
+                    })
                     .size(px(16.))
                     .flex_none()
                     .text_color(rgb(theme.text)),
@@ -579,7 +585,11 @@ impl NotificationsView {
                             .child(format!("Quiet hours: {hours}"))
                     })),
             )
-            .child(div().pr(px(design::SPACE_SM)).child(crate::controls::toggle_switch(dnd)))
+            .child(
+                div()
+                    .pr(px(design::SPACE_SM))
+                    .child(crate::controls::toggle_switch(dnd)),
+            )
             .key_stop()
             .on_click(cx.listener(|this, _, _, cx| {
                 this.state.update(cx, |state, cx| state.toggle_dnd(cx));
@@ -600,7 +610,11 @@ impl NotificationsView {
             ))
             .child(
                 svg()
-                    .path(if open { "icons/arrow-up.svg" } else { "icons/arrow-down.svg" })
+                    .path(if open {
+                        "icons/arrow-up.svg"
+                    } else {
+                        "icons/arrow-down.svg"
+                    })
                     .size(px(16.))
                     .text_color(rgb(theme.text)),
             )
@@ -765,22 +779,19 @@ fn app_group(
                         )
                         .children(toggle),
                 )
-                .children(
-                    group.notifications[..shown]
-                        .iter()
-                        .enumerate()
-                        .map(|(at, notification)| {
-                            div()
-                                // the header has the first one's time
-                                .when(at > 0, |el| {
-                                    el.mt(px(design::SPACE_XS))
-                                        .pt(px(design::SPACE_XS))
-                                        .border_t_1()
-                                        .border_color(rgba(theme.divider_soft))
-                                })
-                                .child(notification_row(notification, at == 0, cx))
-                        }),
-                ),
+                .children(group.notifications[..shown].iter().enumerate().map(
+                    |(at, notification)| {
+                        div()
+                            // the header has the first one's time
+                            .when(at > 0, |el| {
+                                el.mt(px(design::SPACE_XS))
+                                    .pt(px(design::SPACE_XS))
+                                    .border_t_1()
+                                    .border_color(rgba(theme.divider_soft))
+                            })
+                            .child(notification_row(notification, at == 0, cx))
+                    },
+                )),
         )
 }
 
@@ -948,15 +959,25 @@ mod tests {
                     ("urgent", crate::theme::URGENT),
                 ] {
                     let ratio = contrast(color, bg);
-                    assert!(ratio >= MIN_CONTRAST, "{name}: {what} is {ratio:.2}:1 on a {on}");
+                    assert!(
+                        ratio >= MIN_CONTRAST,
+                        "{name}: {what} is {ratio:.2}:1 on a {on}"
+                    );
                 }
             }
         };
         check(&crate::theme::Theme::default(), "default");
         for hue in (0..360).step_by(10) {
             for s in [0.15, 0.4, 0.7, 1.0] {
-                let seed = crate::palette::Seed { h: hue as f32, s, l: 0.5 };
-                check(&crate::palette::generate(seed), &format!("hue {hue}, saturation {s}"));
+                let seed = crate::palette::Seed {
+                    h: hue as f32,
+                    s,
+                    l: 0.5,
+                };
+                check(
+                    &crate::palette::generate(seed),
+                    &format!("hue {hue}, saturation {s}"),
+                );
             }
         }
     }

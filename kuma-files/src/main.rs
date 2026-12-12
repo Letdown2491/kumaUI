@@ -8,11 +8,11 @@ use gpui_platform::application;
 mod browser;
 mod epub;
 mod icons;
-mod video;
-mod videopane;
 mod input;
 mod snapshots;
 mod theme;
+mod video;
+mod videopane;
 mod viewer;
 
 use browser::Browser;

@@ -115,12 +115,8 @@ impl Sampler {
         // prunes; unrefreshed cache entries would linger forever).
         let live = live_user_pids(self.uid);
         let mut update: Vec<Pid> = self.system.processes().keys().copied().collect();
-        let seen: std::collections::HashSet<u32> =
-            update.iter().map(|pid| pid.as_u32()).collect();
-        update.extend(
-            live.into_iter()
-                .filter(|pid| !seen.contains(&pid.as_u32())),
-        );
+        let seen: std::collections::HashSet<u32> = update.iter().map(|pid| pid.as_u32()).collect();
+        update.extend(live.into_iter().filter(|pid| !seen.contains(&pid.as_u32())));
         self.system
             .refresh_processes(ProcessesToUpdate::Some(&update), true);
 
@@ -197,7 +193,9 @@ fn page_size() -> u64 {
     *PAGE.get_or_init(|| {
         // the sysconf can in principle fail or return 0; either way
         // 4096 is the least-wrong constant
-        u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) }).unwrap_or(4096).max(1)
+        u64::try_from(unsafe { libc::sysconf(libc::_SC_PAGESIZE) })
+            .unwrap_or(4096)
+            .max(1)
     })
 }
 
@@ -393,8 +391,11 @@ pub(crate) fn sort_groups(groups: &mut [AppGroup], key: SortKey) {
     // built empty; sort on the first pid without indexing, so the
     // invariant breaking is a sort-order oddity, not a panic
     match key {
-        SortKey::Cpu => groups
-            .sort_by(|a, b| b.cpu.partial_cmp(&a.cpu).unwrap_or(std::cmp::Ordering::Equal)),
+        SortKey::Cpu => groups.sort_by(|a, b| {
+            b.cpu
+                .partial_cmp(&a.cpu)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        }),
         SortKey::Mem => groups.sort_by(|a, b| b.mem.cmp(&a.mem)),
         SortKey::Name => groups.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase())),
         SortKey::Pid => groups.sort_by_key(|group| group.members.first().map(|m| m.pid)),
@@ -491,7 +492,10 @@ mod tests {
         let rows = join(vec![raw(2298, "kuma-term"), raw(999, "bgd")], &windows);
         assert_eq!(rows.len(), 2);
         let joined = rows.iter().find(|r| r.pid == 2298).unwrap();
-        assert_eq!(joined.window.as_ref().unwrap().app_id.as_deref(), Some("kuma-term"));
+        assert_eq!(
+            joined.window.as_ref().unwrap().app_id.as_deref(),
+            Some("kuma-term")
+        );
         assert!(joined.window.as_ref().unwrap().focused);
         assert!(rows.iter().find(|r| r.pid == 999).unwrap().window.is_none());
     }
@@ -538,10 +542,17 @@ mod tests {
             &mut groups,
             vec![zen.clone(), helper, row(101, "zen", 3., 200)],
         );
-        assert_eq!(groups.len(), 1, "the app and its helpers must share a group");
+        assert_eq!(
+            groups.len(),
+            1,
+            "the app and its helpers must share a group"
+        );
         let group = &groups[0];
         assert_eq!(group.name, "zen");
-        assert_eq!(group.members.iter().map(|r| r.pid).collect::<Vec<_>>(), vec![100, 101, 102]);
+        assert_eq!(
+            group.members.iter().map(|r| r.pid).collect::<Vec<_>>(),
+            vec![100, 101, 102]
+        );
         assert_eq!(group.cpu, 9.);
         assert_eq!(group.mem, 600);
         assert_eq!(group.disk, 200);
@@ -579,7 +590,10 @@ mod tests {
     fn groups_keep_their_order_and_drop_the_dead() {
         let mut groups = Vec::new();
         merge_groups(&mut groups, vec![row(1, "a", 0., 0), row(2, "b", 0., 0)]);
-        assert_eq!(groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
+        assert_eq!(
+            groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+            vec!["a", "b"]
+        );
         merge_groups(
             &mut groups,
             vec![row(1, "a", 0., 0), row(2, "b", 0., 0), row(3, "c", 0., 0)],
@@ -609,13 +623,25 @@ mod tests {
             ],
         );
         sort_groups(&mut groups, SortKey::Cpu);
-        assert_eq!(groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["A", "c", "b"]);
+        assert_eq!(
+            groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+            vec!["A", "c", "b"]
+        );
         sort_groups(&mut groups, SortKey::Name);
-        assert_eq!(groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["A", "b", "c"]);
+        assert_eq!(
+            groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+            vec!["A", "b", "c"]
+        );
         sort_groups(&mut groups, SortKey::Mem);
-        assert_eq!(groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["A", "c", "b"]);
+        assert_eq!(
+            groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+            vec!["A", "c", "b"]
+        );
         sort_groups(&mut groups, SortKey::Pid);
-        assert_eq!(groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(), vec!["b", "A", "c"]);
+        assert_eq!(
+            groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
+            vec!["b", "A", "c"]
+        );
         // the arrow in the header announces each key's fixed direction
         assert!(SortKey::Cpu.sorts_down());
         assert!(SortKey::Mem.sorts_down());
@@ -642,9 +668,15 @@ mod tests {
         // lowercased; the view does it once per beat)
         assert_eq!(match_group(group, "ze"), Some(GroupHit::All));
         // a member's name
-        assert_eq!(match_group(group, "webkit"), Some(GroupHit::Members(vec![1])));
+        assert_eq!(
+            match_group(group, "webkit"),
+            Some(GroupHit::Members(vec![1]))
+        );
         // a pid prefix, digits only
-        assert_eq!(match_group(group, "10"), Some(GroupHit::Members(vec![0, 1, 2])));
+        assert_eq!(
+            match_group(group, "10"),
+            Some(GroupHit::Members(vec![0, 1, 2]))
+        );
         // nothing matches: hide
         assert_eq!(match_group(group, "firefox"), None);
         // an empty query is no filter at all

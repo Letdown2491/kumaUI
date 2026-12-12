@@ -68,20 +68,36 @@ impl TrayItem {
 
 /// state → dbus task
 enum TrayRequest {
-    Activate { service: String, x: i32, y: i32 },
-    SecondaryActivate { service: String, x: i32, y: i32 },
+    Activate {
+        service: String,
+        x: i32,
+        y: i32,
+    },
+    SecondaryActivate {
+        service: String,
+        x: i32,
+        y: i32,
+    },
     /// Fetch the item's menu tree and land it in the state: the menu
     /// panel's open request. The session id is the state's open counter:
     /// a stale panel close (the old menu's, arriving after the new
     /// open) retires nothing.
-    OpenMenu { service: String, session: u64 },
+    OpenMenu {
+        service: String,
+        session: u64,
+    },
     /// A menu entry was clicked: Event + AboutToShow (a true answer
     /// refetches the tree; toggles repaint without closing).
-    MenuEvent { service: String, id: i32 },
+    MenuEvent {
+        service: String,
+        id: i32,
+    },
     /// The menu panel closed: stop the menu's signal watcher, but only
     /// if this is still the newest menu (a stale close from the panel
     /// a newer open replaced does nothing).
-    MenuClosed { session: u64 },
+    MenuClosed {
+        session: u64,
+    },
 }
 
 /// dbus task → state: the snapshots, and the open menu's tree.
@@ -340,10 +356,10 @@ impl TrayState {
                     item.icon = pinned.clone();
                 }
                 _ => {
-                    if let Some((_, old)) = self.pixmap_rasters.insert(
-                        item.service.clone(),
-                        (item.pixmap_hash, item.icon.clone()),
-                    ) {
+                    if let Some((_, old)) = self
+                        .pixmap_rasters
+                        .insert(item.service.clone(), (item.pixmap_hash, item.icon.clone()))
+                    {
                         droplets.push(old);
                     }
                 }
@@ -488,7 +504,11 @@ fn best_pixmap(pixmaps: Vec<Pixmap>) -> Option<Pixmap> {
         })
         .min_by_key(|(width, height, _)| {
             let side = i64::from(*width.min(height));
-            if side >= wanted { (0, side) } else { (1, -side) }
+            if side >= wanted {
+                (0, side)
+            } else {
+                (1, -side)
+            }
         })
 }
 
@@ -670,10 +690,7 @@ fn pixmap_hash(pixmap: &Option<Pixmap>) -> u64 {
 /// tile per icon, however often the poll repaints); pixmap items convert
 /// fresh per poll, tagged with a content hash, and the state side pins the
 /// last render per item so the tile survives replacement (ADR-0016).
-fn resolve_icon(
-    icon_name: &str,
-    pixmap: Option<Pixmap>,
-) -> (Option<IconImage>, u64) {
+fn resolve_icon(icon_name: &str, pixmap: Option<Pixmap>) -> (Option<IconImage>, u64) {
     if !icon_name.is_empty()
         && let Some(icon) = imaging::resolve(icon_name, ICON_RESOLVE_SIZE)
     {
@@ -731,27 +748,24 @@ async fn run_tray(
     loop {
         // input (wake, request, or a bus departure), or the heartbeat;
         // None is the heartbeat's sentinel
-        let input = smol::future::or(
-            async { input_rx.recv().await.ok() },
-            async {
-                loop {
-                    let event = owners.next().await?;
-                    let args = event.args().ok()?;
-                    // an empty new owner is a departure; anything else
-                    // is a name changing hands, which the tray does
-                    // not care about
-                    let gone = {
-                        let new_owner: Option<zbus::names::UniqueName> = args.new_owner.into();
-                        new_owner
-                            .map(|owner| owner.as_str().is_empty())
-                            .unwrap_or(true)
-                    };
-                    if gone {
-                        return Some(TrayInput::Expired(args.name.to_string()));
-                    }
+        let input = smol::future::or(async { input_rx.recv().await.ok() }, async {
+            loop {
+                let event = owners.next().await?;
+                let args = event.args().ok()?;
+                // an empty new owner is a departure; anything else
+                // is a name changing hands, which the tray does
+                // not care about
+                let gone = {
+                    let new_owner: Option<zbus::names::UniqueName> = args.new_owner.into();
+                    new_owner
+                        .map(|owner| owner.as_str().is_empty())
+                        .unwrap_or(true)
+                };
+                if gone {
+                    return Some(TrayInput::Expired(args.name.to_string()));
                 }
-            },
-        );
+            }
+        });
         match smol::future::or(input, async {
             smol::Timer::after(HEARTBEAT).await;
             None
@@ -762,13 +776,18 @@ async fn run_tray(
                 reconcile(&connection, &registry, &items, &watched, &updates);
             }
             Some(TrayInput::Request(request)) => {
-                handle_request(&connection, &items, &menu_gen, &mut menu_session, request, &updates)
-                    .await;
+                handle_request(
+                    &connection,
+                    &items,
+                    &menu_gen,
+                    &mut menu_session,
+                    request,
+                    &updates,
+                )
+                .await;
             }
             Some(TrayInput::Expired(service)) => {
-                let registered = lock(&registry)
-                    .iter()
-                    .any(|row| row == &service);
+                let registered = lock(&registry).iter().any(|row| row == &service);
                 if registered {
                     forget_item(&service, &items, &registry, &watched, &updates);
                 }
@@ -789,10 +808,9 @@ fn reconcile(
 ) {
     let services = lock(registry).clone();
     for service in services {
-        let fresh = lock(watched)
-            .insert(service.clone());
+        let fresh = lock(watched).insert(service.clone());
         if fresh {
-                let task = watch_item(
+            let task = watch_item(
                 connection.clone(),
                 service,
                 items.clone(),
@@ -840,7 +858,11 @@ async fn watch_item(
         };
         if !matches!(
             member.as_str(),
-            "PropertiesChanged" | "NewTitle" | "NewIcon" | "NewAttentionIcon" | "NewToolTip"
+            "PropertiesChanged"
+                | "NewTitle"
+                | "NewIcon"
+                | "NewAttentionIcon"
+                | "NewToolTip"
                 | "NewStatus"
         ) {
             continue;
@@ -857,7 +879,10 @@ async fn watch_item(
 
 /// The untyped signal source for one item: caching off, the same seam
 /// the nm watcher uses, since reads happen live on the event.
-async fn item_proxy(connection: &zbus::Connection, service: &str) -> zbus::Result<zbus::Proxy<'static>> {
+async fn item_proxy(
+    connection: &zbus::Connection,
+    service: &str,
+) -> zbus::Result<zbus::Proxy<'static>> {
     zbus::proxy::Builder::<zbus::Proxy>::new(connection)
         .destination(service.to_string())?
         .path(ITEM_PATH.to_string())?
@@ -876,9 +901,7 @@ async fn repoll(
     registry: &Arc<Mutex<Vec<String>>>,
     updates: &Sender<TrayUpdate>,
 ) -> bool {
-    let previous = lock(items)
-        .get(service)
-        .cloned();
+    let previous = lock(items).get(service).cloned();
     let Some(item) = poll_item(connection, service, previous.as_ref()).await else {
         return false;
     };
@@ -908,10 +931,8 @@ fn forget_item(
     updates: &Sender<TrayUpdate>,
 ) {
     lock(items).remove(service);
-    lock(registry)
-        .retain(|row| row != service);
-    lock(watched)
-        .remove(service);
+    lock(registry).retain(|row| row != service);
+    lock(watched).remove(service);
     publish(registry, items, updates);
 }
 
@@ -968,7 +989,8 @@ async fn handle_request(
                 .and_then(|item| item.menu_path.clone());
             // every open retires the previous watcher, including a
             // failed fetch's (the generation moves either way)
-            *menu_session = session;            let generation = menu_gen.load(std::sync::atomic::Ordering::SeqCst) + 1;
+            *menu_session = session;
+            let generation = menu_gen.load(std::sync::atomic::Ordering::SeqCst) + 1;
             menu_gen.store(generation, std::sync::atomic::Ordering::SeqCst);
             let Some(menu_path) = menu_path else {
                 // no menu behind the request: an empty tree lands the
@@ -1043,7 +1065,13 @@ async fn handle_request(
     }
 }
 
-async fn activate_item(connection: &zbus::Connection, service: &str, x: i32, y: i32, secondary: bool) {
+async fn activate_item(
+    connection: &zbus::Connection,
+    service: &str,
+    x: i32,
+    y: i32,
+    secondary: bool,
+) {
     let builder = StatusNotifierItemProxy::builder(connection)
         .destination(service)
         .and_then(|builder| builder.path(ITEM_PATH));
@@ -1411,7 +1439,11 @@ mod tests {
 
     /// A layout node as the wire carries it: (id, props, children-av),
     /// each prop value and each child riding a variant.
-    fn menu_node(id: i32, props: Vec<(&'static str, Value<'static>)>, children: Vec<Value<'static>>) -> Value<'static> {
+    fn menu_node(
+        id: i32,
+        props: Vec<(&'static str, Value<'static>)>,
+        children: Vec<Value<'static>>,
+    ) -> Value<'static> {
         let mut dict = Dict::new(&Signature::Str, &Signature::Variant);
         for (key, value) in props {
             dict.append(Value::from(key), Value::Value(Box::new(value)))
@@ -1432,7 +1464,11 @@ mod tests {
     }
 
     fn standard(id: i32, label: &str) -> Value<'static> {
-        menu_node(id, vec![("label", Value::from(label.to_string()))], Vec::new())
+        menu_node(
+            id,
+            vec![("label", Value::from(label.to_string()))],
+            Vec::new(),
+        )
     }
 
     /// The live noscat menu's shape, busctl-observed (2026-11-24): root
@@ -1468,7 +1504,8 @@ mod tests {
         // live reply's error
         assert_eq!(body.signature().to_string(), "(u(ia{sv}av))");
         assert!(
-            body.deserialize::<(u32, zbus::zvariant::OwnedValue)>().is_err(),
+            body.deserialize::<(u32, zbus::zvariant::OwnedValue)>()
+                .is_err(),
             "the old read fails on this reply, so this test covers #196"
         );
         let (revision, root) = read_layout_reply(&body).expect("the reply reads");
@@ -1494,8 +1531,11 @@ mod tests {
         assert_eq!(root.id, 0);
         assert!(root.is_submenu());
         assert_eq!(root.children.len(), 3);
-        let (show, separator, quit) =
-            (root.children.first().unwrap(), &root.children[1], root.children.last().unwrap());
+        let (show, separator, quit) = (
+            root.children.first().unwrap(),
+            &root.children[1],
+            root.children.last().unwrap(),
+        );
         assert_eq!(show.label, "Show noscat");
         assert!(show.enabled && show.visible && show.clickable());
         assert!(separator.separator);
@@ -1529,18 +1569,27 @@ mod tests {
                 ),
                 menu_node(
                     4,
-                    vec![("label", Value::from("Ghost")),
-                        ("enabled", Value::from(false))],
+                    vec![
+                        ("label", Value::from("Ghost")),
+                        ("enabled", Value::from(false)),
+                    ],
                     Vec::new(),
                 ),
             ],
         );
         let parsed = parse_menu_layout(&root).unwrap();
-        let (wifi, networks, ghost) = (&parsed.children[0], &parsed.children[1], &parsed.children[2]);
+        let (wifi, networks, ghost) = (
+            &parsed.children[0],
+            &parsed.children[1],
+            &parsed.children[2],
+        );
         assert_eq!(wifi.toggle, Some((ToggleType::Checkmark, ToggleState::On)));
         assert!(networks.is_submenu() && !networks.clickable());
         assert_eq!(networks.children[0].label, "kuma-net");
-        assert!(!ghost.enabled && !ghost.clickable(), "a disabled entry cannot click");
+        assert!(
+            !ghost.enabled && !ghost.clickable(),
+            "a disabled entry cannot click"
+        );
     }
 
     #[test]
@@ -1548,8 +1597,11 @@ mod tests {
         // the original spec's shape: each child struct rides the parent's
         // tail directly, no av wrapper
         let mut dict = Dict::new(&Signature::Str, &Signature::Variant);
-        dict.append(Value::from("label"), Value::Value(Box::new(Value::from("Quit"))))
-            .unwrap();
+        dict.append(
+            Value::from("label"),
+            Value::Value(Box::new(Value::from("Quit"))),
+        )
+        .unwrap();
         let child = Value::from(
             StructureBuilder::new()
                 .append_field(Value::from(1i32))
@@ -1573,7 +1625,11 @@ mod tests {
     fn labels_strip_mnemonics_and_keep_literal_underscores() {
         assert_eq!(strip_mnemonic("_Quit"), "Quit");
         assert_eq!(strip_mnemonic("Show _noscat"), "Show noscat");
-        assert_eq!(strip_mnemonic("file__name"), "file_name", "a doubled underscore is literal");
+        assert_eq!(
+            strip_mnemonic("file__name"),
+            "file_name",
+            "a doubled underscore is literal"
+        );
         assert_eq!(strip_mnemonic("trailing_"), "trailing");
     }
 
@@ -1584,7 +1640,10 @@ mod tests {
             vec![("children-display", Value::from("submenu"))],
             vec![menu_node(
                 1,
-                vec![("label", Value::from("hidden")), ("visible", Value::from(false))],
+                vec![
+                    ("label", Value::from("hidden")),
+                    ("visible", Value::from(false)),
+                ],
                 Vec::new(),
             )],
         );
@@ -1619,7 +1678,10 @@ mod tests {
     fn open_menu_is_pending_until_the_snapshot_lands() {
         let mut state = menu_state();
         state.open_menu("noscat");
-        assert!(state.menu_loading() && state.menu.is_none(), "the panel renders loading");
+        assert!(
+            state.menu_loading() && state.menu.is_none(),
+            "the panel renders loading"
+        );
         state.absorb_menu(noscat_snapshot());
         assert!(!state.menu_loading());
         assert_eq!(state.menu_service(), Some("noscat"));
@@ -1637,7 +1699,10 @@ mod tests {
         assert!(state.menu_back());
         assert_eq!(state.menu_depth(), 0);
         assert_eq!(state.menu_entries().len(), 3);
-        assert!(!state.menu_back(), "the root's back answer is false: the caller closes");
+        assert!(
+            !state.menu_back(),
+            "the root's back answer is false: the caller closes"
+        );
     }
 
     #[test]
@@ -1649,7 +1714,11 @@ mod tests {
         // of panicking on the gap
         state.menu_enter(99);
         assert_eq!(state.menu_depth(), 1);
-        assert_eq!(state.menu_entries().len(), 3, "id 99 is gone: the root serves");
+        assert_eq!(
+            state.menu_entries().len(),
+            3,
+            "id 99 is gone: the root serves"
+        );
         // the whole tree empty (a failed refetch): empty at any depth
         state.absorb_menu(MenuSnapshot {
             service: "noscat".into(),
@@ -1802,9 +1871,7 @@ mod tests {
     fn named_icons_bypass_the_pixmap_pin() {
         let mut state = menu_state();
         let mut item = pixmap_item(":1001", 0, render_image());
-        item.icon = Some(IconImage::Svg(std::sync::Arc::from(
-            &b"<svg/>"[..],
-        )));
+        item.icon = Some(IconImage::Svg(std::sync::Arc::from(&b"<svg/>"[..])));
         let droplets = state
             .absorb_items(vec![item])
             .expect("a first poll is always a change");

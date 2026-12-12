@@ -72,7 +72,10 @@ fn main() {
                 }
             })
             .detach();
-            log::info!("boot: session connected, {}ms", started.elapsed().as_millis());
+            log::info!(
+                "boot: session connected, {}ms",
+                started.elapsed().as_millis()
+            );
 
             let settings = cx.new(|_| Settings::load());
             settings.update(cx, |settings, cx| settings.refresh_theme(cx));
@@ -277,12 +280,10 @@ fn main() {
                                                 app_name: "kuma-term".into(),
                                                 icon,
                                                 picture: None,
-                                                summary: title
-                                                    .unwrap_or_else(|| "Terminal".into()),
+                                                summary: title.unwrap_or_else(|| "Terminal".into()),
                                                 body,
                                                 actions: Vec::new(),
-                                                urgency:
-                                                    kuma_shell::notifications::Urgency::Normal,
+                                                urgency: kuma_shell::notifications::Urgency::Normal,
                                                 received_at,
                                                 expire_timeout: -1,
                                                 closed: false,

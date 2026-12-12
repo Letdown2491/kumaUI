@@ -155,7 +155,10 @@ fn config_path() -> Option<PathBuf> {
 /// The pure rule behind `config_path`, now the platform's (the XDG
 /// handling lives in one place, kuma_platform::xdg::base_dir, and
 /// stays testable without mutating process environment).
-fn config_path_for(xdg: Option<&std::ffi::OsStr>, home: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+fn config_path_for(
+    xdg: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
     kuma_platform::xdg::base_dir(xdg, home, ".config")
         .map(|dir| dir.join("kuma-term/kuma-term.conf"))
 }
@@ -165,13 +168,17 @@ fn config_path_for(xdg: Option<&std::ffi::OsStr>, home: Option<&std::ffi::OsStr>
 /// fail to parse leave the built-in in place. The key names follow
 /// kitty's theme block on purpose: a kitty theme pastes in unedited.
 fn apply_config(theme: &mut Theme, path: &Path, depth: u8) {
-    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let Some((key, value)) = line.split_once(char::is_whitespace) else { continue };
+        let Some((key, value)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
         let key = key.trim();
         let value = value.trim();
 
@@ -323,7 +330,8 @@ mod tests {
     #[test]
     fn config_keys_parse() {
         let mut theme = Theme::builtin();
-        let path = std::env::temp_dir().join(format!("kuma-term-test2-{}.conf", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("kuma-term-test2-{}.conf", std::process::id()));
         std::fs::write(
             &path,
             "# comment\nbackground #131317\nforeground  #e4e2e6 \ncolor1 #ffb4ab\nfont_size 12.5\nfont_family \"JetBrains Mono\"\nbackground_opacity 0.85\n",
@@ -343,7 +351,8 @@ mod tests {
     fn copy_on_select_key_parses() {
         let mut theme = Theme::builtin();
         assert!(!theme.copy_on_select);
-        let path = std::env::temp_dir().join(format!("kuma-term-test6-{}.conf", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("kuma-term-test6-{}.conf", std::process::id()));
         std::fs::write(&path, "copy_on_select true\n").unwrap();
         apply_config(&mut theme, &path, 0);
         std::fs::remove_file(&path).ok();
@@ -359,7 +368,8 @@ mod tests {
     #[test]
     fn fallback_and_scrollback_keys_parse() {
         let mut theme = Theme::builtin();
-        let path = std::env::temp_dir().join(format!("kuma-term-test4-{}.conf", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("kuma-term-test4-{}.conf", std::process::id()));
         std::fs::write(
             &path,
             "font_fallbacks \"Noto Color Emoji\", Noto Sans CJK SC, none-of-these\nscrollback_lines 250000\n",
@@ -373,16 +383,14 @@ mod tests {
         );
         assert_eq!(theme.scrollback_lines, 250_000);
         // the chain a font loads from is the parsed list, verbatim
-        assert_eq!(
-            theme.font_fallbacks().fallback_list(),
-            theme.font_fallbacks
-        );
+        assert_eq!(theme.font_fallbacks().fallback_list(), theme.font_fallbacks);
     }
 
     #[test]
     fn fallback_none_disables_and_scrollback_clamps() {
         let mut theme = Theme::builtin();
-        let path = std::env::temp_dir().join(format!("kuma-term-test5-{}.conf", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("kuma-term-test5-{}.conf", std::process::id()));
         std::fs::write(&path, "font_fallbacks none\nscrollback_lines 999999999\n").unwrap();
         apply_config(&mut theme, &path, 0);
         std::fs::remove_file(&path).ok();

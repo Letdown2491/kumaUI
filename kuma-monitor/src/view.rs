@@ -11,9 +11,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    prelude::*, App, ClickEvent, ClipboardItem, Context, Div, FocusHandle, Focusable, IntoElement,
+    App, ClickEvent, ClipboardItem, Context, Div, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, Keystroke, MouseButton, Render, Rgba, ScrollStrategy, SharedString, Stateful,
-    UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
+    UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 
 use crate::niri;
@@ -54,9 +54,9 @@ impl BeatState {
             log::debug!("niri join unavailable this beat: {err:#}");
             Vec::new()
         });
-        let niri_tiled = windows.iter().any(|w| {
-            w.pid == Some(std::process::id()) && w.is_floating == Some(false)
-        });
+        let niri_tiled = windows
+            .iter()
+            .any(|w| w.pid == Some(std::process::id()) && w.is_floating == Some(false));
         let snap = self.sampler.beat(&windows);
         let (vitals, cores) = self.stats.beat();
         BeatOut {
@@ -364,13 +364,13 @@ impl MonitorView {
             loop {
                 // ownership ping-pongs through the pool: the state
                 // comes back with its deltas intact
-                let (next, out) =
-                    cx.background_executor()
-                        .spawn(async move {
-                            let out = beat.run();
-                            (beat, out)
-                        })
-                        .await;
+                let (next, out) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let out = beat.run();
+                        (beat, out)
+                    })
+                    .await;
                 beat = next;
                 let alive = this
                     .update(cx, |this, cx| {
@@ -439,7 +439,8 @@ impl MonitorView {
                 );
             }
             let live: HashSet<&str> = self.groups.iter().map(|g| g.key.as_str()).collect();
-            self.group_hists.retain(|key, _| live.contains(key.as_str()));
+            self.group_hists
+                .retain(|key, _| live.contains(key.as_str()));
             // unfolded state dies with its group too, like the rings:
             // without this the set gathers the keys of every app ever
             // expanded, forever
@@ -662,11 +663,23 @@ impl MonitorView {
             .sum();
         let bg_cpu: f32 = background
             .iter()
-            .map(|(index, _)| self.groups[*index].members.iter().map(|row| row.cpu).sum::<f32>())
+            .map(|(index, _)| {
+                self.groups[*index]
+                    .members
+                    .iter()
+                    .map(|row| row.cpu)
+                    .sum::<f32>()
+            })
             .sum();
         let bg_mem: u64 = background
             .iter()
-            .map(|(index, _)| self.groups[*index].members.iter().map(|row| row.mem).sum::<u64>())
+            .map(|(index, _)| {
+                self.groups[*index]
+                    .members
+                    .iter()
+                    .map(|row| row.mem)
+                    .sum::<u64>()
+            })
             .sum();
         // the summary is a table row like any other: with a filter
         // active it shows only when the filter found something in
@@ -682,7 +695,11 @@ impl MonitorView {
             });
         }
         for (index, hit) in &background {
-            let surfaced = if filtering { hit.is_some() } else { self.show_background };
+            let surfaced = if filtering {
+                hit.is_some()
+            } else {
+                self.show_background
+            };
             if surfaced {
                 push_group_rows(
                     &mut items,
@@ -856,14 +873,7 @@ impl Render for MonitorView {
                                     .enumerate()
                                     .map(|(offset, item)| {
                                         let ix = range.start + offset;
-                                        list_item(
-                                            item,
-                                            ix,
-                                            cursor,
-                                            &groups,
-                                            &group_hists,
-                                            &this2,
-                                        )
+                                        list_item(item, ix, cursor, &groups, &group_hists, &this2)
                                     })
                                     .collect()
                             })
@@ -972,16 +982,14 @@ impl MonitorView {
 
         let temp_card = self
             .card_base("TEMP")
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .truncate()
-                    .child(match v.cpu_temp {
-                        Some(t) => format!("{t:.1}\u{b0}C"),
-                        None => "\u{2014}".to_string(),
-                    }),
+            .child(div().text_size(px(14.)).truncate().child(match v.cpu_temp {
+                Some(t) => format!("{t:.1}\u{b0}C"),
+                None => "\u{2014}".to_string(),
+            }))
+            .children(
+                (!self.temp_hist.is_empty())
+                    .then(|| spark(&self.temp_hist, Some(100.), CARD_SPARK_H)),
             )
-            .children((!self.temp_hist.is_empty()).then(|| spark(&self.temp_hist, Some(100.), CARD_SPARK_H)))
             .child(
                 div()
                     .text_size(px(9.))
@@ -1000,7 +1008,12 @@ impl MonitorView {
         let battery_card = battery.map(|total| {
             let limit = v.batteries.iter().find_map(|battery| battery.limit);
             self.card_base("BATTERY")
-                .child(div().text_size(px(14.)).truncate().child(format!("{}%", total.percent)))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .truncate()
+                        .child(format!("{}%", total.percent)),
+                )
                 .children(
                     (total.power.is_some() && !self.power_hist.is_empty())
                         .then(|| spark(&self.power_hist, None, CARD_SPARK_H)),
@@ -1038,9 +1051,13 @@ impl MonitorView {
             );
         } else {
             psi_card = psi_card.child(
-                div().flex().flex_col().gap_1().justify_center().h_full().children(
-                    PSI_ROWS.map(|(name, slot)| psi_row(name, v.psi[slot])),
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .justify_center()
+                    .h_full()
+                    .children(PSI_ROWS.map(|(name, slot)| psi_row(name, v.psi[slot]))),
             );
         }
         let psi_card = psi_card.debug_selector(|| "card-psi".into());
@@ -1052,21 +1069,25 @@ impl MonitorView {
         let load_card = {
             let mut card = self.card_base("LOAD");
             if v.core_count > 0 {
-                card = card.child(
-                    div().flex().flex_col().gap_1().justify_center().h_full().children(
-                        ["1m", "5m", "15m"]
-                            .iter()
-                            .zip(v.load)
-                            .map(|(window, value)| {
-                                meter_row(
-                                    window,
-                                    format!("{value:.2}"),
-                                    (value / cores).clamp(0., 1.),
-                                    value > cores,
-                                )
-                            }),
-                    ),
-                );
+                card =
+                    card.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .justify_center()
+                            .h_full()
+                            .children(["1m", "5m", "15m"].iter().zip(v.load).map(
+                                |(window, value)| {
+                                    meter_row(
+                                        window,
+                                        format!("{value:.2}"),
+                                        (value / cores).clamp(0., 1.),
+                                        value > cores,
+                                    )
+                                },
+                            )),
+                    );
             }
             card.child(
                 div()
@@ -1248,7 +1269,10 @@ impl MonitorView {
                     .children(battery_card),
             )
             .children((self.show_cores && !self.core_usage.is_empty()).then(|| self.cores_row()))
-            .children((self.show_battery && !self.vitals.batteries.is_empty()).then(|| self.battery_detail()))
+            .children(
+                (self.show_battery && !self.vitals.batteries.is_empty())
+                    .then(|| self.battery_detail()),
+            )
             .child(
                 div()
                     .grid()
@@ -1294,36 +1318,31 @@ impl MonitorView {
     fn cores_row(&self) -> Div {
         self.dropdown_base("CORES")
             .h(px(96.))
-            .child(
-                div().flex_1().flex().items_end().children(
-                    self.core_usage.iter().enumerate().map(|(ix, pct)| {
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_end()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .w(px(6.))
-                                    .h(px((pct / 100. * 48.).clamp(1., 48.)))
-                                    .bg(if *pct >= 60. {
-                                        theme::accent()
-                                    } else {
-                                        theme::ghost()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(8.))
-                                    .text_color(theme::text_dim())
-                                    .child(ix.to_string()),
-                            )
-                    }),
-                ),
-            )
+            .child(div().flex_1().flex().items_end().children(
+                self.core_usage.iter().enumerate().map(|(ix, pct)| {
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_end()
+                        .gap_1()
+                        .child(div().w(px(6.)).h(px((pct / 100. * 48.).clamp(1., 48.))).bg(
+                            if *pct >= 60. {
+                                theme::accent()
+                            } else {
+                                theme::ghost()
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(8.))
+                                .text_color(theme::text_dim())
+                                .child(ix.to_string()),
+                        )
+                }),
+            ))
     }
 
     /// A drop-down's frame: the cards' chrome at full width, the
@@ -1364,11 +1383,7 @@ impl MonitorView {
         let mem = &self.vitals.mem;
         let total = self.mem_total as f32;
         let frac = |bytes: u64| {
-            if total > 0. {
-                bytes as f32 / total
-            } else {
-                0.
-            }
+            if total > 0. { bytes as f32 / total } else { 0. }
         };
         let available = self.mem_total.saturating_sub(self.mem_used);
         let other = self
@@ -1396,42 +1411,44 @@ impl MonitorView {
     /// ghost throughout, nothing here is distress.
     fn mem_detail(&self) -> Div {
         self.dropdown_base("MEMORY")
-            .children(self.mem_rows().into_iter().map(
-                |(label, bytes, share, section)| {
-                    let ink = if section {
-                        theme::text()
-                    } else {
-                        theme::text_dim()
-                    };
-                    let fill = if label == "IN USE" {
-                        theme::accent()
-                    } else {
-                        theme::ghost()
-                    };
-                    div()
-                        .h(px(20.))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(48.))
-                                .text_size(px(9.))
-                                .text_color(ink)
-                                .child(label.to_string()),
-                        )
-                        .child(meter(share, fill, None).flex_1().min_w(px(0.)))
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .text_size(px(9.))
-                                .text_color(ink)
-                                .truncate()
-                                .child(sample::human_mem(bytes)),
-                        )
-                },
-            ))
+            .children(
+                self.mem_rows()
+                    .into_iter()
+                    .map(|(label, bytes, share, section)| {
+                        let ink = if section {
+                            theme::text()
+                        } else {
+                            theme::text_dim()
+                        };
+                        let fill = if label == "IN USE" {
+                            theme::accent()
+                        } else {
+                            theme::ghost()
+                        };
+                        div()
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(48.))
+                                    .text_size(px(9.))
+                                    .text_color(ink)
+                                    .child(label.to_string()),
+                            )
+                            .child(meter(share, fill, None).flex_1().min_w(px(0.)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .text_size(px(9.))
+                                    .text_color(ink)
+                                    .truncate()
+                                    .child(sample::human_mem(bytes)),
+                            )
+                    }),
+            )
     }
 
     /// The per-device drop-down: the cards' chrome full width, one
@@ -1443,32 +1460,37 @@ impl MonitorView {
     /// clicking the battery card.
     fn battery_detail(&self) -> Div {
         let batteries = &self.vitals.batteries;
-        let label = if batteries.len() > 1 { "BATTERIES" } else { "BATTERY" };
-        self.dropdown_base(label).children(batteries.iter().map(|battery| {
-            div()
-                .h(px(20.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(72.))
-                        .flex_none()
-                        .truncate()
-                        .text_size(px(9.))
-                        .text_color(theme::text_dim())
-                        .child(battery.name.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .text_size(px(9.))
-                        .text_color(theme::text_dim())
-                        .truncate()
-                        .child(battery_line(battery)),
-                )
-        }))
+        let label = if batteries.len() > 1 {
+            "BATTERIES"
+        } else {
+            "BATTERY"
+        };
+        self.dropdown_base(label)
+            .children(batteries.iter().map(|battery| {
+                div()
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(72.))
+                            .flex_none()
+                            .truncate()
+                            .text_size(px(9.))
+                            .text_color(theme::text_dim())
+                            .child(battery.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(9.))
+                            .text_color(theme::text_dim())
+                            .truncate()
+                            .child(battery_line(battery)),
+                    )
+            }))
     }
 
     /// The power sparkline and the minute behind the time left. A
@@ -1493,39 +1515,48 @@ impl MonitorView {
     }
 
     fn devices_card(&self, label: &str, devs: &[(String, f64, f64)], total: f64) -> Div {
-        self.dropdown_base(label).children(devs.iter().map(|(name, down, up)| {
-            div()
-                .h(px(20.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(72.))
-                        .truncate()
-                        .text_size(px(9.))
-                        .text_color(theme::text_dim())
-                        .child(name.clone()),
-                )
-                .child(
-                    meter(
-                        if total > 0. { ((down + up) / total) as f32 } else { 0. },
-                        theme::ghost(),
-                        None,
+        self.dropdown_base(label)
+            .children(devs.iter().map(|(name, down, up)| {
+                div()
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(72.))
+                            .truncate()
+                            .text_size(px(9.))
+                            .text_color(theme::text_dim())
+                            .child(name.clone()),
                     )
-                    .flex_1()
-                    .min_w(px(0.)),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .justify_end()
-                        .text_size(px(9.))
-                        .text_color(theme::text_dim())
-                        .truncate()
-                        .child(format!("\u{2193} {} \u{b7} \u{2191} {}", rate(*down), rate(*up))),
-                )
-        }))
+                    .child(
+                        meter(
+                            if total > 0. {
+                                ((down + up) / total) as f32
+                            } else {
+                                0.
+                            },
+                            theme::ghost(),
+                            None,
+                        )
+                        .flex_1()
+                        .min_w(px(0.)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .text_size(px(9.))
+                            .text_color(theme::text_dim())
+                            .truncate()
+                            .child(format!(
+                                "\u{2193} {} \u{b7} \u{2191} {}",
+                                rate(*down),
+                                rate(*up)
+                            )),
+                    )
+            }))
     }
 
     /// One vitals card's frame: rounded, hairline border, dim label,
@@ -1579,7 +1610,11 @@ impl MonitorView {
                 format!(
                     "{} {}",
                     col.label(),
-                    if col.key().sorts_down() { "\u{25be}" } else { "\u{25b4}" }
+                    if col.key().sorts_down() {
+                        "\u{25be}"
+                    } else {
+                        "\u{25b4}"
+                    }
                 )
             } else {
                 col.label().to_string()
@@ -1587,15 +1622,13 @@ impl MonitorView {
         // while a filter is active it lives in the name header:
         // state that must never be invisible, at zero layout cost
         let cell = if col == Col::Name && !self.filter.is_empty() {
-            cell.flex()
-                .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_color(theme::text_dim())
-                        .child(format!(" \u{b7} \"{}\" (esc clears)", self.filter)),
-                )
+            cell.flex().items_center().child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_color(theme::text_dim())
+                    .child(format!(" \u{b7} \"{}\" (esc clears)", self.filter)),
+            )
         } else {
             cell
         };
@@ -1672,7 +1705,12 @@ fn spark(history: &[f32], ceiling: Option<f32>, height: f32) -> Div {
                 .bg(theme::ghost())
         })
         .collect::<Vec<_>>();
-    div().h(px(height)).w_full().flex().items_end().children(bars)
+    div()
+        .h(px(height))
+        .w_full()
+        .flex()
+        .items_end()
+        .children(bars)
 }
 
 /// The shared cell spec: width, padding, right-setting. The header
@@ -1700,7 +1738,11 @@ fn send_signal(pid: u32, sig: i32, name: String) -> String {
     // SAFETY: kill takes a pid and a signal number and nothing else
     let done = unsafe { libc::kill(pid as libc::pid_t, sig) };
     if done == 0 {
-        let kind = if sig == libc::SIGKILL { "SIGKILL" } else { "SIGTERM" };
+        let kind = if sig == libc::SIGKILL {
+            "SIGKILL"
+        } else {
+            "SIGTERM"
+        };
         format!("sent {kind} to {name} (pid {pid})")
     } else {
         let err = std::io::Error::last_os_error();
@@ -1794,7 +1836,10 @@ fn push_group_rows(
     });
     if open {
         for member in members {
-            items.push(Item::Member { group: index, member });
+            items.push(Item::Member {
+                group: index,
+                member,
+            });
         }
     }
 }
@@ -1822,13 +1867,20 @@ fn group_row(
     let copy_this = this.clone();
     let copy_key = click_key.clone();
     let aim_ix = ix;
-    let text = if dim { theme::text_dim() } else { theme::text() };
-    let mut name = div().flex().gap_2().truncate()
-        .child(
-            div()
-                .text_color(theme::text_dim())
-                .child(if open { "\u{25be}" } else { "\u{25b8}" }),
-        )
+    let text = if dim {
+        theme::text_dim()
+    } else {
+        theme::text()
+    };
+    let mut name = div()
+        .flex()
+        .gap_2()
+        .truncate()
+        .child(div().text_color(theme::text_dim()).child(if open {
+            "\u{25be}"
+        } else {
+            "\u{25b8}"
+        }))
         .child(div().truncate().text_color(text).child(group.name.clone()));
     if group.members.len() > 1 {
         name = name.child(
@@ -1839,12 +1891,7 @@ fn group_row(
         );
     }
     if let Some(active) = disk_suffix(group.disk) {
-        name = name.child(
-            div()
-                .truncate()
-                .text_color(theme::text_dim())
-                .child(active),
-        );
+        name = name.child(div().truncate().text_color(theme::text_dim()).child(active));
     }
     div()
         // namespaced ids: the group key is user-influenced content (the
@@ -1920,14 +1967,12 @@ fn group_row(
                 .child(div().child(format!("{:.1}", group.cpu)).text_color(text)),
             Col::Cpu,
         ))
-        .child(
-            apply_spec(
-                div()
-                    .child(sample::human_mem(group.mem))
-                    .text_color(theme::text_dim()),
-                Col::Mem,
-            ),
-        )
+        .child(apply_spec(
+            div()
+                .child(sample::human_mem(group.mem))
+                .text_color(theme::text_dim()),
+            Col::Mem,
+        ))
 }
 
 /// The background summary: the session's plumbing, folded. Built on
@@ -1991,7 +2036,12 @@ fn background_row(
 /// the keyboard cursor at it (the kill keys read the cursor); the
 /// cursor wears the hover color steady where it sits, under the
 /// focused window's own stronger highlight.
-fn member_row(row: &ProcRow, ix: usize, aimed: bool, this: &WeakEntity<MonitorView>) -> Stateful<Div> {
+fn member_row(
+    row: &ProcRow,
+    ix: usize,
+    aimed: bool,
+    this: &WeakEntity<MonitorView>,
+) -> Stateful<Div> {
     let aim_this = this.clone();
     let copy_this = this.clone();
     let copy_pid = row.pid;
@@ -2023,18 +2073,19 @@ fn member_row(row: &ProcRow, ix: usize, aimed: bool, this: &WeakEntity<MonitorVi
             });
         })
         .on_mouse_down(MouseButton::Right, move |_, _, app| {
-            let _ = copy_this.update(app, |this, cx| {
-                // same shape as the group row: the copy line is the
-                // click's work, not every beat's
-                let Some(row) = this.groups.iter().find_map(|group| {
-                    group.members.iter().find(|member| member.pid == copy_pid)
-                }) else {
-                    return;
-                };
-                cx.write_to_clipboard(ClipboardItem::new_string(member_line(row)));
-                this.copied_flash = Some((member_lead(row), Instant::now()));
-                cx.notify();
-            });
+            let _ =
+                copy_this.update(app, |this, cx| {
+                    // same shape as the group row: the copy line is the
+                    // click's work, not every beat's
+                    let Some(row) = this.groups.iter().find_map(|group| {
+                        group.members.iter().find(|member| member.pid == copy_pid)
+                    }) else {
+                        return;
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(member_line(row)));
+                    this.copied_flash = Some((member_lead(row), Instant::now()));
+                    cx.notify();
+                });
         })
         .child(
             apply_spec(
@@ -2057,21 +2108,19 @@ fn member_row(row: &ProcRow, ix: usize, aimed: bool, this: &WeakEntity<MonitorVi
             )
             .pl(px(24.)),
         )
-        .child(
-            apply_spec(
-                div().child(row.pid.to_string()).text_color(theme::text_dim()),
-                Col::Pid,
-            ),
-        )
+        .child(apply_spec(
+            div()
+                .child(row.pid.to_string())
+                .text_color(theme::text_dim()),
+            Col::Pid,
+        ))
         .child(apply_spec(div().child(format!("{:.1}", row.cpu)), Col::Cpu))
-        .child(
-            apply_spec(
-                div()
-                    .child(sample::human_mem(row.mem))
-                    .text_color(theme::text_dim()),
-                Col::Mem,
-            ),
-        )
+        .child(apply_spec(
+            div()
+                .child(sample::human_mem(row.mem))
+                .text_color(theme::text_dim()),
+            Col::Mem,
+        ))
 }
 
 /// A member's lead: the title when the window has one, the process
@@ -2109,8 +2158,7 @@ fn member_line(row: &ProcRow) -> String {
 /// The identity's activity whisper: what the app is doing to the
 /// disk right now, shown only while it does enough to matter.
 fn disk_suffix(disk: u64) -> Option<String> {
-    (disk >= DISK_SUFFIX_AT)
-        .then(|| format!("\u{b7} {}/s", sample::human_mem(disk)))
+    (disk >= DISK_SUFFIX_AT).then(|| format!("\u{b7} {}/s", sample::human_mem(disk)))
 }
 
 /// Bytes per second at the table's width.
@@ -2146,7 +2194,6 @@ fn meter(frac: f32, fill: Rgba, fill_sel: Option<&str>) -> Div {
 /// figures closing the line. The meter answers "where is the
 /// traffic" at a glance; the figures carry the split.
 
-
 /// The pressure card's one row: a three-letter label, a meter whose
 /// fill lights when this resource stalls tasks, the avg10 figure.
 /// One labeled meter row: a short label, a track whose fill lights
@@ -2167,11 +2214,7 @@ fn meter_row(label: &str, value: String, frac: f32, lit: bool) -> Div {
         .child(
             meter(
                 frac,
-                if lit {
-                    theme::accent()
-                } else {
-                    theme::ghost()
-                },
+                if lit { theme::accent() } else { theme::ghost() },
                 None,
             )
             .flex_1()
@@ -2215,7 +2258,11 @@ fn push_hist(buf: &mut Vec<f32>, value: f32, cap: usize) {
 
 /// The battery card's line: what it is doing, the power, and the time
 /// left once the last minute's average can say.
-fn battery_note(total: &kuma_platform::battery::Total, window: &[f32], limit: Option<u8>) -> String {
+fn battery_note(
+    total: &kuma_platform::battery::Total,
+    window: &[f32],
+    limit: Option<u8>,
+) -> String {
     use kuma_platform::battery::State;
     let (doing, towards) = match total.state {
         State::Discharging => ("on battery", "left"),
@@ -2251,15 +2298,28 @@ fn battery_line(battery: &kuma_platform::battery::Battery) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let parts = [
-        battery.health().map(|health| format!("health {health:.0}%")),
+        battery
+            .health()
+            .map(|health| format!("health {health:.0}%")),
         battery.cycles.map(|cycles| format!("{cycles} cycles")),
         battery.limit.map(|limit| format!("limit {limit}%")),
-        battery.energy_now.zip(battery.energy_full).map(|(now, full)| format!("{now:.1} of {full:.1} Wh")),
+        battery
+            .energy_now
+            .zip(battery.energy_full)
+            .map(|(now, full)| format!("{now:.1} of {full:.1} Wh")),
         (!name.is_empty()).then_some(name),
         battery.technology.clone(),
     ];
-    let line = parts.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
-    if line.is_empty() { "nothing more reported".to_string() } else { line }
+    let line = parts
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    if line.is_empty() {
+        "nothing more reported".to_string()
+    } else {
+        line
+    }
 }
 
 /// "3d 4h 12m", "4h 12m", "12m": the machine's age at a glance.
@@ -2354,9 +2414,15 @@ mod tests {
     #[test]
     fn the_disk_suffix_whispers_only_when_busy() {
         assert_eq!(disk_suffix(0), None);
-        assert_eq!(disk_suffix(200 * 1024), Some("\u{b7} 200.0 KiB/s".to_string()));
+        assert_eq!(
+            disk_suffix(200 * 1024),
+            Some("\u{b7} 200.0 KiB/s".to_string())
+        );
         assert_eq!(rate(1.5 * 1024. * 1024.), "1.5 MiB/s".to_string());
-        assert_eq!(human_uptime(3. * 86400. + 4. * 3600. + 12. * 60.), "3d 4h 12m");
+        assert_eq!(
+            human_uptime(3. * 86400. + 4. * 3600. + 12. * 60.),
+            "3d 4h 12m"
+        );
         assert_eq!(human_uptime(4. * 3600. + 12. * 60.), "4h 12m");
         assert_eq!(human_uptime(12. * 60.), "12m");
     }
@@ -2372,17 +2438,26 @@ mod tests {
             power: Some(8.4),
         };
         // not enough of a minute yet to guess the time left
-        assert_eq!(battery_note(&total, &[8.; 10], None), "on battery \u{b7} 8.4 W");
+        assert_eq!(
+            battery_note(&total, &[8.; 10], None),
+            "on battery \u{b7} 8.4 W"
+        );
         // 20 Wh at an average of 8 W
         assert_eq!(
             battery_note(&total, &[8.; POWER_WINDOW], None),
             "on battery \u{b7} 8.4 W \u{b7} 2h 30m left"
         );
         total.state = State::Charging;
-        assert_eq!(battery_note(&total, &[20.; POWER_WINDOW], None), "charging \u{b7} 8.4 W \u{b7} 1h 0m to full");
+        assert_eq!(
+            battery_note(&total, &[20.; POWER_WINDOW], None),
+            "charging \u{b7} 8.4 W \u{b7} 1h 0m to full"
+        );
         // held below full by a charge limit: not a fault
         total.state = State::PluggedIn;
-        assert_eq!(battery_note(&total, &[], Some(80)), "plugged in \u{b7} held at 80%");
+        assert_eq!(
+            battery_note(&total, &[], Some(80)),
+            "plugged in \u{b7} held at 80%"
+        );
         assert_eq!(battery_note(&total, &[], None), "plugged in");
         total.state = State::Full;
         assert_eq!(battery_note(&total, &[], None), "full");
@@ -2405,7 +2480,10 @@ mod tests {
             battery_line(&battery),
             "health 88% \u{b7} 184 cycles \u{b7} 29.7 of 39.7 Wh \u{b7} Sunwoda L22D3PE0 \u{b7} Li-poly"
         );
-        assert_eq!(battery_line(&kuma_platform::battery::Battery::default()), "nothing more reported");
+        assert_eq!(
+            battery_line(&kuma_platform::battery::Battery::default()),
+            "nothing more reported"
+        );
     }
 
     #[test]
@@ -2520,7 +2598,11 @@ mod tests {
             assert_eq!(ring[0], 5.);
             assert_eq!(ring[CARD_HIST - 1], (CARD_HIST + 4) as f32);
             // the group dies, its ring dies with it
-            view.apply_snapshot(snap(vec![snap_row(8, "other", 1.)]), Vitals::default(), Vec::new());
+            view.apply_snapshot(
+                snap(vec![snap_row(8, "other", 1.)]),
+                Vitals::default(),
+                Vec::new(),
+            );
             assert!(!view.group_hists.contains_key("sparky"));
             assert!(view.group_hists.contains_key("other"));
         });
@@ -2540,26 +2622,30 @@ mod tests {
         let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
         app.run_until_parked();
         window.update(|view, _, cx| {
-            view.apply_snapshot(Snapshot {
-                cpu_total: 0.,
-                mem_used: 0,
-                mem_total: 0,
-                swap_used: 0,
-                swap_total: 0,
-                rows: vec![ProcRow {
-                    pid: 7,
-                    parent: None,
-                    name: "sparky".into(),
-                    cpu: 40.,
-                    mem: 10,
-                    disk: 0,
-                    window: Some(sample::WindowRef {
-                        app_id: Some("Sparky".into()),
-                        title: "main".into(),
-                        focused: false,
-                    }),
-                }],
-            }, Vitals::default(), Vec::new());
+            view.apply_snapshot(
+                Snapshot {
+                    cpu_total: 0.,
+                    mem_used: 0,
+                    mem_total: 0,
+                    swap_used: 0,
+                    swap_total: 0,
+                    rows: vec![ProcRow {
+                        pid: 7,
+                        parent: None,
+                        name: "sparky".into(),
+                        cpu: 40.,
+                        mem: 10,
+                        disk: 0,
+                        window: Some(sample::WindowRef {
+                            app_id: Some("Sparky".into()),
+                            title: "main".into(),
+                            focused: false,
+                        }),
+                    }],
+                },
+                Vitals::default(),
+                Vec::new(),
+            );
             cx.notify();
         });
         app.run_until_parked();
@@ -2682,8 +2768,7 @@ mod tests {
                 .1;
             assert!(
                 card.origin.x >= row.origin.x - px(0.5)
-                    && card.size.width + card.origin.x
-                        <= row.size.width + row.origin.x + px(0.5)
+                    && card.size.width + card.origin.x <= row.size.width + row.origin.x + px(0.5)
                     && card.size.height <= row.size.height + px(0.5),
                 "{sel} escaped {row_sel}: card {card:?} in row {row:?}"
             );
@@ -2709,7 +2794,14 @@ mod tests {
                 .width
         };
         let unit = width_of("card-mem");
-        for sel in ["card-temp", "card-psi", "card-load", "card-procs", "card-disk", "card-net"] {
+        for sel in [
+            "card-temp",
+            "card-psi",
+            "card-load",
+            "card-procs",
+            "card-disk",
+            "card-net",
+        ] {
             let w = width_of(sel);
             assert!(
                 (w - unit).abs() < px(1.),
@@ -2760,12 +2852,26 @@ mod tests {
         });
         app.run_until_parked();
         let widths = window.update(|_, window, _| {
-            let width = |sel: &str| window.debug_element_bounds(sel).unwrap_or_else(|| panic!("{sel} never painted")).size.width;
-            (width("card-cpu"), width("card-temp"), width("card-battery"), width("card-mem"))
+            let width = |sel: &str| {
+                window
+                    .debug_element_bounds(sel)
+                    .unwrap_or_else(|| panic!("{sel} never painted"))
+                    .size
+                    .width
+            };
+            (
+                width("card-cpu"),
+                width("card-temp"),
+                width("card-battery"),
+                width("card-mem"),
+            )
         });
         let (cpu, temp, battery, unit) = widths;
         for (name, w) in [("cpu", cpu), ("temp", temp), ("battery", battery)] {
-            assert!((w - unit).abs() < px(1.), "{name} is {w:?} wide beside a battery, not the unit {unit:?}");
+            assert!(
+                (w - unit).abs() < px(1.),
+                "{name} is {w:?} wide beside a battery, not the unit {unit:?}"
+            );
         }
     }
 
@@ -2925,7 +3031,11 @@ mod tests {
         app.run_until_parked();
         window.update(|view, _, _| {
             view.groups = vec![
-                fgroup("Firefox", false, vec![prow(1, "firefox"), prow(2, "Web Content")]),
+                fgroup(
+                    "Firefox",
+                    false,
+                    vec![prow(1, "firefox"), prow(2, "Web Content")],
+                ),
                 fgroup("zen", false, vec![prow(3, "zen")]),
                 fgroup("pipewire", true, vec![prow(4, "pipewire")]),
             ];
@@ -2961,7 +3071,9 @@ mod tests {
             let items = view.visible_items();
             assert_eq!(items.len(), 2);
             match &items[1] {
-                Item::Group { index, dim, open, .. } => {
+                Item::Group {
+                    index, dim, open, ..
+                } => {
                     assert_eq!(*index, 2);
                     assert!(*dim);
                     assert!(!*open);
@@ -3002,7 +3114,10 @@ mod tests {
         // the bar's hairline is inset of its 34px, so the children
         // stop one pixel short
         assert_eq!(close.bottom(), px(kuma_platform::titlebar::BAR_HEIGHT - 1.));
-        assert!(drag.right() < close.origin.x, "drag zone left of the buttons");
+        assert!(
+            drag.right() < close.origin.x,
+            "drag zone left of the buttons"
+        );
     }
 
     /// The titlebar's glyphs must rasterize to actual ink: a path the

@@ -68,7 +68,10 @@ pub enum UiEvent {
     /// host is the file URI's authority, validated against this
     /// machine before the path is trusted (an ssh session's remote
     /// report must not steer a local spawn).
-    Cwd { host: Option<String>, path: String },
+    Cwd {
+        host: Option<String>,
+        path: String,
+    },
     /// OSC 7501: a program reported its status (the Program Status
     /// Protocol, parsed and typed by the tap).
     ProgramStatus(term_tap::ProgramStatus),
@@ -100,7 +103,14 @@ impl EventListener for UiProxy {
             Event::ClipboardStore(_, text) => self.forward(UiEvent::ClipboardStore(text)),
             Event::PtyWrite(text) => self.forward(UiEvent::PtyWrite(text.into_bytes())),
             Event::ColorRequest(index, format) => {
-                let f = Arc::new(move |c: Rgb8| format(Rgb { r: c.0, g: c.1, b: c.2 }).into_bytes());
+                let f = Arc::new(move |c: Rgb8| {
+                    format(Rgb {
+                        r: c.0,
+                        g: c.1,
+                        b: c.2,
+                    })
+                    .into_bytes()
+                });
                 self.forward(UiEvent::ColorRequest(index, f));
             }
             Event::TextAreaSizeRequest(format) => {
@@ -128,7 +138,10 @@ struct GridDims {
 
 impl GridDims {
     fn from_window_size(ws: WindowSize) -> Self {
-        Self { columns: ws.num_cols as usize, screen_lines: ws.num_lines as usize }
+        Self {
+            columns: ws.num_cols as usize,
+            screen_lines: ws.num_lines as usize,
+        }
     }
 }
 
@@ -298,15 +311,27 @@ fn selection_spans(
         let (start_col, end_col) = match mode {
             SelectMode::Line => (0, last_col),
             _ => {
-                let start_col = if line == range.start.line.0 { range.start.column.0 } else { 0 };
-                let end_col = if line == range.end.line.0 { range.end.column.0 } else { last_col };
+                let start_col = if line == range.start.line.0 {
+                    range.start.column.0
+                } else {
+                    0
+                };
+                let end_col = if line == range.end.line.0 {
+                    range.end.column.0
+                } else {
+                    last_col
+                };
                 (start_col, end_col)
             }
         };
         let start_col = start_col.min(last_col);
         let end_col = end_col.min(last_col);
         if end_col >= start_col {
-            spans.push(SelectSpan { row, start: start_col, len: end_col - start_col + 1 });
+            spans.push(SelectSpan {
+                row,
+                start: start_col,
+                len: end_col - start_col + 1,
+            });
         }
     }
     spans
@@ -395,22 +420,37 @@ fn search_term(term: &Term<UiProxy>, query: &str, regex: bool) -> Vec<SearchMatc
 fn search_scan(term: &Term<UiProxy>, query: &str, regex: bool) -> SearchScan {
     let mut out = Vec::new();
     if query.is_empty() {
-        return SearchScan { matches: out, bad_pattern: false };
+        return SearchScan {
+            matches: out,
+            bad_pattern: false,
+        };
     }
     // literal mode escapes the metacharacters; regex mode hands the
     // query over as typed. Both share the emulator's smart case: an
     // uppercase anywhere makes the scan case-sensitive.
-    let pattern = if regex { query.to_string() } else { escape_regex(query) };
+    let pattern = if regex {
+        query.to_string()
+    } else {
+        escape_regex(query)
+    };
     let mut regex_engine = match RegexSearch::new(&pattern) {
         Ok(regex_engine) => regex_engine,
         // a rejected pattern is information, not an empty result
-        Err(_) => return SearchScan { matches: out, bad_pattern: true },
+        Err(_) => {
+            return SearchScan {
+                matches: out,
+                bad_pattern: true,
+            };
+        }
     };
     let columns = term.columns();
     let bottommost = term.bottommost_line().0;
     let max_lines = term.total_lines().saturating_sub(2);
     if max_lines == 0 {
-        return SearchScan { matches: out, bad_pattern: false };
+        return SearchScan {
+            matches: out,
+            bad_pattern: false,
+        };
     }
     let mut origin = Point::new(term.topmost_line(), Column(0));
     for _ in 0..SEARCH_MATCH_CAP {
@@ -432,8 +472,14 @@ fn search_scan(term: &Term<UiProxy>, query: &str, regex: bool) -> SearchScan {
             break;
         }
         out.push(SearchMatch {
-            from: GridPoint { line: found.start().line.0, column: found.start().column.0 },
-            to: GridPoint { line: found.end().line.0, column: found.end().column.0 },
+            from: GridPoint {
+                line: found.start().line.0,
+                column: found.start().column.0,
+            },
+            to: GridPoint {
+                line: found.end().line.0,
+                column: found.end().column.0,
+            },
         });
         // continue one cell past the match's last cell
         let (line, col) = (found.end().line.0, found.end().column.0);
@@ -446,7 +492,10 @@ fn search_scan(term: &Term<UiProxy>, query: &str, regex: bool) -> SearchScan {
             origin = Point::new(Line(line), Column(col + 1));
         }
     }
-    SearchScan { matches: out, bad_pattern: false }
+    SearchScan {
+        matches: out,
+        bad_pattern: false,
+    }
 }
 
 /// Scroll the viewport to an absolute history offset (0 = live), clamped
@@ -494,11 +543,8 @@ fn handle_osc(term: &mut Term<UiProxy>, proxy: &UiProxy, event: OscEvent) {
         // notifications ride the MSG socket into the shell's
         // notification center: same push, same queue, same DND gate as
         // a dbus client's (see notify.rs)
-        OscEvent::Notification { title, body } => crate::notify::send(
-            title.as_deref(),
-            &body,
-        ),
-        OscEvent::CommandStart | OscEvent::OutputStart => {},
+        OscEvent::Notification { title, body } => crate::notify::send(title.as_deref(), &body),
+        OscEvent::CommandStart | OscEvent::OutputStart => {}
     }
 }
 
@@ -545,7 +591,7 @@ fn pump_thread(
                 // EOF: child gone, buffer drained
                 proxy.forward(UiEvent::Exit);
                 return;
-            },
+            }
             Ok(n) => {
                 let bytes = &buf[..n];
                 let osc_events = osc.feed(bytes);
@@ -572,7 +618,7 @@ fn pump_thread(
                     }
                 }
                 proxy.forward(UiEvent::Wakeup);
-            },
+            }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
             Err(err) => {
                 // EIO is the normal end: the child exited and the kernel
@@ -583,7 +629,7 @@ fn pump_thread(
                 }
                 proxy.forward(UiEvent::Exit);
                 return;
-            },
+            }
         }
     }
 }
@@ -768,7 +814,9 @@ impl Engine {
         let pump_proxy = proxy.clone();
         let pump_term = term.clone();
         let master = pty_take_master(&mut pty);
-        let pump_master = master.try_clone().expect("clone the PTY master for the pump");
+        let pump_master = master
+            .try_clone()
+            .expect("clone the PTY master for the pump");
         let kitty = Arc::new(crate::kitty::Modes::default());
         let pump_kitty = kitty.clone();
         thread::Builder::new()
@@ -782,7 +830,9 @@ impl Engine {
         // paste into a stopped program. The writer takes the blocking
         // write; the UI thread only queues.
         let (write_tx, write_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
-        let writer_master = master.try_clone().expect("clone the PTY master for the writer");
+        let writer_master = master
+            .try_clone()
+            .expect("clone the PTY master for the writer");
         thread::Builder::new()
             .name("kuma-term-write".into())
             .spawn(move || {
@@ -859,8 +909,8 @@ impl Engine {
             ws_col: cols,
             ws_xpixel: (self.window_size.cell_width as u32 * cols as u32).min(u16::MAX as u32)
                 as u16,
-            ws_ypixel: (self.window_size.cell_height as u32 * lines as u32)
-                .min(u16::MAX as u32) as u16,
+            ws_ypixel: (self.window_size.cell_height as u32 * lines as u32).min(u16::MAX as u32)
+                as u16,
         };
         let ok = unsafe { libc::ioctl(self.master.as_raw_fd(), libc::TIOCSWINSZ, &winsize) };
         if ok != 0 {
@@ -906,7 +956,13 @@ impl Engine {
         let mut row = Row::default();
         let mut links = Vec::new();
         for column in 0..columns {
-            decode_and_push(&mut row, &mut links, &self.theme, content.colors, &term.grid()[line][Column(column)]);
+            decode_and_push(
+                &mut row,
+                &mut links,
+                &self.theme,
+                content.colors,
+                &term.grid()[line][Column(column)],
+            );
         }
         row.links = group_links(&row.cells, &links);
         Some(row)
@@ -915,7 +971,9 @@ impl Engine {
     /// A handle for background search scans: shares the term behind its
     /// fair mutex without moving the engine across threads.
     pub fn search_handle(&self) -> SearchHandle {
-        SearchHandle { term: self.term.clone() }
+        SearchHandle {
+            term: self.term.clone(),
+        }
     }
 
     /// Scroll the viewport to an absolute history offset (0 = live),
@@ -945,8 +1003,11 @@ impl Engine {
             Some(selection) => selection.update(point, cell_edge(edge)),
             None => {
                 // the emulator cleared under us (scroll or input); start over
-                term.selection =
-                    Some(Selection::new(SelectionType::Simple, point, cell_edge(edge)));
+                term.selection = Some(Selection::new(
+                    SelectionType::Simple,
+                    point,
+                    cell_edge(edge),
+                ));
             }
         }
     }
@@ -991,10 +1052,7 @@ impl Engine {
 
     /// Whether the program wants pastes wrapped in the bracket markers.
     pub fn bracketed_paste(&self) -> bool {
-        self.term
-            .lock()
-            .mode()
-            .contains(TermMode::BRACKETED_PASTE)
+        self.term.lock().mode().contains(TermMode::BRACKETED_PASTE)
     }
 
     /// The program's mouse reporting mode, if it asked for the pointer.
@@ -1017,8 +1075,7 @@ impl Engine {
         let term = self.term.lock();
         let content = term.renderable_content();
         let lines = term.screen_lines();
-        let mut rows: Vec<Row> =
-            (0..lines).map(|_| Row::default()).collect();
+        let mut rows: Vec<Row> = (0..lines).map(|_| Row::default()).collect();
         let mut mask = vec![false; lines];
         mask[row] = true;
         fill_rows(&self.theme, content, &mut rows, Some(&mask));
@@ -1159,8 +1216,7 @@ impl Engine {
             // the first pass moved its iterator: a fresh one for the
             // decode pass, over the same locked grid
             let content = term.renderable_content();
-            let mut rows: Vec<Row> =
-                (0..screen_lines).map(|_| Row::default()).collect();
+            let mut rows: Vec<Row> = (0..screen_lines).map(|_| Row::default()).collect();
             fill_rows(&self.theme, content, &mut rows, Some(&changed));
             for (row, changed_line) in changed.iter().enumerate() {
                 if !changed_line {
@@ -1184,8 +1240,11 @@ impl Engine {
             }
         }
 
-        let rows: Vec<Arc<Row>> =
-            self.line_cache.iter().map(|line| line.row.clone()).collect();
+        let rows: Vec<Arc<Row>> = self
+            .line_cache
+            .iter()
+            .map(|line| line.row.clone())
+            .collect();
 
         // the active selection, as viewport row spans for the renderer
         let selection = match (&term.selection, self.selection_mode) {
@@ -1387,11 +1446,16 @@ fn decode_and_push(
     };
     // SGR 58's color, through the same resolution the fg gets (a
     // Named or Indexed underline color rides the dynamic overrides)
-    let underline_color =
-        cell.underline_color().map(|color| palette::resolve(color, colors, theme));
+    let underline_color = cell
+        .underline_color()
+        .map(|color| palette::resolve(color, colors, theme));
 
     row.cells.push(RenderCell {
-        c: if flags.contains(Flags::HIDDEN) { ' ' } else { cell.c },
+        c: if flags.contains(Flags::HIDDEN) {
+            ' '
+        } else {
+            cell.c
+        },
         fg,
         bg,
         bold: flags.contains(Flags::BOLD),
@@ -1414,7 +1478,11 @@ fn group_links(cells: &[RenderCell], links: &[Option<cell::Hyperlink>]) -> Vec<L
         if cells[i].spacer {
             continue;
         }
-        let width = if cells.get(i + 1).is_some_and(|next| next.spacer) { 2 } else { 1 };
+        let width = if cells.get(i + 1).is_some_and(|next| next.spacer) {
+            2
+        } else {
+            1
+        };
         match (&links[i], out.last_mut()) {
             (Some(link), Some(open)) if open.uri == link.uri() => open.len += width,
             (Some(link), _) => out.push(LinkSpan {
@@ -1422,7 +1490,7 @@ fn group_links(cells: &[RenderCell], links: &[Option<cell::Hyperlink>]) -> Vec<L
                 len: width,
                 uri: link.uri().to_owned(),
             }),
-            (None, _) => {},
+            (None, _) => {}
         }
         col += width;
     }
@@ -1485,7 +1553,10 @@ mod tests {
         let (tx, _rx) = futures::channel::mpsc::unbounded::<UiEvent>();
         Term::new(
             alacritty_terminal::term::Config::default(),
-            &GridDims { columns: cols, screen_lines: lines },
+            &GridDims {
+                columns: cols,
+                screen_lines: lines,
+            },
             UiProxy { tx },
         )
     }
@@ -1560,7 +1631,10 @@ mod tests {
         let theme = Theme::builtin();
         // 4:2 double, 4:3 curly, 4:4 dotted, 4:5 dashed, then reset
         let mut term = test_term(10, 3);
-        feed(&mut term, b"\x1b[4:2md\x1b[4:3mc\x1b[4:4mo\x1b[4:5ma\x1b[0mx");
+        feed(
+            &mut term,
+            b"\x1b[4:2md\x1b[4:3mc\x1b[4:4mo\x1b[4:5ma\x1b[0mx",
+        );
         let rows = filled(&theme, &term);
         assert_eq!(rows[0].cells[0].underline, Underline::Double);
         assert_eq!(rows[0].cells[1].underline, Underline::Curly);
@@ -1626,7 +1700,9 @@ mod tests {
         // DECSCUSR 0 resets to the term's default style
         feed(&mut term, b"\x1b[0 q");
         assert_eq!(
-            cursor_spot(&term, &term.renderable_content()).unwrap().shape,
+            cursor_spot(&term, &term.renderable_content())
+                .unwrap()
+                .shape,
             CursorShape::Block
         );
     }
@@ -1678,8 +1754,14 @@ mod tests {
         // fewer (or none), and the cap is honored exactly
         let (tx, _rx) = futures::channel::mpsc::unbounded::<UiEvent>();
         let mut term = Term::new(
-            alacritty_terminal::term::Config { scrolling_history: 5, ..Default::default() },
-            &GridDims { columns: 10, screen_lines: 3 },
+            alacritty_terminal::term::Config {
+                scrolling_history: 5,
+                ..Default::default()
+            },
+            &GridDims {
+                columns: 10,
+                screen_lines: 3,
+            },
             UiProxy { tx },
         );
         for _ in 0..50 {
@@ -1695,8 +1777,14 @@ mod tests {
         // there and the scan spans it
         let (tx, _rx) = futures::channel::mpsc::unbounded::<UiEvent>();
         let mut term = Term::new(
-            alacritty_terminal::term::Config { scrolling_history: 100, ..Default::default() },
-            &GridDims { columns: 20, screen_lines: 3 },
+            alacritty_terminal::term::Config {
+                scrolling_history: 100,
+                ..Default::default()
+            },
+            &GridDims {
+                columns: 20,
+                screen_lines: 3,
+            },
             UiProxy { tx },
         );
         feed(&mut term, b"needle\r\n");
@@ -1743,9 +1831,18 @@ mod tests {
 
     #[test]
     fn sgr_mouse_encoding_is_one_based_and_marked_releases() {
-        assert_eq!(encode_mouse(true, MOUSE_LEFT, 0, 0, false), b"\x1b[<0;1;1M".to_vec());
-        assert_eq!(encode_mouse(true, MOUSE_RIGHT, 3, 7, false), b"\x1b[<2;4;8M".to_vec());
-        assert_eq!(encode_mouse(true, MOUSE_LEFT, 3, 7, true), b"\x1b[<0;4;8m".to_vec());
+        assert_eq!(
+            encode_mouse(true, MOUSE_LEFT, 0, 0, false),
+            b"\x1b[<0;1;1M".to_vec()
+        );
+        assert_eq!(
+            encode_mouse(true, MOUSE_RIGHT, 3, 7, false),
+            b"\x1b[<2;4;8M".to_vec()
+        );
+        assert_eq!(
+            encode_mouse(true, MOUSE_LEFT, 3, 7, true),
+            b"\x1b[<0;4;8m".to_vec()
+        );
         // the wheel is press-only and keeps its high button numbers
         assert_eq!(
             encode_mouse(true, MOUSE_WHEEL_UP, 9, 2, false),
@@ -1814,11 +1911,7 @@ mod tests {
     }
 
     /// Mirror of the engine's gesture: anchor, drag, park on the term.
-    fn drag_select(
-        term: &mut Term<UiProxy>,
-        from: (i32, usize),
-        to: (i32, usize),
-    ) {
+    fn drag_select(term: &mut Term<UiProxy>, from: (i32, usize), to: (i32, usize)) {
         let mut selection = Selection::new(
             SelectionType::Simple,
             Point::new(Line(from.0), Column(from.1)),
@@ -1860,9 +1953,21 @@ mod tests {
         assert_eq!(
             spans,
             vec![
-                SelectSpan { row: 0, start: 2, len: 8 },
-                SelectSpan { row: 1, start: 0, len: 10 },
-                SelectSpan { row: 2, start: 0, len: 6 },
+                SelectSpan {
+                    row: 0,
+                    start: 2,
+                    len: 8
+                },
+                SelectSpan {
+                    row: 1,
+                    start: 0,
+                    len: 10
+                },
+                SelectSpan {
+                    row: 2,
+                    start: 0,
+                    len: 6
+                },
             ]
         );
     }
@@ -1881,8 +1986,16 @@ mod tests {
         assert_eq!(
             spans,
             vec![
-                SelectSpan { row: 1, start: 2, len: 8 },
-                SelectSpan { row: 2, start: 0, len: 10 },
+                SelectSpan {
+                    row: 1,
+                    start: 2,
+                    len: 8
+                },
+                SelectSpan {
+                    row: 2,
+                    start: 0,
+                    len: 10
+                },
             ]
         );
     }
@@ -1898,8 +2011,16 @@ mod tests {
         assert_eq!(
             spans,
             vec![
-                SelectSpan { row: 0, start: 0, len: 10 },
-                SelectSpan { row: 1, start: 0, len: 10 },
+                SelectSpan {
+                    row: 0,
+                    start: 0,
+                    len: 10
+                },
+                SelectSpan {
+                    row: 1,
+                    start: 0,
+                    len: 10
+                },
             ]
         );
     }
@@ -1912,7 +2033,14 @@ mod tests {
             false,
         );
         let spans = selection_spans(&range, SelectMode::Char, 0, 2, 10);
-        assert_eq!(spans, vec![SelectSpan { row: 0, start: 2, len: 1 }]);
+        assert_eq!(
+            spans,
+            vec![SelectSpan {
+                row: 0,
+                start: 2,
+                len: 1
+            }]
+        );
     }
 
     #[test]
@@ -1937,8 +2065,7 @@ mod tests {
         // oldest history first, and never out of buffer order
         for pair in hits.windows(2) {
             assert!(
-                (pair[0].from.line, pair[0].from.column)
-                    < (pair[1].from.line, pair[1].from.column)
+                (pair[0].from.line, pair[0].from.column) < (pair[1].from.line, pair[1].from.column)
             );
         }
         // "find" occupies columns 0..=3 of its row
@@ -2038,12 +2165,13 @@ mod tests {
         // the parser, and the EIO exit path in one go. Env mutation is
         // safe here: the PTY_ENV_LOCK keeps the other engine-spawning
         // test from reading a clobbered fixture.
-        let _env = crate::PTY_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = crate::PTY_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         unsafe { std::env::set_var("KUMA_TERM_COMMAND", "echo kuma") };
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<UiEvent>();
-        let mut engine =
-            Engine::new(window_size, crate::theme::Theme::builtin(), tx, None, None)
-                .expect("engine with a live pty");
+        let mut engine = Engine::new(window_size, crate::theme::Theme::builtin(), tx, None, None)
+            .expect("engine with a live pty");
 
         // pump the event channel until the child exits, with a wall clock
         // bound so a broken pump fails instead of hanging the suite
@@ -2062,9 +2190,9 @@ mod tests {
                     }) {
                         saw_text = true;
                     }
-                },
+                }
                 Some(UiEvent::Exit) => saw_exit = true,
-                Some(_) => {},
+                Some(_) => {}
                 None => break,
             }
         }
@@ -2090,7 +2218,9 @@ mod tests {
         // set (as a kuma-launch'd kuma-term inside a kuma-launch'd
         // kuma-term would see), the explicit command runs and the
         // hook's script does not
-        let _env = crate::PTY_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = crate::PTY_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         unsafe { std::env::set_var("KUMA_TERM_COMMAND", "echo envhook-mistake") };
         let (tx, mut rx) = futures::channel::mpsc::unbounded::<UiEvent>();
         let mut engine = Engine::new(
@@ -2115,9 +2245,9 @@ mod tests {
                         saw_direct |= line.contains("direct-wins");
                         saw_hook |= line.contains("envhook");
                     }
-                },
+                }
                 Some(UiEvent::Exit) => saw_exit = true,
-                Some(_) => {},
+                Some(_) => {}
                 None => break,
             }
         }
@@ -2142,7 +2272,9 @@ mod tests {
         };
         // the lock keeps the other engine tests from spawning beside
         // this one (live PTYs race the same shell startup)
-        let _env = crate::PTY_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = crate::PTY_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         use std::time::Duration;
         // the command rides the -e argument, not the env hook (see the
         // damage test's note): the child pushes one keyboard mode, so
@@ -2168,7 +2300,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(50));
         }
-        assert!(applied, "the program's keyboard push never reached the flags");
+        assert!(
+            applied,
+            "the program's keyboard push never reached the flags"
+        );
     }
 
     #[test]
@@ -2184,7 +2319,9 @@ mod tests {
         };
         // the lock keeps the other engine tests from spawning beside
         // this one (three live PTYs race the same shell startup)
-        let _env = crate::PTY_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = crate::PTY_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         // the command rides the -e argument, not the env hook: the env
         // var is process-global and would redirect the other engine
         // tests' shells running beside this one
@@ -2193,7 +2330,11 @@ mod tests {
             window_size,
             crate::theme::Theme::builtin(),
             tx,
-            Some(vec!["sh".to_string(), "-c".to_string(), "echo one; sleep 30".to_string()]),
+            Some(vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                "echo one; sleep 30".to_string(),
+            ]),
             None,
         )
         .expect("engine");
@@ -2204,7 +2345,11 @@ mod tests {
             match futures::executor::block_on(rx.next()) {
                 Some(UiEvent::Wakeup) => {
                     if engine.snapshot(true).rows.iter().any(|r| {
-                        r.cells.iter().map(|c| c.c).collect::<String>().contains("one")
+                        r.cells
+                            .iter()
+                            .map(|c| c.c)
+                            .collect::<String>()
+                            .contains("one")
                     }) {
                         break;
                     }
@@ -2219,7 +2364,11 @@ mod tests {
         let first = engine.snapshot(true);
         let second = engine.snapshot(true);
         assert!(
-            first.rows.iter().zip(&second.rows).all(|(a, b)| Arc::ptr_eq(a, b)),
+            first
+                .rows
+                .iter()
+                .zip(&second.rows)
+                .all(|(a, b)| Arc::ptr_eq(a, b)),
             "a still grid must reuse every line"
         );
 
@@ -2233,11 +2382,13 @@ mod tests {
             match futures::executor::block_on(rx.next()) {
                 Some(UiEvent::Wakeup) => {
                     let snap = engine.snapshot(true);
-                    if snap
-                        .rows
-                        .iter()
-                        .any(|r| r.cells.iter().map(|c| c.c).collect::<String>().contains("two"))
-                    {
+                    if snap.rows.iter().any(|r| {
+                        r.cells
+                            .iter()
+                            .map(|c| c.c)
+                            .collect::<String>()
+                            .contains("two")
+                    }) {
                         break snap;
                     }
                 }
@@ -2289,7 +2440,10 @@ mod tests {
         let proxy = UiProxy { tx: tx.clone() };
         let mut term = Term::new(
             alacritty_terminal::term::Config::default(),
-            &GridDims { columns: 10, screen_lines: 3 },
+            &GridDims {
+                columns: 10,
+                screen_lines: 3,
+            },
             proxy.clone(),
         );
         // push history so the mark's chunk scrolls the screen behind it
@@ -2314,7 +2468,10 @@ mod tests {
         let (ref_tx, _ref_rx) = futures::channel::mpsc::unbounded::<UiEvent>();
         let mut boundary = Term::new(
             alacritty_terminal::term::Config::default(),
-            &GridDims { columns: 10, screen_lines: 3 },
+            &GridDims {
+                columns: 10,
+                screen_lines: 3,
+            },
             UiProxy { tx: ref_tx },
         );
         feed(&mut boundary, b"one\r\ntwo\r\nthree\r\nfour\r\nfive\r\n");
@@ -2344,7 +2501,9 @@ mod tests {
         if std::env::var("KUMA_TERM_SKIP_PTY_TEST").is_ok() {
             return;
         }
-        let _env = crate::PTY_ENV_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let _env = crate::PTY_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let window_size = WindowSize {
             num_cols: 20,
             num_lines: 5,
@@ -2360,7 +2519,11 @@ mod tests {
             window_size,
             crate::theme::Theme::builtin(),
             tx,
-            Some(vec!["sh".to_string(), "-c".to_string(), "pwd; sleep 30".to_string()]),
+            Some(vec![
+                "sh".to_string(),
+                "-c".to_string(),
+                "pwd; sleep 30".to_string(),
+            ]),
             Some("/tmp".into()),
         )
         .expect("engine with a live pty");
@@ -2369,13 +2532,17 @@ mod tests {
             match futures::executor::block_on(rx.next()) {
                 Some(UiEvent::Wakeup) => {
                     let saw_tmp = engine.snapshot(true).rows.iter().any(|row| {
-                        row.cells.iter().map(|c| c.c).collect::<String>().contains("/tmp")
+                        row.cells
+                            .iter()
+                            .map(|c| c.c)
+                            .collect::<String>()
+                            .contains("/tmp")
                     });
                     if saw_tmp {
                         return;
                     }
                 }
-                Some(_) => {},
+                Some(_) => {}
                 None => panic!("the pump died mid-test"),
             }
         }

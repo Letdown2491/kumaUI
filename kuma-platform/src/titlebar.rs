@@ -17,9 +17,9 @@ use std::{
 };
 
 use gpui::{
-    div, px, svg, App, Div, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Point,
-    Pixels, Rgba, SharedString, Stateful, StatefulInteractiveElement, Styled, Tiling, Window,
-    WindowControls,
+    App, Div, InteractiveElement, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, Rgba,
+    SharedString, Stateful, StatefulInteractiveElement, Styled, Tiling, Window, WindowControls,
+    div, px, svg,
 };
 
 /// The bar's height: Zed's own Linux bar number, 1.75rem floored at
@@ -81,12 +81,8 @@ pub struct Assets;
 impl gpui::AssetSource for Assets {
     fn load(&self, path: &str) -> anyhow::Result<Option<std::borrow::Cow<'static, [u8]>>> {
         let bytes: Option<&'static [u8]> = match path {
-            "icons/titlebar_minimize.svg" => {
-                Some(include_bytes!("../icons/titlebar_minimize.svg"))
-            }
-            "icons/titlebar_maximize.svg" => {
-                Some(include_bytes!("../icons/titlebar_maximize.svg"))
-            }
+            "icons/titlebar_minimize.svg" => Some(include_bytes!("../icons/titlebar_minimize.svg")),
+            "icons/titlebar_maximize.svg" => Some(include_bytes!("../icons/titlebar_maximize.svg")),
             "icons/titlebar_close.svg" => Some(include_bytes!("../icons/titlebar_close.svg")),
             _ => None,
         };
@@ -211,11 +207,15 @@ pub fn bar_with_close(
                 ),
         ))
         .child(
-            div().flex_1().h_full().flex().child(draggable(
-                &last_press,
-                div().id("kuma-titlebar-drag-right").flex_1().h_full(),
-            ))
-            .child(buttons),
+            div()
+                .flex_1()
+                .h_full()
+                .flex()
+                .child(draggable(
+                    &last_press,
+                    div().id("kuma-titlebar-drag-right").flex_1().h_full(),
+                ))
+                .child(buttons),
         )
 }
 
@@ -226,25 +226,22 @@ type LastPress = Rc<Cell<Option<(Instant, Point<Pixels>)>>>;
 /// window (a second press inside the double-click window zooms
 /// instead), right press opens the compositor's window menu.
 fn draggable<E: InteractiveElement>(check: &LastPress, zone: E) -> E {
-    zone.on_mouse_down(
-        MouseButton::Left,
-        {
-            let check = Rc::clone(check);
-            move |event: &MouseDownEvent, window, _| {
-                let now = Instant::now();
-                let repeat = check.take().is_some_and(|(at, at_position)| {
-                    now.duration_since(at) <= DOUBLE_CLICK
-                        && (event.position - at_position).magnitude() <= DOUBLE_CLICK_DRIFT
-                });
-                if repeat {
-                    window.zoom_window();
-                } else {
-                    check.set(Some((now, event.position)));
-                    window.start_window_move();
-                }
+    zone.on_mouse_down(MouseButton::Left, {
+        let check = Rc::clone(check);
+        move |event: &MouseDownEvent, window, _| {
+            let now = Instant::now();
+            let repeat = check.take().is_some_and(|(at, at_position)| {
+                now.duration_since(at) <= DOUBLE_CLICK
+                    && (event.position - at_position).magnitude() <= DOUBLE_CLICK_DRIFT
+            });
+            if repeat {
+                window.zoom_window();
+            } else {
+                check.set(Some((now, event.position)));
+                window.start_window_move();
             }
-        },
-    )
+        }
+    })
     .on_mouse_down(MouseButton::Right, |event: &MouseDownEvent, window, _| {
         window.show_window_menu(event.position);
     })
@@ -306,16 +303,39 @@ mod tests {
             minimize: true,
             window_menu: true,
         };
-        assert_eq!(buttons_for(all), vec![Control::Minimize, Control::Maximize, Control::Close]);
+        assert_eq!(
+            buttons_for(all),
+            vec![Control::Minimize, Control::Maximize, Control::Close]
+        );
 
-        let no_minimize = WindowControls { minimize: false, ..all };
-        assert_eq!(buttons_for(no_minimize), vec![Control::Maximize, Control::Close]);
+        let no_minimize = WindowControls {
+            minimize: false,
+            ..all
+        };
+        assert_eq!(
+            buttons_for(no_minimize),
+            vec![Control::Maximize, Control::Close]
+        );
 
-        let no_maximize = WindowControls { maximize: false, ..all };
-        assert_eq!(buttons_for(no_maximize), vec![Control::Minimize, Control::Close]);
+        let no_maximize = WindowControls {
+            maximize: false,
+            ..all
+        };
+        assert_eq!(
+            buttons_for(no_maximize),
+            vec![Control::Minimize, Control::Close]
+        );
 
-        let bare = WindowControls { minimize: false, maximize: false, ..all };
-        assert_eq!(buttons_for(bare), vec![Control::Close], "close is always offered");
+        let bare = WindowControls {
+            minimize: false,
+            maximize: false,
+            ..all
+        };
+        assert_eq!(
+            buttons_for(bare),
+            vec![Control::Close],
+            "close is always offered"
+        );
     }
 
     /// The glyphs must rasterize to actual ink: a path the SVG parser

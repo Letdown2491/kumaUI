@@ -292,9 +292,8 @@ fn parse_disk_devs(text: &str) -> Vec<(String, u64, u64)> {
 
 /// Byte totals across a device list.
 fn sum_devs(devs: &[(String, u64, u64)]) -> (u64, u64) {
-    devs.iter().fold((0, 0), |(read, written), (_, a, b)| {
-        (read + a, written + b)
-    })
+    devs.iter()
+        .fold((0, 0), |(read, written), (_, a, b)| (read + a, written + b))
 }
 
 /// /proc/meminfo into the disjoint bucket set, kilobytes grown to
@@ -375,8 +374,7 @@ fn is_disk(name: &str) -> bool {
         let mut parts = rest.splitn(2, 'n');
         return match (parts.next(), parts.next()) {
             (Some(a), Some(b)) if !a.is_empty() && !b.is_empty() => {
-                a.bytes().all(|c| c.is_ascii_digit())
-                    && b.bytes().all(|c| c.is_ascii_digit())
+                a.bytes().all(|c| c.is_ascii_digit()) && b.bytes().all(|c| c.is_ascii_digit())
             }
             _ => false,
         };
@@ -454,7 +452,10 @@ mod tests {
             vec!["nvme0n1", "sda"],
             "partitions dropped, the rest name-sorted"
         );
-        assert_eq!(devs[0], ("nvme0n1".to_string(), 4096u64 * 512, 2048u64 * 512));
+        assert_eq!(
+            devs[0],
+            ("nvme0n1".to_string(), 4096u64 * 512, 2048u64 * 512)
+        );
         assert_eq!(devs[1], ("sda".to_string(), 2048u64 * 512, 1024u64 * 512));
     }
 
@@ -517,9 +518,7 @@ mod tests {
         assert!(vitals.psi.iter().all(|p| p.is_none_or(|v| v >= 0.)));
         // a sensor may or may not exist here (the build container has
         // no hwmon); when it does it reads like a temperature
-        assert!(vitals
-            .cpu_temp
-            .is_none_or(|t| (0. ..=150.).contains(&t)));
+        assert!(vitals.cpu_temp.is_none_or(|t| (0. ..=150.).contains(&t)));
         assert!(vitals.procs_running >= 1, "this test itself is running");
         assert!(vitals.core_count >= 1);
         assert!(vitals.mem.total > 0);

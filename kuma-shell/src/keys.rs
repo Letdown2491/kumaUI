@@ -8,7 +8,7 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, BoxShadow, Bounds, Div, FocusHandle, FocusId, InteractiveElement, KeyDownEvent, Keystroke,
+    App, Bounds, BoxShadow, Div, FocusHandle, FocusId, InteractiveElement, KeyDownEvent, Keystroke,
     MouseButton, Pixels, ScrollHandle, Stateful, Window, canvas, point, prelude::*, px, rgb,
 };
 
@@ -29,7 +29,10 @@ pub trait KeyTarget: InteractiveElement {
                     .inset()
             };
             // the later one is drawn over the earlier
-            style.shadow(vec![line(theme.inset, 2. * OUTLINE), line(theme.text, OUTLINE)])
+            style.shadow(vec![
+                line(theme.inset, 2. * OUTLINE),
+                line(theme.text, OUTLINE),
+            ])
         })
     }
 
@@ -77,10 +80,15 @@ pub fn navigate(event: &KeyDownEvent, window: &mut Window, cx: &mut App) {
         // arrows start where Tab would
         return order(matches!(way, Way::Down | Way::Right), window, cx);
     };
-    let others = stops.iter().filter(|(handle, _)| !handle.is_focused(window));
+    let others = stops
+        .iter()
+        .filter(|(handle, _)| !handle.is_focused(window));
     let beside = nearest(at.1, way, others.clone().map(|(_, bounds)| *bounds));
     // at the edge, the focus stays where it is
-    if let Some(handle) = beside.and_then(|ix| others.clone().nth(ix)).map(|(handle, _)| handle.clone()) {
+    if let Some(handle) = beside
+        .and_then(|ix| others.clone().nth(ix))
+        .map(|(handle, _)| handle.clone())
+    {
         handle.focus(window, cx);
     }
 }
@@ -133,7 +141,11 @@ fn step(key: &Keystroke) -> Option<Step> {
 /// a side. When nothing lies wholly past the edge, one that overlaps
 /// `from` with its middle further along: a switch inside a row that is
 /// itself a control.
-fn nearest(from: Bounds<Pixels>, way: Way, stops: impl Iterator<Item = Bounds<Pixels>> + Clone) -> Option<usize> {
+fn nearest(
+    from: Bounds<Pixels>,
+    way: Way,
+    stops: impl Iterator<Item = Bounds<Pixels>> + Clone,
+) -> Option<usize> {
     // (start, end) along the way, and across it; Up and Left flip the
     // sign so that "past" always means larger
     let along = |b: Bounds<Pixels>| -> (f32, f32) {
@@ -252,7 +264,8 @@ mod tests {
 
     #[test]
     fn tab_and_arrows_move_but_shortcuts_do_not() {
-        let way = |key: &str| step(&Keystroke::parse_with_os(key, gpui::OperatingSystem::Linux).unwrap());
+        let way =
+            |key: &str| step(&Keystroke::parse_with_os(key, gpui::OperatingSystem::Linux).unwrap());
         assert_eq!(way("tab"), Some(Step::Tab(true)));
         assert_eq!(way("shift-tab"), Some(Step::Tab(false)));
         assert_eq!(way("down"), Some(Step::Arrow(Way::Down)));
@@ -284,7 +297,9 @@ mod tests {
             rect(120., 90., 140., 30.), // 5 row three, left half
             rect(280., 90., 140., 30.), // 6 row three, right half
         ];
-        let go = |from: usize, way| nearest(stops[from], way, stops.iter().copied()).filter(|ix| *ix != from);
+        let go = |from: usize, way| {
+            nearest(stops[from], way, stops.iter().copied()).filter(|ix| *ix != from)
+        };
         // down the rail stays in the rail, though the page comes next in order
         assert_eq!(go(0, Way::Down), Some(1));
         assert_eq!(go(2, Way::Down), None);
@@ -328,13 +343,24 @@ mod tests {
     impl gpui::Render for Grid {
         fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
             let stop = |id: &'static str, focus: &FocusHandle| {
-                gpui::div().id(id).track_focus(focus).key_stop().w(px(50.)).h(px(20.))
+                gpui::div()
+                    .id(id)
+                    .track_focus(focus)
+                    .key_stop()
+                    .w(px(50.))
+                    .h(px(20.))
             };
             gpui::div()
                 .size_full()
                 .track_focus(&self.panel)
                 .on_key_down(navigate)
-                .child(gpui::div().flex().gap(px(10.)).child(stop("a", &self.a)).child(stop("b", &self.b)))
+                .child(
+                    gpui::div()
+                        .flex()
+                        .gap(px(10.))
+                        .child(stop("a", &self.a))
+                        .child(stop("b", &self.b)),
+                )
                 .child(gpui::div().flex().mt(px(10.)).child(stop("c", &self.c)))
         }
     }

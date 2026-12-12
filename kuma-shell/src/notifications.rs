@@ -3,8 +3,8 @@
 //! bar read from. No separate mako process: the shell *is* the daemon.
 
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Local};
@@ -267,9 +267,7 @@ impl NotificationState {
         let scheduled = {
             let s = settings.read(cx).notifications;
             match (s.quiet_from, s.quiet_to) {
-                (Some(from), Some(to)) => {
-                    crate::settings::in_quiet_window(now_minutes(), from, to)
-                }
+                (Some(from), Some(to)) => crate::settings::in_quiet_window(now_minutes(), from, to),
                 _ => false,
             }
         };
@@ -322,19 +320,14 @@ impl NotificationState {
         let scheduled = {
             let s = self.settings.read(cx).notifications;
             match (s.quiet_from, s.quiet_to) {
-                (Some(from), Some(to)) => {
-                    crate::settings::in_quiet_window(now_minutes(), from, to)
-                }
+                (Some(from), Some(to)) => crate::settings::in_quiet_window(now_minutes(), from, to),
                 _ => false,
             }
         };
         if scheduled != self.scheduled {
             self.scheduled = scheduled;
             self.manual_override = None;
-            log::info!(
-                "quiet hours {}",
-                if scheduled { "on" } else { "off" }
-            );
+            log::info!("quiet hours {}", if scheduled { "on" } else { "off" });
             cx.notify();
             self.fill_stage(cx);
         }
@@ -589,7 +582,10 @@ impl NotificationState {
     pub fn panel_opened(&mut self, cx: &mut Context<Self>) {
         self.panels += 1;
         self.toast_queue.retain(|&queued| {
-            let stays = self.notifications.iter().any(|n| n.id == queued && n.stays());
+            let stays = self
+                .notifications
+                .iter()
+                .any(|n| n.id == queued && n.stays());
             if stays {
                 hold(&mut self.held, queued, false);
             }
@@ -686,8 +682,7 @@ impl NotificationState {
         let Some(notification) = self.notifications.iter().find(|n| n.id == id).cloned() else {
             return;
         };
-        let duration =
-            (!notification.stays()).then(|| toast_duration(notification.expire_timeout));
+        let duration = (!notification.stays()).then(|| toast_duration(notification.expire_timeout));
         // with no clock, it would keep whatever waits behind it
         // waiting, so after a toast's usual time it steps aside
         if duration.is_none() && !self.toast_queue.is_empty() {
@@ -778,11 +773,9 @@ impl NotificationState {
     }
 
     fn toast_hovered(&self, cx: &Context<Self>) -> bool {
-        self.toast.as_ref().is_some_and(|(_, handle)| {
-            handle
-                .read(cx)
-                .is_ok_and(|view| view.paused_at.is_some())
-        })
+        self.toast
+            .as_ref()
+            .is_some_and(|(_, handle)| handle.read(cx).is_ok_and(|view| view.paused_at.is_some()))
     }
 
     /// A toast that stays steps aside for whatever queued behind it:
@@ -790,11 +783,7 @@ impl NotificationState {
     /// leaves.
     pub fn make_way(&mut self, id: u32, cx: &mut Context<Self>) {
         let visible = self.toast.as_ref().is_some_and(|(toast, _)| *toast == id);
-        if visible
-            && !self.toast_queue.is_empty()
-            && self.stays(id)
-            && !self.toast_hovered(cx)
-        {
+        if visible && !self.toast_queue.is_empty() && self.stays(id) && !self.toast_hovered(cx) {
             hold(&mut self.held, id, true);
             self.close_toast(cx);
             self.advance_toast(cx);
@@ -859,7 +848,10 @@ impl NotificationState {
     /// Close the toast if it's showing this notification, and if it
     /// was, bring the next queued one on stage.
     fn close_toast_if(&mut self, id: u32, cx: &mut Context<Self>) {
-        let was_visible = self.toast.as_ref().is_some_and(|(toast_id, _)| *toast_id == id);
+        let was_visible = self
+            .toast
+            .as_ref()
+            .is_some_and(|(toast_id, _)| *toast_id == id);
         if was_visible {
             self.close_toast(cx);
             self.advance_toast(cx);
@@ -970,7 +962,12 @@ fn unused_images(gone: &Notification, list: &[Notification]) -> Vec<Arc<gpui::Re
             })
     }
     rasters(gone)
-        .filter(|image| !list.iter().flat_map(rasters).any(|shown| Arc::ptr_eq(shown, image)))
+        .filter(|image| {
+            !list
+                .iter()
+                .flat_map(rasters)
+                .any(|shown| Arc::ptr_eq(shown, image))
+        })
         .cloned()
         .collect()
 }
@@ -1140,7 +1137,11 @@ mod tests {
         attention.waiting.insert(3);
         assert_eq!(attention.count(&list), 3);
         attention.seen_all();
-        assert_eq!(attention.count(&list), 2, "the prompt and the shell's ask still wait");
+        assert_eq!(
+            attention.count(&list),
+            2,
+            "the prompt and the shell's ask still wait"
+        );
         // arriving while a panel shows it is seen at once
         attention.arrived(1, true);
         assert_eq!(attention.count(&list), 2);
@@ -1293,7 +1294,10 @@ mod tests {
             picture: None,
             summary: "Bluetooth Authentication".into(),
             body: String::new(),
-            actions: keys.iter().map(|key| (key.to_string(), key.to_string())).collect(),
+            actions: keys
+                .iter()
+                .map(|key| (key.to_string(), key.to_string()))
+                .collect(),
             urgency: Urgency::Normal,
             received_at: Local::now(),
             expire_timeout,
@@ -1331,9 +1335,9 @@ mod tests {
     #[test]
     fn an_image_is_freed_when_nothing_else_shows_it() {
         fn raster() -> Arc<gpui::RenderImage> {
-            Arc::new(gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(
-                image::RgbaImage::new(1, 1)
-            )]))
+            Arc::new(gpui::RenderImage::new(smallvec::smallvec![
+                image::Frame::new(image::RgbaImage::new(1, 1))
+            ]))
         }
         let (icon, photo) = (raster(), raster());
         let mut gone = notification(1);
@@ -1341,7 +1345,10 @@ mod tests {
         gone.icon = Some(IconImage::Raster(icon.clone()));
         gone.picture = Some(IconImage::Raster(photo.clone()));
         let freed = |list: &[Notification]| {
-            unused_images(&gone, list).iter().map(|image| image.id).collect::<Vec<_>>()
+            unused_images(&gone, list)
+                .iter()
+                .map(|image| image.id)
+                .collect::<Vec<_>>()
         };
         assert_eq!(freed(&[]), [icon.id, photo.id]);
         assert_eq!(freed(&[notification(2)]), [icon.id, photo.id]);

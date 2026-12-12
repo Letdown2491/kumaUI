@@ -28,8 +28,8 @@ pub(crate) fn read_epub_meta(path: &Path) -> Option<BookMeta> {
     let opf_raw = read_entry(&mut zip, &opf_path)?;
     let opf_raw = String::from_utf8_lossy(&opf_raw).into_owned();
     let opf = roxmltree::Document::parse(&opf_raw).ok()?;
-    let cover = opf_cover_href(&opf)
-        .and_then(|href| read_entry(&mut zip, &opf_entry(&opf_path, &href)));
+    let cover =
+        opf_cover_href(&opf).and_then(|href| read_entry(&mut zip, &opf_entry(&opf_path, &href)));
     Some(BookMeta {
         title: opf_dc(&opf, "title"),
         author: opf_dc(&opf, "creator"),
@@ -52,7 +52,10 @@ pub(crate) fn read_spine(path: &Path) -> Option<Vec<String>> {
         .descendants()
         .filter(|node| node.tag_name().name() == "item")
         .filter_map(|node| {
-            Some((node.attribute("id")?.to_string(), node.attribute("href")?.to_string()))
+            Some((
+                node.attribute("id")?.to_string(),
+                node.attribute("href")?.to_string(),
+            ))
         })
         .collect();
     let spine: Vec<String> = opf
@@ -79,9 +82,7 @@ pub(crate) fn read_chapter(path: &Path, chapter: usize) -> Option<Vec<ChapterBlo
 /// The container.xml-to-OPF road every reader takes: the OPF's
 /// zip-root path. The OPF itself is parsed by the caller, in place:
 /// roxmltree's Document borrows its text, so it cannot travel.
-fn open_opf<R: std::io::Read + std::io::Seek>(
-    zip: &mut zip::ZipArchive<R>,
-) -> Option<String> {
+fn open_opf<R: std::io::Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>) -> Option<String> {
     let container = read_entry(zip, "META-INF/container.xml")?;
     let container = String::from_utf8_lossy(&container).into_owned();
     let container = roxmltree::Document::parse(&container).ok()?;
@@ -119,7 +120,8 @@ fn opf_cover_href(opf: &roxmltree::Document) -> Option<String> {
         }
     })?;
     opf.descendants().find_map(|node| {
-        let is_it = node.tag_name().name() == "item" && node.attribute("id") == Some(cover_id.as_str());
+        let is_it =
+            node.tag_name().name() == "item" && node.attribute("id") == Some(cover_id.as_str());
         if is_it {
             node.attribute("href").map(String::from)
         } else {
@@ -159,7 +161,11 @@ pub(crate) enum ChapterBlock {
         quote: bool,
     },
     /// A heading, level 1..=6; renders bold at a size by level.
-    Heading { level: u8, text: String, runs: Vec<ChapterRun> },
+    Heading {
+        level: u8,
+        text: String,
+        runs: Vec<ChapterRun>,
+    },
     /// A horizontal rule.
     Rule,
 }
@@ -310,7 +316,11 @@ pub(crate) fn chapter_blocks(bytes: &[u8]) -> Vec<ChapterBlock> {
         let tail = "\u{2026} the chapter continues in the reader";
         b.blocks.push(ChapterBlock::Para {
             text: tail.to_string(),
-            runs: vec![ChapterRun { len: tail.len(), italic: true, bold: false }],
+            runs: vec![ChapterRun {
+                len: tail.len(),
+                italic: true,
+                bold: false,
+            }],
             quote: false,
         });
     }
@@ -336,9 +346,10 @@ struct Builder {
 
 impl Builder {
     fn push_raw(&mut self, text: &str) {
-        let extend = self.runs.last_mut().filter(|run| {
-            run.italic == (self.italics > 0) && run.bold == (self.bolds > 0)
-        });
+        let extend = self
+            .runs
+            .last_mut()
+            .filter(|run| run.italic == (self.italics > 0) && run.bold == (self.bolds > 0));
         match extend {
             Some(run) => run.len += text.len(),
             None => self.runs.push(ChapterRun {
@@ -409,7 +420,9 @@ fn drop_blocks(raw: &str, blocks: &[&str]) -> String {
         let mut from = 0;
         while let Some(at) = lower[from..].find(opener.as_str()) {
             let start = from + at;
-            let Some(gt) = lower[start..].find('>') else { break };
+            let Some(gt) = lower[start..].find('>') else {
+                break;
+            };
             let content_start = start + gt + 1;
             let Some(end) = lower[content_start..].find(closer.as_str()) else {
                 cuts.push((start, raw.len()));
@@ -481,7 +494,10 @@ fn decode_entity(inner: &str) -> Option<String> {
         _ => {
             // numeric: decimal &#NNN; or hex &#xHH;
             let number = inner.strip_prefix('#')?;
-            let value = if let Some(hex) = number.strip_prefix('x').or_else(|| number.strip_prefix('X')) {
+            let value = if let Some(hex) = number
+                .strip_prefix('x')
+                .or_else(|| number.strip_prefix('X'))
+            {
                 u32::from_str_radix(hex, 16).ok()?
             } else {
                 number.parse::<u32>().ok()?
@@ -647,7 +663,10 @@ pub(crate) mod tests {
         let spine = read_spine(&path).unwrap();
         assert_eq!(
             spine,
-            vec!["OEBPS/text/ch1.xhtml".to_string(), "OEBPS/text/ch2.xhtml".to_string()]
+            vec![
+                "OEBPS/text/ch1.xhtml".to_string(),
+                "OEBPS/text/ch2.xhtml".to_string()
+            ]
         );
         let one = read_chapter(&path, 1).unwrap();
         // the heading structured, the entities decoded, nbsp a plain
@@ -657,15 +676,26 @@ pub(crate) mod tests {
             ChapterBlock::Heading {
                 level: 1,
                 text: "First".to_string(),
-                runs: vec![ChapterRun { len: 5, italic: false, bold: false }],
+                runs: vec![ChapterRun {
+                    len: 5,
+                    italic: false,
+                    bold: false
+                }],
             }
         );
-        assert!(matches!(&one[1], ChapterBlock::Para { text, quote: false, .. } if text == "alpha & omega"));
-        assert!(matches!(&one[2], ChapterBlock::Para { text, quote: false, .. } if text == "second line"));
+        assert!(
+            matches!(&one[1], ChapterBlock::Para { text, quote: false, .. } if text == "alpha & omega")
+        );
+        assert!(
+            matches!(&one[2], ChapterBlock::Para { text, quote: false, .. } if text == "second line")
+        );
         assert_eq!(one.len(), 3);
         let two = read_chapter(&path, 2).unwrap();
         let two_text = blocks_text(&two);
-        assert!(two_text.contains("beta <tag> text"), "entity undecoded: {two_text:?}");
+        assert!(
+            two_text.contains("beta <tag> text"),
+            "entity undecoded: {two_text:?}"
+        );
         assert!(two_text.contains("more A here"), "numeric entity undecoded");
         assert_eq!(read_chapter(&path, 3), None, "past the end");
         assert_eq!(read_chapter(&path, 0), None, "cover has no chapter");
@@ -683,7 +713,11 @@ pub(crate) mod tests {
             ChapterBlock::Heading {
                 level: 2,
                 text: "Title".to_string(),
-                runs: vec![ChapterRun { len: 5, italic: false, bold: false }],
+                runs: vec![ChapterRun {
+                    len: 5,
+                    italic: false,
+                    bold: false
+                }],
             }
         );
         assert_eq!(
@@ -691,9 +725,21 @@ pub(crate) mod tests {
             ChapterBlock::Para {
                 text: "quoted deep words".to_string(),
                 runs: vec![
-                    ChapterRun { len: 7, italic: false, bold: false },
-                    ChapterRun { len: 4, italic: true, bold: false },
-                    ChapterRun { len: 6, italic: false, bold: false },
+                    ChapterRun {
+                        len: 7,
+                        italic: false,
+                        bold: false
+                    },
+                    ChapterRun {
+                        len: 4,
+                        italic: true,
+                        bold: false
+                    },
+                    ChapterRun {
+                        len: 6,
+                        italic: false,
+                        bold: false
+                    },
                 ],
                 quote: true,
             }
@@ -703,16 +749,34 @@ pub(crate) mod tests {
             ChapterBlock::Para {
                 text: "plain bold & both".to_string(),
                 runs: vec![
-                    ChapterRun { len: 6, italic: false, bold: false },
-                    ChapterRun { len: 4, italic: false, bold: true },
-                    ChapterRun { len: 3, italic: false, bold: false },
-                    ChapterRun { len: 4, italic: true, bold: false },
+                    ChapterRun {
+                        len: 6,
+                        italic: false,
+                        bold: false
+                    },
+                    ChapterRun {
+                        len: 4,
+                        italic: false,
+                        bold: true
+                    },
+                    ChapterRun {
+                        len: 3,
+                        italic: false,
+                        bold: false
+                    },
+                    ChapterRun {
+                        len: 4,
+                        italic: true,
+                        bold: false
+                    },
                 ],
                 quote: false,
             }
         );
         assert_eq!(blocks[3], ChapterBlock::Rule);
-        assert!(matches!(&blocks[4], ChapterBlock::Para { text, quote: false, .. } if text == "after"));
+        assert!(
+            matches!(&blocks[4], ChapterBlock::Para { text, quote: false, .. } if text == "after")
+        );
     }
 
     #[test]

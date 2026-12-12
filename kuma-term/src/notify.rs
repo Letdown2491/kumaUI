@@ -31,7 +31,11 @@ pub fn send(title: Option<&str>, body: &str) {
     std::thread::Builder::new()
         .name("term-notify".into())
         .spawn(move || deliver(&payload))
-        .and_then(|handle| handle.join().map_err(|_| std::io::ErrorKind::BrokenPipe.into()))
+        .and_then(|handle| {
+            handle
+                .join()
+                .map_err(|_| std::io::ErrorKind::BrokenPipe.into())
+        })
         .unwrap_or_else(|err| log::warn!("notify send failed to start: {err}"));
 }
 

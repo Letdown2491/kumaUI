@@ -126,18 +126,13 @@ pub(super) fn parse_xbel(text: &str) -> Vec<RecentEntry> {
         };
         let modified = attr_value(attrs, "visited")
             .and_then(|ts| iso_to_secs(&ts))
-            .or_else(|| {
-                attr_value(attrs, "timestamp").and_then(|ts| ts.parse::<i64>().ok())
-            })
+            .or_else(|| attr_value(attrs, "timestamp").and_then(|ts| ts.parse::<i64>().ok()))
             .unwrap_or(0);
         // a file may appear more than once (appended by different
         // apps); keep the newest visit
         match out.iter_mut().find(|entry| entry.path == path) {
             Some(existing) => existing.modified = existing.modified.max(modified),
-            None => out.push(RecentEntry {
-                path,
-                modified,
-            }),
+            None => out.push(RecentEntry { path, modified }),
         }
     }
     out
@@ -162,11 +157,18 @@ pub(super) fn merge_recent(
     cap: usize,
 ) -> Vec<RecentEntry> {
     entries.retain(|entry| entry.path != path);
-    entries.insert(0, RecentEntry {
-        path,
-        modified: timestamp,
+    entries.insert(
+        0,
+        RecentEntry {
+            path,
+            modified: timestamp,
+        },
+    );
+    entries.sort_by(|a, b| {
+        b.modified
+            .cmp(&a.modified)
+            .then_with(|| a.path.cmp(&b.path))
     });
-    entries.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.path.cmp(&b.path)));
     entries.truncate(cap);
     entries
 }
@@ -254,7 +256,8 @@ impl Browser {
             .filter(|entry| entry.path != path)
             .collect();
         if let Some(store) = recent_xbel_path()
-            && let Err(err) = kuma_platform::files::write_atomic(&store, xbel_text(&entries).as_bytes())
+            && let Err(err) =
+                kuma_platform::files::write_atomic(&store, xbel_text(&entries).as_bytes())
         {
             log::error!("recent write: {err}");
         }
@@ -271,7 +274,10 @@ mod tests {
 
     #[test]
     fn path_uri_escapes_spaces() {
-        assert_eq!(path_uri(Path::new("/tmp/a b/c.txt")), "file:///tmp/a%20b/c.txt");
+        assert_eq!(
+            path_uri(Path::new("/tmp/a b/c.txt")),
+            "file:///tmp/a%20b/c.txt"
+        );
         assert_eq!(path_uri(Path::new("/tmp/plain")), "file:///tmp/plain");
     }
 
@@ -298,7 +304,10 @@ mod tests {
         assert_eq!(entries[0].path, PathBuf::from("/home/martin/notes.md"));
         // 2026-10-05T09:30:00Z as unix seconds
         assert_eq!(entries[0].modified, 1791192600);
-        assert_eq!(entries[1].path, PathBuf::from("/home/martin/My Reports/q1.odt"));
+        assert_eq!(
+            entries[1].path,
+            PathBuf::from("/home/martin/My Reports/q1.odt")
+        );
         // unix timestamps still parse for older writers
         assert_eq!(entries[1].modified, 1700000100);
     }

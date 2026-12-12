@@ -24,14 +24,10 @@ use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-
 use gpui::{
-    App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
-    Render, SharedString, Task, Window, WindowHandle,
-    WindowOptions, div,
-    layer_shell::KeyboardInteractivity,
-    prelude::*,
-    px, rgb, rgba,
+    App, AppContext, Context, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent, Render,
+    SharedString, Task, Window, WindowHandle, WindowOptions, div,
+    layer_shell::KeyboardInteractivity, prelude::*, px, rgb, rgba,
 };
 use kuma_platform::design::{
     RADIUS_CONTROL, RADIUS_INNER, RADIUS_SURFACE, SPACE_LG, SPACE_MD, SPACE_SM, SPACE_XL, SPACE_XS,
@@ -238,7 +234,10 @@ impl PolkitState {
     /// open (the caller opens it outside this update).
     fn begin(&mut self, request: BeginPrompt, cx: &mut Context<Self>) -> bool {
         if self.lock.read(cx).is_locked() {
-            log::warn!("polkit: refusing {}: the session is locked", request.action_id);
+            log::warn!(
+                "polkit: refusing {}: the session is locked",
+                request.action_id
+            );
             let _ = request.reply.try_send(Outcome::Dismissed);
             return false;
         }
@@ -411,7 +410,8 @@ impl PolkitState {
             // a password is being checked
             _ if prompt.checking() => {}
             _ => {
-                let edited = crate::typing::edit(&mut prompt.password, &mut selected, keystroke, cx);
+                let edited =
+                    crate::typing::edit(&mut prompt.password, &mut selected, keystroke, cx);
                 prompt.password_selected = selected;
                 if edited {
                     prompt.note = None;
@@ -536,8 +536,13 @@ impl PolkitState {
         // replacing or dropping it ends the wait
         prompt.touch_wait = Some(cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor().timer(fingerprint::READER_POLL).await;
-                if !this.update(cx, |this, cx| this.touch_waits(cx)).unwrap_or(false) {
+                cx.background_executor()
+                    .timer(fingerprint::READER_POLL)
+                    .await;
+                if !this
+                    .update(cx, |this, cx| this.touch_waits(cx))
+                    .unwrap_or(false)
+                {
                     break;
                 }
             }
@@ -656,8 +661,14 @@ impl PolkitState {
                     // residue copy)
                     let mut password = password;
                     let started = Instant::now();
-                    let (end, asked) =
-                        run_pump(&cookie, &candidate.name, &password, later.as_ref(), &note_tx, &cancel_tx);
+                    let (end, asked) = run_pump(
+                        &cookie,
+                        &candidate.name,
+                        &password,
+                        later.as_ref(),
+                        &note_tx,
+                        &cancel_tx,
+                    );
                     password.zeroize();
                     match cut_off_at(&end, asked, started) {
                         Some(last_used) => reader.cut_off(last_used),
@@ -666,7 +677,9 @@ impl PolkitState {
                     (end, asked)
                 })
                 .await;
-            let _ = this.update(cx, |state, cx| state.pump_finished(generation, end, asked, cx));
+            let _ = this.update(cx, |state, cx| {
+                state.pump_finished(generation, end, asked, cx)
+            });
         })
         .detach();
     }
@@ -786,7 +799,9 @@ impl PolkitState {
                 if was_cancelled {
                     prompt.note = None;
                 } else if !prompt.finger {
-                    prompt.note = Some(AuthNote::Failure("The password could not be checked.".into()));
+                    prompt.note = Some(AuthNote::Failure(
+                        "The password could not be checked.".into(),
+                    ));
                 }
                 cx.notify();
             }
@@ -953,7 +968,11 @@ impl Render for PromptView {
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .child("Password needed"),
                         )
-                        .child(div().text_size(px(TEXT_HEADING)).child(prompt.message.clone())),
+                        .child(
+                            div()
+                                .text_size(px(TEXT_HEADING))
+                                .child(prompt.message.clone()),
+                        ),
                 )
                 .child(self.accounts(prompt))
                 .child(
@@ -976,11 +995,13 @@ impl Render for PromptView {
                                     cancel.update(cx, |state, cx| state.dismiss(cx));
                                 }),
                         )
-                        .child(button("polkit-continue", "Continue", bg, text).when(ready, |el| {
-                            el.cursor_pointer().on_click(move |_, _, cx| {
-                                submit.update(cx, |state, cx| state.attempt(cx));
-                            })
-                        })),
+                        .child(
+                            button("polkit-continue", "Continue", bg, text).when(ready, |el| {
+                                el.cursor_pointer().on_click(move |_, _, cx| {
+                                    submit.update(cx, |state, cx| state.attempt(cx));
+                                })
+                            }),
+                        ),
                 )
         });
 
@@ -1068,13 +1089,14 @@ async fn bring_up(
     // a polkitd restart lands here with the agent interface still
     // served on the shared connection: re-serve from clean
     let object_server = connection.object_server();
-    let _ = object_server
-        .remove::<AgentService, _>(AGENT_PATH)
-        .await;
+    let _ = object_server.remove::<AgentService, _>(AGENT_PATH).await;
     object_server
-        .at(AGENT_PATH, AgentService {
-            events: events.clone(),
-        })
+        .at(
+            AGENT_PATH,
+            AgentService {
+                events: events.clone(),
+            },
+        )
         .await?;
     let authority =
         zbus::Proxy::new(&connection, AUTHORITY_DEST, AUTHORITY_PATH, AUTHORITY_IFACE).await?;
@@ -1261,11 +1283,19 @@ struct PumpNote {
 
 impl PumpNote {
     fn new(text: String, is_error: bool) -> Self {
-        Self { text, is_error, wants_password: false }
+        Self {
+            text,
+            is_error,
+            wants_password: false,
+        }
     }
 
     fn wants_password() -> Self {
-        Self { text: String::new(), is_error: false, wants_password: true }
+        Self {
+            text: String::new(),
+            is_error: false,
+            wants_password: true,
+        }
     }
 }
 
@@ -1327,9 +1357,7 @@ fn after_touch(end: &PumpEnd, asked: Asked, cancelled: bool) -> AfterTouch {
 /// answers, the reader is free.
 fn cut_off_at(end: &PumpEnd, asked: Asked, started: Instant) -> Option<Instant> {
     match end {
-        PumpEnd::Broke(_) if !asked.other_after_finger => {
-            Some(asked.finger_at.unwrap_or(started))
-        }
+        PumpEnd::Broke(_) if !asked.other_after_finger => Some(asked.finger_at.unwrap_or(started)),
         _ => None,
     }
 }
@@ -1356,7 +1384,8 @@ fn uses_module(dirs: &[&str], service: &str, module: &str, depth: u8) -> bool {
     let text = if service.starts_with('/') {
         std::fs::read_to_string(service).ok()
     } else {
-        dirs.iter().find_map(|dir| std::fs::read_to_string(format!("{dir}/{service}")).ok())
+        dirs.iter()
+            .find_map(|dir| std::fs::read_to_string(format!("{dir}/{service}")).ok())
     };
     let Some(text) = text else {
         return false;
@@ -1368,7 +1397,9 @@ fn uses_module(dirs: &[&str], service: &str, module: &str, depth: u8) -> bool {
             return false;
         };
         if kind == "@include" {
-            return words.next().is_some_and(|next| uses_module(dirs, next, module, depth + 1));
+            return words
+                .next()
+                .is_some_and(|next| uses_module(dirs, next, module, depth + 1));
         }
         if kind.trim_start_matches('-') != "auth" {
             return false;
@@ -1588,7 +1619,15 @@ fn pump_conversation<R: std::io::Read, W: std::io::Write>(
     notes: &Sender<PumpNote>,
 ) -> (PumpEnd, Asked) {
     let mut asked = Asked::default();
-    let end = pump_lines(&mut reader, writer, identify, password, later, notes, &mut asked);
+    let end = pump_lines(
+        &mut reader,
+        writer,
+        identify,
+        password,
+        later,
+        notes,
+        &mut asked,
+    );
     (end, asked)
 }
 
@@ -1681,7 +1720,7 @@ fn pump_lines<R: std::io::Read, W: std::io::Write>(
             HelperLine::Success => return PumpEnd::Success,
             HelperLine::Failure => return PumpEnd::Failure,
             HelperLine::Unknown(line) => {
-                return PumpEnd::Broke(format!("unknown line from the helper: {line:?}"))
+                return PumpEnd::Broke(format!("unknown line from the helper: {line:?}"));
             }
         }
     }
@@ -1704,7 +1743,10 @@ fn write_line<W: std::io::Write>(stream: &mut W, line: &str) -> std::io::Result<
 #[derive(Clone, Debug, PartialEq)]
 enum HelperLine {
     /// a question; echo says whether the answer shows on screen
-    Prompt { text: String, echo: bool },
+    Prompt {
+        text: String,
+        echo: bool,
+    },
     Info(String),
     Error(String),
     Success,
@@ -2015,8 +2057,11 @@ mod tests {
                 let mut line = String::new();
                 reader.read_line(&mut line).unwrap();
             }
-            writeln!(writer, "PAM_PROMPT_ECHO_OFF Place your finger on the fingerprint reader")
-                .unwrap();
+            writeln!(
+                writer,
+                "PAM_PROMPT_ECHO_OFF Place your finger on the fingerprint reader"
+            )
+            .unwrap();
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
             assert_eq!(line, "\n", "the finger prompt must get an empty answer");
@@ -2091,8 +2136,14 @@ mod tests {
         });
         let (notes, _notes_rx) = unbounded();
         let mut writer = ours.try_clone().unwrap();
-        let (end, asked) =
-            pump_conversation(BufReader::new(ours), &mut writer, &["cookie-1"], "", later, &notes);
+        let (end, asked) = pump_conversation(
+            BufReader::new(ours),
+            &mut writer,
+            &["cookie-1"],
+            "",
+            later,
+            &notes,
+        );
         drop(writer);
         (helper.join().unwrap(), end, asked)
     }
@@ -2105,7 +2156,10 @@ mod tests {
         // unanswered: never with an empty password (#184)
         assert_eq!(touch(&["Password: "]), (empty(0), Stop));
         assert_eq!(touch(&[FINGER]), (empty(1), Retry));
-        assert_eq!(touch(&[FINGER, "Verification timed out"]), (empty(2), Retry));
+        assert_eq!(
+            touch(&[FINGER, "Verification timed out"]),
+            (empty(2), Retry)
+        );
         assert_eq!(touch(&[FINGER, "Password: "]), (empty(1), Stop));
         // pam_fprintd 1.94's info lines count as finger prompts
         let info = format!("!{FINGER}");
@@ -2164,7 +2218,10 @@ mod tests {
         // no file at all
         assert!(!stack_uses_reader(dirs));
         // Fedora's shape: polkit-1 includes system-auth
-        write(&lib.join("polkit-1"), "#%PAM-1.0\nauth       include      system-auth\n");
+        write(
+            &lib.join("polkit-1"),
+            "#%PAM-1.0\nauth       include      system-auth\n",
+        );
         write(
             &etc.join("system-auth"),
             "auth required pam_faillock.so preauth silent\n\
@@ -2172,7 +2229,10 @@ mod tests {
              account required pam_unix.so\n\
              # auth sufficient pam_fprintd.so\n",
         );
-        assert!(!stack_uses_reader(dirs), "kumaOS's default: faillock, no reader");
+        assert!(
+            !stack_uses_reader(dirs),
+            "kumaOS's default: faillock, no reader"
+        );
         write(
             &etc.join("system-auth"),
             "auth        [success=done default=ignore]   /usr/lib64/security/pam_fprintd.so\n\
@@ -2180,7 +2240,10 @@ mod tests {
         );
         assert!(stack_uses_reader(dirs), "with-fingerprint");
         // only auth lines count, and /etc wins over /usr/lib
-        write(&etc.join("polkit-1"), "session optional pam_fprintd.so\n@include common-auth\n");
+        write(
+            &etc.join("polkit-1"),
+            "session optional pam_fprintd.so\n@include common-auth\n",
+        );
         assert!(!stack_uses_reader(dirs));
         write(&etc.join("common-auth"), "-auth substack fingerprint\n");
         write(&etc.join("fingerprint"), "auth sufficient pam_fprintd.so\n");
@@ -2211,15 +2274,25 @@ mod tests {
     #[test]
     fn a_cancelled_touch_does_not_stop_the_next_one() {
         let broke = PumpEnd::Broke("the helper closed the connection".into());
-        let reader = Asked { finger: true, ..Asked::default() };
-        let both = Asked { finger: true, other_after_finger: true, ..Asked::default() };
+        let reader = Asked {
+            finger: true,
+            ..Asked::default()
+        };
+        let both = Asked {
+            finger: true,
+            other_after_finger: true,
+            ..Asked::default()
+        };
         for asked in [Asked::default(), reader] {
             assert_eq!(after_touch(&broke, asked, true), AfterTouch::Nothing);
             assert_eq!(after_touch(&broke, asked, false), AfterTouch::Stop);
         }
         // unless it had already reached the password
         assert_eq!(after_touch(&PumpEnd::Failure, both, true), AfterTouch::Stop);
-        assert_eq!(after_touch(&PumpEnd::Success, both, false), AfterTouch::Nothing);
+        assert_eq!(
+            after_touch(&PumpEnd::Success, both, false),
+            AfterTouch::Nothing
+        );
     }
 
     #[test]
@@ -2266,12 +2339,19 @@ mod tests {
         let started = Instant::now();
         let asked_at = started + Duration::from_secs(3);
         let broke = PumpEnd::Broke("the helper closed the connection".into());
-        let reader = Asked { finger: true, finger_at: Some(asked_at), ..Asked::default() };
+        let reader = Asked {
+            finger: true,
+            finger_at: Some(asked_at),
+            ..Asked::default()
+        };
         // cut off before it asked: it may be about to
         assert_eq!(cut_off_at(&broke, Asked::default(), started), Some(started));
         assert_eq!(cut_off_at(&broke, reader, started), Some(asked_at));
         // PAM is past the reader, or done
-        let past = Asked { other_after_finger: true, ..reader };
+        let past = Asked {
+            other_after_finger: true,
+            ..reader
+        };
         assert_eq!(cut_off_at(&broke, past, started), None);
         assert_eq!(cut_off_at(&PumpEnd::Failure, reader, started), None);
         assert_eq!(cut_off_at(&PumpEnd::Success, reader, started), None);
@@ -2291,7 +2371,8 @@ mod tests {
             let mut byte = [0u8; 1];
             let mut theirs = theirs;
             std::io::Read::read_exact(&mut theirs, &mut byte)
-        });        let started = std::time::Instant::now();
+        });
+        let started = std::time::Instant::now();
         cancel.cancel();
         assert!(reader.join().unwrap().is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(5));
@@ -2314,7 +2395,10 @@ mod tests {
     fn dropping_a_cancel_handle_leaves_the_helper_running() {
         // the card's copies are dropped on the UI thread, which must not
         // wait for a helper that is waiting for a touch
-        let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let child = std::process::Command::new("sleep")
+            .arg("30")
+            .spawn()
+            .unwrap();
         let slot = Arc::new(Mutex::new(Some(child)));
         let started = std::time::Instant::now();
         drop(HelperCancel::Child(slot.clone()));
@@ -2402,7 +2486,14 @@ mod tests {
         let mut writer = child.stdin.take().unwrap();
         let reader = BufReader::new(child.stdout.take().unwrap());
         let (notes_tx, _notes_rx) = unbounded();
-        let (end, _) = pump_conversation(reader, &mut writer, &["cookie-1"], "opensesame", None, &notes_tx);
+        let (end, _) = pump_conversation(
+            reader,
+            &mut writer,
+            &["cookie-1"],
+            "opensesame",
+            None,
+            &notes_tx,
+        );
         drop(writer);
         assert_eq!(end, PumpEnd::Success);
         child.wait().unwrap();

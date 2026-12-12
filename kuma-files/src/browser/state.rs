@@ -69,9 +69,7 @@ impl Browser {
                 ("inspector-lock", "bottom") => self.inspector_lock = Some(true),
                 ("inspector-lock", "right") => self.inspector_lock = Some(false),
                 ("accent", "auto") => self.accent = None,
-                ("accent", _) => {
-                    self.accent = kuma_platform::palette::parse_hex_color(&value)
-                }
+                ("accent", _) => self.accent = kuma_platform::palette::parse_hex_color(&value),
                 // "keys" (once an open flag for a sidebar cheatsheet)
                 // is a modal now: the line parses as unknown and dies
                 // in the _ arm
@@ -87,8 +85,7 @@ impl Browser {
                     {
                         saved_tabs.push((index, PathBuf::from(&value)));
                     }
-                    if let Some(index) =
-                        key.strip_prefix("place").and_then(|n| n.parse().ok())
+                    if let Some(index) = key.strip_prefix("place").and_then(|n| n.parse().ok())
                         && !value.is_empty()
                     {
                         saved_places.push((index, PathBuf::from(&value)));
@@ -170,7 +167,12 @@ impl Browser {
         let mut records: Vec<(String, String)> = vec![
             (
                 "view".into(),
-                if tab.view_mode == ViewMode::Icons { "icons" } else { "list" }.into(),
+                if tab.view_mode == ViewMode::Icons {
+                    "icons"
+                } else {
+                    "list"
+                }
+                .into(),
             ),
             ("sort".into(), sort.into()),
             ("asc".into(), tab.sort_asc.to_string()),
@@ -204,6 +206,9 @@ impl Browser {
             records.push((format!("place{i}"), path.display().to_string()));
         }
         records.push(("active".into(), self.active.to_string()));
-        write_state_atomically(path, kuma_platform::config::render(records.iter().map(|(k, v)| (k.as_str(), v.as_str()))));
+        write_state_atomically(
+            path,
+            kuma_platform::config::render(records.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
+        );
     }
 }

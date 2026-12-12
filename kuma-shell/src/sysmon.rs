@@ -10,7 +10,7 @@ use gpui::{App, AppContext, Context, Entity};
 use kuma_platform::process::timed_output;
 
 use crate::media::{Ask, MediaAct, MediaPlayer};
-use crate::panel::{is_open, PanelKind};
+use crate::panel::{PanelKind, is_open};
 use crate::settings::{Settings, WidgetKind};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -501,10 +501,7 @@ fn coalesce_request(pending: &mut Vec<AvRequest>, request: AvRequest) {
                 AvRequest::Volume(VolumeRequest::Change(old), _),
                 AvRequest::Volume(VolumeRequest::Change(new), _),
             ) => *old += new,
-            (
-                AvRequest::BrightnessDelta(old, _),
-                AvRequest::BrightnessDelta(new, _),
-            ) => *old += new,
+            (AvRequest::BrightnessDelta(old, _), AvRequest::BrightnessDelta(new, _)) => *old += new,
             (slot, request) => *slot = request,
         }
         return;
@@ -623,9 +620,7 @@ impl DdcRequest {
     async fn execute(self, this: &gpui::WeakEntity<SysMon>, cx: &mut gpui::AsyncApp) {
         let DdcRequest::Set(display, percent, max, previous) = self;
         let result = cx
-            .background_spawn(async move {
-                crate::ddc::set_brightness(display, percent, max)
-            })
+            .background_spawn(async move { crate::ddc::set_brightness(display, percent, max) })
             .await;
         let _ = this.update(cx, |sysmon, cx| {
             if let Some(panel) = sysmon.ddc.iter_mut().find(|panel| panel.display == display) {
@@ -785,10 +780,7 @@ impl SysMon {
     pub fn request_set_mic_volume(&mut self, percent: u8, cx: &mut Context<Self>) {
         let previous = self.mic;
         if let Some(current) = previous {
-            self.mic = Some(Mic {
-                percent,
-                ..current
-            });
+            self.mic = Some(Mic { percent, ..current });
             self.av_request_at = Some(Instant::now());
             cx.notify();
         }
@@ -964,7 +956,9 @@ impl SysMon {
     pub fn request_wifi_rescan(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let _ = cx
-                .background_spawn(async move { timed_output("nmcli", &["dev", "wifi", "rescan"], 30) })
+                .background_spawn(
+                    async move { timed_output("nmcli", &["dev", "wifi", "rescan"], 30) },
+                )
                 .await;
             self_scan(this, cx).await;
         })
@@ -1085,9 +1079,7 @@ impl SysMon {
         self.bt_busy = Some(mac.clone());
         cx.notify();
         cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { act.execute(&mac) })
-                .await;
+            let result = cx.background_spawn(async move { act.execute(&mac) }).await;
             let _ = this.update(cx, |sysmon, cx| {
                 sysmon.bt_busy = None;
                 sysmon.bt_error = result.err().map(|err| format!("{err:#}"));
@@ -1232,8 +1224,7 @@ impl SysMon {
             let result = cx
                 .background_spawn(async move {
                     let verb = if up { "up" } else { "down" };
-                    let output =
-                        timed_output("nmcli", &["connection", verb, &name], 90)?;
+                    let output = timed_output("nmcli", &["connection", verb, &name], 90)?;
                     anyhow::ensure!(
                         output.status.success(),
                         "nmcli connection {verb} failed: {}",
@@ -1663,7 +1654,10 @@ fn spawn_system_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>
             } else if gates.system {
                 let (disk_mount, numbers) = cx.update(|app| {
                     let settings = settings.read(app);
-                    (settings.sysinfo.disk_mount.clone(), settings.system_numbers())
+                    (
+                        settings.sysinfo.disk_mount.clone(),
+                        settings.system_numbers(),
+                    )
                 });
                 let (reading, sample) = cx
                     .background_spawn(async move {
@@ -1721,9 +1715,7 @@ fn spawn_system_pass(state: gpui::WeakEntity<SysMon>, settings: Entity<Settings>
                     sysmon.ram = reading.ram;
                     sysmon.temp = reading.temp;
                     sysmon.disk = reading.disk;
-                    if gates.system_shown
-                        || battery_moved
-                        || sysmon.system_text(numbers) != before
+                    if gates.system_shown || battery_moved || sysmon.system_text(numbers) != before
                     {
                         cx.notify();
                     }
@@ -1924,7 +1916,9 @@ impl SystemReading {
         [
             self.temp.map(|temp| (temp, self.temp_limit)),
             self.ram.as_ref().map(|ram| percent(u32::from(ram.percent))),
-            self.disk.as_ref().map(|disk| percent(u32::from(disk.percent))),
+            self.disk
+                .as_ref()
+                .map(|disk| percent(u32::from(disk.percent))),
             self.cpu.map(|usage| percent((usage * 100.).round() as u32)),
         ]
     }
@@ -2043,7 +2037,11 @@ pub fn set_volume(percent: u8) -> anyhow::Result<()> {
 /// A stream's absolute volume, same shape as the sink's: the id names
 /// the sink input, clamped to 100 so wpctl can't amplify.
 fn set_stream_volume(id: u32, percent: u8) -> anyhow::Result<()> {
-    let output = timed_output("wpctl", &["set-volume", &id.to_string(), &format!("{percent}%")], 5)?;
+    let output = timed_output(
+        "wpctl",
+        &["set-volume", &id.to_string(), &format!("{percent}%")],
+        5,
+    )?;
     anyhow::ensure!(output.status.success(), "wpctl set-volume failed");
     Ok(())
 }
@@ -2094,7 +2092,15 @@ pub fn toggle_mic() -> anyhow::Result<()> {
 
 /// Absolute capture-gain set, the sink's `set_volume` for the source.
 pub fn set_mic_volume(percent: u8) -> anyhow::Result<()> {
-    let output = timed_output("wpctl", &["set-volume", "@DEFAULT_AUDIO_SOURCE@", &format!("{percent}%")], 5)?;
+    let output = timed_output(
+        "wpctl",
+        &[
+            "set-volume",
+            "@DEFAULT_AUDIO_SOURCE@",
+            &format!("{percent}%"),
+        ],
+        5,
+    )?;
     anyhow::ensure!(output.status.success(), "wpctl set-volume failed");
     Ok(())
 }
@@ -2117,7 +2123,11 @@ pub(crate) fn parse_playback(status: &str) -> Option<Playback> {
 }
 
 pub fn set_bluetooth_power(enabled: bool) -> anyhow::Result<()> {
-    let output = timed_output("bluetoothctl", &["power", if enabled { "on" } else { "off" }], 10)?;
+    let output = timed_output(
+        "bluetoothctl",
+        &["power", if enabled { "on" } else { "off" }],
+        10,
+    )?;
     anyhow::ensure!(output.status.success(), "bluetoothctl power failed");
     Ok(())
 }
@@ -2239,7 +2249,12 @@ fn read_network(scan_wifi: bool) -> Option<NetworkState> {
 /// One spawn feeds the two parsers (the panel cadence used to pay it
 /// twice).
 fn read_connection_list() -> Option<String> {
-    let output = timed_output("nmcli", &["-t", "-f", "NAME,TYPE", "connection", "show"], 10).ok()?;
+    let output = timed_output(
+        "nmcli",
+        &["-t", "-f", "NAME,TYPE", "connection", "show"],
+        10,
+    )
+    .ok()?;
     if !output.status.success() {
         return None;
     }
@@ -2367,7 +2382,11 @@ fn read_wifi_radio() -> Option<bool> {
 }
 
 pub fn set_wifi_radio(enabled: bool) -> anyhow::Result<()> {
-    let output = timed_output("nmcli", &["radio", "wifi", if enabled { "on" } else { "off" }], 10)?;
+    let output = timed_output(
+        "nmcli",
+        &["radio", "wifi", if enabled { "on" } else { "off" }],
+        10,
+    )?;
     anyhow::ensure!(output.status.success(), "nmcli radio wifi failed");
     Ok(())
 }
@@ -2661,7 +2680,6 @@ fn cpu_temp_limit() -> u32 {
     }
 }
 
-
 /// A mount's disk usage from statvfs: the percent is the df number,
 /// used over (used plus the user's available), so the reserved-root
 /// blocks don't make a full-feeling disk read two-thirds.
@@ -2674,14 +2692,13 @@ fn cpu_temp_limit() -> u32 {
 fn read_disk(mount: &std::path::Path) -> Option<Disk> {
     let real = |path: &std::path::Path| -> Option<Disk> {
         match mount_fstype(path) {
-            Some(fstype) if !is_virtual_fs(&fstype) => {
-                kuma_platform::sysfs::statvfs_disk(path).map(|usage| Disk {
+            Some(fstype) if !is_virtual_fs(&fstype) => kuma_platform::sysfs::statvfs_disk(path)
+                .map(|usage| Disk {
                     mount: path.display().to_string(),
                     percent: usage.percent,
                     used_mib: usage.used_mib,
                     total_mib: usage.total_mib,
-                })
-            }
+                }),
             _ => None,
         }
     };
@@ -2695,9 +2712,26 @@ fn read_disk(mount: &std::path::Path) -> Option<Disk> {
 fn is_virtual_fs(fstype: &str) -> bool {
     matches!(
         fstype,
-        "composefs" | "overlay" | "squashfs" | "tmpfs" | "ramfs" | "devtmpfs" | "proc" | "sysfs"
-            | "cgroup2" | "bpf" | "tracefs" | "debugfs" | "securityfs" | "pstore" | "mqueue"
-            | "hugetlbfs" | "efivarfs" | "configfs" | "autofs" | "binfmt_misc"
+        "composefs"
+            | "overlay"
+            | "squashfs"
+            | "tmpfs"
+            | "ramfs"
+            | "devtmpfs"
+            | "proc"
+            | "sysfs"
+            | "cgroup2"
+            | "bpf"
+            | "tracefs"
+            | "debugfs"
+            | "securityfs"
+            | "pstore"
+            | "mqueue"
+            | "hugetlbfs"
+            | "efivarfs"
+            | "configfs"
+            | "autofs"
+            | "binfmt_misc"
     )
 }
 
@@ -2772,7 +2806,8 @@ fn sample_cpu_usage(previous: &mut Option<CpuSample>) -> Option<CpuUsage> {
 /// readings are fractions of one, the widget's convention.
 fn cpu_usage(previous: &CpuSample, sample: &CpuSample) -> Option<CpuUsage> {
     use kuma_platform::sysfs::{core_percents, usage_percent};
-    let total = usage_percent((previous.idle, previous.total), (sample.idle, sample.total))? / 100.0;
+    let total =
+        usage_percent((previous.idle, previous.total), (sample.idle, sample.total))? / 100.0;
     let cores = core_percents(&previous.cores, &sample.cores)
         .iter()
         .map(|percent| percent / 100.0)
@@ -2803,15 +2838,25 @@ mod tests {
         // a failed trust is never hidden by a connect that worked, nor
         // by one that failed too
         assert!(pair_error(false, true).unwrap().contains("trust failed"));
-        assert!(pair_error(false, false).unwrap().contains("trust and connect"));
+        assert!(
+            pair_error(false, false)
+                .unwrap()
+                .contains("trust and connect")
+        );
         assert_eq!(pair_error(true, false), Some("paired, but connect failed"));
     }
 
     #[test]
     fn absolute_writes_collapse_into_the_newest() {
         let mut pending = Vec::new();
-        coalesce_request(&mut pending, AvRequest::Volume(VolumeRequest::Set(20), None));
-        coalesce_request(&mut pending, AvRequest::Volume(VolumeRequest::Set(30), None));
+        coalesce_request(
+            &mut pending,
+            AvRequest::Volume(VolumeRequest::Set(20), None),
+        );
+        coalesce_request(
+            &mut pending,
+            AvRequest::Volume(VolumeRequest::Set(30), None),
+        );
         assert_eq!(pending.len(), 1);
         assert!(matches!(
             &pending[0],
@@ -2829,10 +2874,7 @@ mod tests {
         coalesce_ddc(&mut pending, DdcRequest::Set(1, 30, 100, None));
         // the newest percent wins; the oldest previous stands
         assert_eq!(pending.len(), 1);
-        assert!(matches!(
-            &pending[0],
-            DdcRequest::Set(1, 30, 100, Some(10))
-        ));
+        assert!(matches!(&pending[0], DdcRequest::Set(1, 30, 100, Some(10))));
         // another display keeps its own row
         coalesce_ddc(&mut pending, DdcRequest::Set(2, 50, 100, None));
         assert_eq!(pending.len(), 2);
@@ -2875,10 +2917,11 @@ mod tests {
         // three toggles plus two per-stream rows (the (1,50) write
         // collapsed into the (1,70) replacement)
         assert_eq!(pending.len(), 5);
-        assert!(pending.iter().any(|request| matches!(
-            request,
-            AvRequest::StreamVolume(1, 70)
-        )));
+        assert!(
+            pending
+                .iter()
+                .any(|request| matches!(request, AvRequest::StreamVolume(1, 70)))
+        );
     }
 
     #[test]
@@ -3009,7 +3052,9 @@ mod tests {
 
     #[test]
     fn cpu_stat_line_parses() {
-        let sample = kuma_platform::sysfs::cpu_sample("cpu  99106 646 27178 5737528 25604 0 9318 0 0 0\n").unwrap();
+        let sample =
+            kuma_platform::sysfs::cpu_sample("cpu  99106 646 27178 5737528 25604 0 9318 0 0 0\n")
+                .unwrap();
         assert_eq!(sample.idle, 5737528 + 25604);
         assert_eq!(
             sample.total,
@@ -3049,7 +3094,11 @@ mod tests {
         assert_eq!(
             streams,
             vec![
-                (67u32, "PipeWire ALSA".to_string(), "gst-launch-1.0".to_string()),
+                (
+                    67u32,
+                    "PipeWire ALSA".to_string(),
+                    "gst-launch-1.0".to_string()
+                ),
                 (89u32, "Firefox".to_string(), "firefox".to_string()),
             ]
         );
@@ -3057,7 +3106,8 @@ mod tests {
 
     #[test]
     fn wpctl_status_without_streams_parses_empty() {
-        let text = "Audio\n ├─ Sinks:\n │  *   51. Analog Stereo [vol: 0.50]\n └─ Streams:\n\nVideo\n";
+        let text =
+            "Audio\n ├─ Sinks:\n │  *   51. Analog Stereo [vol: 0.50]\n └─ Streams:\n\nVideo\n";
         assert!(parse_streams(text).is_empty());
     }
 
@@ -3141,7 +3191,11 @@ mod tests {
     fn battery_status_maps_kernel_states() {
         use kuma_platform::battery::{State, Total};
         let flags = |state| {
-            let battery = battery_from(Total { state, percent: 50, ..Total::default() });
+            let battery = battery_from(Total {
+                state,
+                percent: 50,
+                ..Total::default()
+            });
             (battery.charging, battery.on_ac)
         };
         assert_eq!(flags(State::Charging), (true, true));
@@ -3231,7 +3285,8 @@ mod tests {
     fn saved_wifi_parses_names_from_types() {
         // the same list, the wifi filter: the escaped colon must land
         // unescaped or a known network re-prompts for its password
-        let text = "HomeNet:802-11-wireless\nNorthwind:vpn\nSSID\\: Split:wifi\n\nWired:802-3-ethernet\n";
+        let text =
+            "HomeNet:802-11-wireless\nNorthwind:vpn\nSSID\\: Split:wifi\n\nWired:802-3-ethernet\n";
         assert_eq!(parse_saved_wifi(text), vec!["HomeNet", "SSID: Split"]);
     }
 
@@ -3350,7 +3405,10 @@ mod tests {
                 percent: 50,
                 muted: false,
             }),
-            mic: Some(Mic { muted: true, percent: 42 }),
+            mic: Some(Mic {
+                muted: true,
+                percent: 42,
+            }),
         };
         let mut sysmon = SysMon::default();
         sysmon.volume = calm.volume;
@@ -3372,7 +3430,10 @@ mod tests {
         assert!(sysmon.audio_confirming.is_none());
         // a real change repeats and then applies
         let real = AudioRead {
-            mic: Some(Mic { muted: false, percent: 42 }),
+            mic: Some(Mic {
+                muted: false,
+                percent: 42,
+            }),
             ..calm
         };
         assert!(!sysmon.absorb_audio(real));

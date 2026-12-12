@@ -1,5 +1,5 @@
-use kuma_platform::design;
 use gpui::{Context, Entity, Render, Window, div, prelude::*, px, rgb};
+use kuma_platform::design;
 
 use crate::panel_kit as kit;
 use crate::sysmon::SysMon;
@@ -68,16 +68,8 @@ impl SysPanelView {
                 .iter()
                 .map(|percent| u32::from(*percent))
                 .collect(),
-            SysPanel::Temp => sysmon
-                .temp_history
-                .iter()
-                .map(|sample| *sample)
-                .collect(),
-            SysPanel::Disk => sysmon
-                .disk_history
-                .iter()
-                .map(|sample| *sample)
-                .collect(),
+            SysPanel::Temp => sysmon.temp_history.iter().map(|sample| *sample).collect(),
+            SysPanel::Disk => sysmon.disk_history.iter().map(|sample| *sample).collect(),
             SysPanel::Battery => sysmon
                 .battery_history
                 .iter()
@@ -127,16 +119,10 @@ impl SysPanelView {
                         .text_align(align)
                         .child(value),
                 );
-            if right {
-                cell.w(px(96.))
-            } else {
-                cell
-            }
+            if right { cell.w(px(96.)) } else { cell }
         };
         let gib = |mib: u64| kuma_platform::format::human_bytes(mib * 1024 * 1024);
-        let row = |left, right| {
-            div().flex().justify_between().child(left).child(right)
-        };
+        let row = |left, right| div().flex().justify_between().child(left).child(right);
         match self.which {
             SysPanel::Cpu => {
                 let load = match sysmon.loadavg {
@@ -178,7 +164,15 @@ impl SysPanelView {
                     ))
                     .child(row(
                         stat("Load (1/5/15m)", load, false),
-                        stat("Processes", sysmon.loadavg.map(|(_, procs)| procs).unwrap_or(0).to_string(), true),
+                        stat(
+                            "Processes",
+                            sysmon
+                                .loadavg
+                                .map(|(_, procs)| procs)
+                                .unwrap_or(0)
+                                .to_string(),
+                            true,
+                        ),
                     ))
             }
             SysPanel::Ram => {
@@ -186,10 +180,11 @@ impl SysPanelView {
                     Some(ram) => (gib(ram.used_mib), gib(ram.total_mib)),
                     None => ("n/a".into(), "n/a".into()),
                 };
-                div().flex().flex_col().gap_2().child(row(
-                    stat("Used", used, false),
-                    stat("Total", total, true),
-                ))
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .child(row(stat("Used", used, false), stat("Total", total, true)))
             }
             SysPanel::Temp => {
                 let peak = self
@@ -224,10 +219,7 @@ impl SysPanelView {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(row(
-                        stat("Used", used, false),
-                        stat("Total", total, true),
-                    ))
+                    .child(row(stat("Used", used, false), stat("Total", total, true)))
                     .child(row(stat("Mount", mount, false), div()))
             }
             SysPanel::Battery => {
@@ -277,7 +269,11 @@ impl Render for SysPanelView {
                     .mr(px(1.))
                     .h(px(((*sample as f32 / 100.0).max(0.04) * 48.0) as f32))
                     .rounded_sm()
-                    .bg(rgb(if *sample >= 85 { crate::theme::URGENT } else { crate::theme::current().accent }))
+                    .bg(rgb(if *sample >= 85 {
+                        crate::theme::URGENT
+                    } else {
+                        crate::theme::current().accent
+                    }))
             })
             .collect();
         let spark = div()
@@ -294,9 +290,7 @@ impl Render for SysPanelView {
 
         let caption = match self.which {
             SysPanel::Cpu => percent.map(|percent| format!("{percent}% total")),
-            SysPanel::Ram | SysPanel::Disk => {
-                percent.map(|percent| format!("{percent}% used"))
-            }
+            SysPanel::Ram | SysPanel::Disk => percent.map(|percent| format!("{percent}% used")),
             SysPanel::Temp => percent.map(|temp| format!("{temp}°C now")),
             SysPanel::Battery => percent.map(|percent| format!("{percent}% charge")),
         };

@@ -54,14 +54,20 @@ pub(crate) fn start(niri: &impl Store, output: &str) -> Result<Started> {
     }
     let before = niri.probe()?;
     let shown = before.iter().any(|o| o.name == output && o.enabled);
-    let asks = saved.iter().any(|pin| pin.asks() && !matches!(pin, Pin::Off(_)));
+    let asks = saved
+        .iter()
+        .any(|pin| pin.asks() && !matches!(pin, Pin::Off(_)));
     if !shown || !asks {
         if !niri.forget(output, &saved)? {
             bail!("the saved settings for {output} changed while resetting");
         }
         return Ok(Started::Saved);
     }
-    let trial = ResetTrial { output: output.to_string(), saved, before };
+    let trial = ResetTrial {
+        output: output.to_string(),
+        saved,
+        before,
+    };
     for pin in &trial.saved {
         if let Err(err) = niri.apply(output, &pin.default_of()) {
             // undo what did apply; the error says what went wrong
@@ -115,7 +121,11 @@ pub(crate) fn go_back(niri: &impl Store, trial: &ResetTrial) -> Result<Ended> {
 /// rest. VRR is left out: displays turn it on and off by themselves.
 fn as_before(before: &[Output], now: &[Output], name: &str) -> bool {
     fn on(outputs: &[Output]) -> Vec<&str> {
-        outputs.iter().filter(|o| o.enabled).map(|o| o.name.as_str()).collect()
+        outputs
+            .iter()
+            .filter(|o| o.enabled)
+            .map(|o| o.name.as_str())
+            .collect()
     }
     let (Some(was), Some(is)) = (
         before.iter().find(|o| o.name == name),
@@ -138,11 +148,20 @@ mod tests {
     use std::time::Duration;
 
     fn spec(width: u16) -> ModeSpec {
-        ModeSpec { width, height: 1000, refresh_mhz: Some(60_000) }
+        ModeSpec {
+            width,
+            height: 1000,
+            refresh_mhz: Some(60_000),
+        }
     }
 
     fn output(name: &str, x: i32) -> Output {
-        let mode = |width| Mode { width, height: 1000, refresh_mhz: 60_000, preferred: width == 4000 };
+        let mode = |width| Mode {
+            width,
+            height: 1000,
+            refresh_mhz: 60_000,
+            preferred: width == 4000,
+        };
         Output {
             name: name.into(),
             make: String::new(),
@@ -251,9 +270,17 @@ mod tests {
     fn nothing_is_forgotten_until_it_is_kept() {
         let niri = Fake::new(mode_and_scale());
         let trial = niri.trial();
-        assert_eq!(niri.a().mode_spec(), Some(spec(4000)), "the defaults are in use");
+        assert_eq!(
+            niri.a().mode_spec(),
+            Some(spec(4000)),
+            "the defaults are in use"
+        );
         assert_eq!(niri.a().scale, 2.);
-        assert_eq!(*niri.store.borrow(), mode_and_scale(), "and the file is as it was");
+        assert_eq!(
+            *niri.store.borrow(),
+            mode_and_scale(),
+            "and the file is as it was"
+        );
         assert_eq!(keep(&niri, &trial).unwrap(), Ended::Saved);
         assert!(niri.store.borrow().is_empty());
     }
@@ -285,7 +312,11 @@ mod tests {
         let trial = niri.trial();
         niri.outputs.borrow_mut().retain(|o| o.name != "A");
         assert_eq!(go_back(&niri, &trial).unwrap(), Ended::Disconnected);
-        assert_eq!(*niri.store.borrow(), mode_and_scale(), "the file never changed");
+        assert_eq!(
+            *niri.store.borrow(),
+            mode_and_scale(),
+            "the file never changed"
+        );
     }
 
     #[test]

@@ -1,10 +1,10 @@
-use kuma_platform::design;
 use gpui::{
     Context, Div, Entity, FocusHandle, Render, SharedString, Window, div, prelude::*, px, rgb, rgba,
 };
+use kuma_platform::design;
 
-use crate::keys::{Follow, KeyTarget as _};
 use crate::controls;
+use crate::keys::{Follow, KeyTarget as _};
 use crate::panel_kit as kit;
 use crate::sysmon::{AccessPoint, SysMon};
 
@@ -70,18 +70,15 @@ impl WifiPanelView {
         if self.armed_forget.as_deref() == Some(ssid) {
             let ssid = ssid.to_string();
             self.armed_forget = None;
-            self.sysmon.update(cx, |sysmon, cx| {
-                sysmon.request_wifi_forget(ssid, cx)
-            });
+            self.sysmon
+                .update(cx, |sysmon, cx| sysmon.request_wifi_forget(ssid, cx));
             cx.notify();
         } else {
             self.armed_forget = Some(ssid.to_string());
             self.forget_arm += 1;
             let stamp = self.forget_arm;
             cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(kit::CONFIRM_DISARM)
-                    .await;
+                cx.background_executor().timer(kit::CONFIRM_DISARM).await;
                 let _ = this.update(cx, |this, cx| {
                     if this.forget_arm == stamp {
                         this.armed_forget = None;
@@ -148,7 +145,8 @@ impl WifiPanelView {
                 return;
             }
             _ => {
-                let edited = crate::typing::edit(&mut edit.text, &mut selected, &event.keystroke, cx);
+                let edited =
+                    crate::typing::edit(&mut edit.text, &mut selected, &event.keystroke, cx);
                 edit.selected = selected;
                 if !edited {
                     return;
@@ -173,20 +171,32 @@ impl WifiPanelView {
             .px_3()
             .py_2()
             .rounded(px(design::RADIUS_INNER))
-            .bg(rgb(if point.active { crate::theme::current().surface } else { crate::theme::current().inset }))
+            .bg(rgb(if point.active {
+                crate::theme::current().surface
+            } else {
+                crate::theme::current().inset
+            }))
             .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
             .child(
                 gpui::svg()
                     .path(Self::signal_icon(point.strength))
                     .size(px(15.))
-                    .text_color(rgb(if point.active { crate::theme::current().accent } else { crate::theme::current().text })),
+                    .text_color(rgb(if point.active {
+                        crate::theme::current().accent
+                    } else {
+                        crate::theme::current().text
+                    })),
             )
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
                     .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(if point.active { crate::theme::current().accent } else { crate::theme::current().text }))
+                    .text_color(rgb(if point.active {
+                        crate::theme::current().accent
+                    } else {
+                        crate::theme::current().text
+                    }))
                     .truncate()
                     .child(ssid.clone()),
             );
@@ -222,25 +232,23 @@ impl WifiPanelView {
                 });
             }));
         } else {
-            row = row.key_stop().on_click(cx.listener(move |this, _, window, cx| {
-                if this
-                    .password
-                    .as_ref()
-                    .is_some_and(|edit| edit.ssid == ssid)
-                {
-                    return;
-                }
-                // Tab can leave it and come back
-                let focus = cx.focus_handle().tab_stop(true);
-                focus.focus(window, cx);
-                this.password = Some(PasswordEdit {
-                    ssid: ssid.clone(),
-                    text: String::new(),
-                    selected: false,
-                    focus,
-                });
-                cx.notify();
-            }));
+            row = row
+                .key_stop()
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.password.as_ref().is_some_and(|edit| edit.ssid == ssid) {
+                        return;
+                    }
+                    // Tab can leave it and come back
+                    let focus = cx.focus_handle().tab_stop(true);
+                    focus.focus(window, cx);
+                    this.password = Some(PasswordEdit {
+                        ssid: ssid.clone(),
+                        text: String::new(),
+                        selected: false,
+                        focus,
+                    });
+                    cx.notify();
+                }));
         }
         row
     }
@@ -298,7 +306,8 @@ impl WifiPanelView {
             |this| &mut this.geometry.height,
             window,
             cx,
-        ).into_any_element()
+        )
+        .into_any_element()
     }
 }
 
@@ -327,8 +336,7 @@ impl Render for WifiPanelView {
                 {
                     let sysmon_handle = sysmon_handle.clone();
                     move |_, _, cx| {
-                        sysmon_handle
-                            .update(cx, |sysmon, cx| sysmon.request_wifi_toggle(cx));
+                        sysmon_handle.update(cx, |sysmon, cx| sysmon.request_wifi_toggle(cx));
                     }
                 },
             ));
@@ -398,17 +406,14 @@ impl Render for WifiPanelView {
                                 let up = !active;
                                 let sysmon_handle = sysmon_handle.clone();
                                 move |_, _, cx| {
-                                    sysmon_handle.update(cx, |sysmon, cx| {
-                                        sysmon.request_vpn(&name, up, cx)
-                                    })
+                                    sysmon_handle
+                                        .update(cx, |sysmon, cx| sysmon.request_vpn(&name, up, cx))
                                 }
                             },
                         )),
                 );
             }
-            content = content
-                .child(kit::card_title("VPN"))
-                .children(rows);
+            content = content.child(kit::card_title("VPN")).children(rows);
         }
 
         if !enabled {
@@ -424,61 +429,63 @@ impl Render for WifiPanelView {
         // forget affordance when it is also a saved connection
         if let Some(ssid) = &network.ssid {
             let saved_here = network.saved.contains(ssid);
-            content = content.child(kit::card("wifi-connected").child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .px_2()
-                    .py_1()
-                    .child(
-                        gpui::svg()
-                            .path("icons/wifi.svg")
-                            .size(px(16.))
-                            .text_color(rgb(crate::theme::current().accent)),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(design::TEXT_BODY))
-                            .text_color(rgb(crate::theme::current().text))
-                            .truncate()
-                            .child(ssid.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(design::TEXT_SMALL))
-                            .text_color(rgb(crate::theme::current().text_dim))
-                            .child("connected"),
-                    )
-                    .when(saved_here, |el| {
-                        let forget_ssid = ssid.clone();
-                        // the kit's arm-then-confirm, keyed to this
-                        // row: rest is the quiet trash icon, the arm
-                        // swaps in the question
-                        if self.armed_forget.as_deref() == Some(ssid.as_str()) {
-                            el.child(kit::button(
-                                "wifi-forget",
-                                "Forget this network?",
-                                Some("icons/trash.svg"),
-                                kit::ButtonVariant::Destructive,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.forget_clicked(&forget_ssid, cx)
-                                }),
-                            ))
-                        } else {
-                            el.child(kit::icon_button(
-                                "wifi-forget",
-                                "icons/trash.svg",
-                                kit::ButtonVariant::Ghost,
-                                cx.listener(move |this, _, _, cx| {
-                                    this.forget_clicked(&forget_ssid, cx)
-                                }),
-                            ))
-                        }
-                    }),
-            ));
+            content = content.child(
+                kit::card("wifi-connected").child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_1()
+                        .child(
+                            gpui::svg()
+                                .path("icons/wifi.svg")
+                                .size(px(16.))
+                                .text_color(rgb(crate::theme::current().accent)),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(design::TEXT_BODY))
+                                .text_color(rgb(crate::theme::current().text))
+                                .truncate()
+                                .child(ssid.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(design::TEXT_SMALL))
+                                .text_color(rgb(crate::theme::current().text_dim))
+                                .child("connected"),
+                        )
+                        .when(saved_here, |el| {
+                            let forget_ssid = ssid.clone();
+                            // the kit's arm-then-confirm, keyed to this
+                            // row: rest is the quiet trash icon, the arm
+                            // swaps in the question
+                            if self.armed_forget.as_deref() == Some(ssid.as_str()) {
+                                el.child(kit::button(
+                                    "wifi-forget",
+                                    "Forget this network?",
+                                    Some("icons/trash.svg"),
+                                    kit::ButtonVariant::Destructive,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.forget_clicked(&forget_ssid, cx)
+                                    }),
+                                ))
+                            } else {
+                                el.child(kit::icon_button(
+                                    "wifi-forget",
+                                    "icons/trash.svg",
+                                    kit::ButtonVariant::Ghost,
+                                    cx.listener(move |this, _, _, cx| {
+                                        this.forget_clicked(&forget_ssid, cx)
+                                    }),
+                                ))
+                            }
+                        }),
+                ),
+            );
         }
 
         let mut points = network.access_points.clone();
@@ -486,7 +493,12 @@ impl Render for WifiPanelView {
         points.dedup_by(|a, b| a.ssid == b.ssid);
 
         content = content
-            .child(div().h(px(1.)).w_full().bg(rgba(crate::theme::current().divider_soft)))
+            .child(
+                div()
+                    .h(px(1.))
+                    .w_full()
+                    .bg(rgba(crate::theme::current().divider_soft)),
+            )
             .child(
                 div()
                     .flex()
@@ -505,9 +517,8 @@ impl Render for WifiPanelView {
                         Some("icons/refresh.svg"),
                         kit::ButtonVariant::Ghost,
                         cx.listener(|this, _, _, cx| {
-                            this.sysmon.update(cx, |sysmon, cx| {
-                                sysmon.request_wifi_rescan(cx)
-                            });
+                            this.sysmon
+                                .update(cx, |sysmon, cx| sysmon.request_wifi_rescan(cx));
                         }),
                     )),
             )
@@ -520,29 +531,33 @@ impl Render for WifiPanelView {
                 )
             })
             .children(if points.is_empty() {
-                vec![kit::empty_state(
-                    "icons/wifi.svg",
-                    "No networks found",
-                    "Try a rescan",
-                )
-                .into_any_element()]
+                vec![
+                    kit::empty_state("icons/wifi.svg", "No networks found", "Try a rescan")
+                        .into_any_element(),
+                ]
             } else {
                 // ten rows visible, the rest scroll: a long list must
                 // not stretch the panel to the screen's edge
-                vec![self.follow.clone().keep(div()
-                    .id("wifi-networks-list")
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .max_h(px(392.))
-                    .overflow_y_scroll()
-                    .children(
-                        points
-                            .iter()
-                            .map(|point| self.ap_row(point, cx).into_any_element())
-                            .collect::<Vec<_>>(),
-                    ))
-                    .into_any_element()]
+                vec![
+                    self.follow
+                        .clone()
+                        .keep(
+                            div()
+                                .id("wifi-networks-list")
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .max_h(px(392.))
+                                .overflow_y_scroll()
+                                .children(
+                                    points
+                                        .iter()
+                                        .map(|point| self.ap_row(point, cx).into_any_element())
+                                        .collect::<Vec<_>>(),
+                                ),
+                        )
+                        .into_any_element(),
+                ]
             });
 
         // the open password prompt rides under the list

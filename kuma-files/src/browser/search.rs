@@ -128,8 +128,8 @@ pub(super) fn file_first_hit(path: &Path, needle: &str) -> Option<String> {
     if nl.is_empty() || data.len() < nl.len() {
         return None;
     }
-    let at = (0..=data.len() - nl.len())
-        .find(|i| data[*i..*i + nl.len()].eq_ignore_ascii_case(nl))?;
+    let at =
+        (0..=data.len() - nl.len()).find(|i| data[*i..*i + nl.len()].eq_ignore_ascii_case(nl))?;
     let start = data[..at]
         .iter()
         .rposition(|b| *b == b'\n')
@@ -243,8 +243,7 @@ pub(super) fn search_subtree(root: &Path, filter: &str, show_hidden: bool) -> Ve
 /// the listing's own sort.
 pub(super) fn best_first(mut scored: Vec<(u32, Entry)>) -> Vec<Entry> {
     scored.sort_by(|a, b| {
-        b.0
-            .cmp(&a.0)
+        b.0.cmp(&a.0)
             .then_with(|| a.1.is_dir.cmp(&b.1.is_dir))
             .then_with(|| a.1.name.to_lowercase().cmp(&b.1.name.to_lowercase()))
     });
@@ -281,7 +280,11 @@ impl Browser {
             list.retain(|&ix| self.filters.matches(&tab.entries[ix], today));
         }
         let list = std::sync::Arc::new(list);
-        *cache = Some((entries, (self.filter.clone(), self.filters.clone()), list.clone()));
+        *cache = Some((
+            entries,
+            (self.filter.clone(), self.filters.clone()),
+            list.clone(),
+        ));
         list
     }
 
@@ -391,9 +394,9 @@ impl Browser {
             }
             let content_root = root.clone();
             let content_filter = filter.clone();
-            let matches =
-                cx.background_spawn(async move { search_subtree(&root, &filter, show_hidden) })
-                    .await;
+            let matches = cx
+                .background_spawn(async move { search_subtree(&root, &filter, show_hidden) })
+                .await;
             let update = this.update(cx, |this, cx| {
                 if this.search_gen != generation {
                     return; // the listing moved on; results are stale
@@ -490,8 +493,11 @@ mod tests {
     fn content_walk_streams_hits_with_their_lines() {
         let dir = test_dir("content-search");
         fs::create_dir_all(dir.join("sub")).unwrap();
-        fs::write(dir.join("sub/hit.txt"), "first line\nhas the NEEDLE inside\nlast\n")
-            .unwrap();
+        fs::write(
+            dir.join("sub/hit.txt"),
+            "first line\nhas the NEEDLE inside\nlast\n",
+        )
+        .unwrap();
         fs::write(dir.join("sub/miss.txt"), "nothing here\n").unwrap();
         fs::write(dir.join(".hidden.txt"), "a hidden needle\n").unwrap();
         fs::write(dir.join("loose.txt"), "top level needle\n").unwrap();
@@ -544,7 +550,8 @@ mod browser_search {
         /// exactly at the depth cap, one past it, and one under a
         /// hidden dir. Six nested dirs deep at the cap.
         fn new(name: &str) -> Self {
-            let root = std::env::temp_dir().join(format!("koguma-search-{name}-{}", std::process::id()));
+            let root =
+                std::env::temp_dir().join(format!("koguma-search-{name}-{}", std::process::id()));
             let deep = root
                 .join("d1")
                 .join("d2")
@@ -578,12 +585,7 @@ mod browser_search {
         let hits = search_subtree(&tree.root, "needle", false);
         let found: Vec<(String, String)> = hits
             .iter()
-            .map(|entry| {
-                (
-                    entry.name.clone(),
-                    entry.rel.clone().unwrap_or_default(),
-                )
-            })
+            .map(|entry| (entry.name.clone(), entry.rel.clone().unwrap_or_default()))
             .collect();
         // root-level rows are the flat listing's job: the walker must
         // not duplicate them
@@ -601,10 +603,7 @@ mod browser_search {
             "sub hit missing: {found:?}"
         );
         assert!(
-            found.contains(&(
-                "needle.txt".into(),
-                "d1/d2/d3/d4/d5/d6".into()
-            )),
+            found.contains(&("needle.txt".into(), "d1/d2/d3/d4/d5/d6".into())),
             "depth-cap hit missing: {found:?}"
         );
         // one past the cap, and the hidden dir: excluded
@@ -629,9 +628,8 @@ mod browser_search {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
-        let mut window = app.open_window(|window, cx| {
-            Browser::new(Some(tree.root.clone()), window, cx)
-        });
+        let mut window =
+            app.open_window(|window, cx| Browser::new(Some(tree.root.clone()), window, cx));
         app.run_until_parked();
         window.update(|browser, _, cx| {
             browser.filter = "needle".into();
@@ -641,11 +639,24 @@ mod browser_search {
         app.advance_clock(std::time::Duration::from_millis(200));
         app.run_until_parked();
         window.update(|browser, _, _| {
-            let deep: Vec<&Entry> =
-                browser.tab().entries.iter().filter(|e| e.rel.is_some()).collect();
+            let deep: Vec<&Entry> = browser
+                .tab()
+                .entries
+                .iter()
+                .filter(|e| e.rel.is_some())
+                .collect();
             assert_eq!(deep.len(), 2, "walker results never landed");
-            assert!(browser.tab().entries.iter().any(|e| e.path == tree.root.join("sub").join("needle.txt")));
-            assert!(!browser.searching, "walk finished but the banner still says searching");
+            assert!(
+                browser
+                    .tab()
+                    .entries
+                    .iter()
+                    .any(|e| e.path == tree.root.join("sub").join("needle.txt"))
+            );
+            assert!(
+                !browser.searching,
+                "walk finished but the banner still says searching"
+            );
         });
         // esc clears the filter and prunes the deep rows
         window.update(|browser, _, cx| {

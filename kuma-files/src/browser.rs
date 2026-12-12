@@ -20,14 +20,14 @@ use std::io::{BufRead as _, Read as _, Write as _};
 
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClickEvent, ClipboardItem, Context, Div, DragMoveEvent,
-    ExternalDragPayload, ExternalPaths, FileDragPaths, FocusHandle, Focusable, Font,
-    HighlightStyle, ImageSource, KeyDownEvent, MouseDownEvent, MouseMoveEvent, MouseButton,
-    MouseUpEvent, ObjectFit, Pixels, Point, Render, RenderImage, Rgba, ScrollEvent, Stateful,
-    StyledText, TextRun, UnderlineStyle, Window, div, img, list, point, prelude::*, px,
-    relative, rgba, rgb, svg, uniform_list, FontStyle, FontWeight, SharedString,
+    ExternalDragPayload, ExternalPaths, FileDragPaths, FocusHandle, Focusable, Font, FontStyle,
+    FontWeight, HighlightStyle, ImageSource, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point, Render, RenderImage, Rgba, ScrollEvent,
+    SharedString, Stateful, StyledText, TextRun, UnderlineStyle, Window, div, img, list, point,
+    prelude::*, px, relative, rgb, rgba, svg, uniform_list,
 };
-use trash::{os_limited, TrashItem};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use trash::{TrashItem, os_limited};
 
 use notify::Watcher as _;
 use std::os::unix::fs::PermissionsExt;
@@ -83,8 +83,8 @@ use render::*;
 use thumbs::*;
 
 pub(crate) use quicklook::{
-    csv_lines, line_list_pane, parse_pdf_pages, ql_clamp_pan, ql_fit_scale, read_text_capped,
-    text_kind, TextKind, QL_DECODE_MAX, QL_ZOOM_MAX,
+    QL_DECODE_MAX, QL_ZOOM_MAX, TextKind, csv_lines, line_list_pane, parse_pdf_pages, ql_clamp_pan,
+    ql_fit_scale, read_text_capped, text_kind,
 };
 pub(crate) use recent::write_recent;
 
@@ -134,7 +134,11 @@ enum Source {
     /// root and `live` the live folder this view mirrors, both kept on
     /// the source so the listing, navigation down, and
     /// restore-to-live need no other lookup.
-    Snapshot { target: PathBuf, live: PathBuf, id: String },
+    Snapshot {
+        target: PathBuf,
+        live: PathBuf,
+        id: String,
+    },
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,25 +180,22 @@ impl PartialEq for Source {
 impl Source {
     fn label(&self) -> String {
         match self {
-            Source::Dir(dir) => dir
-                .file_name()
-                .map_or_else(
-                    || dir.display().to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                ),
+            Source::Dir(dir) => dir.file_name().map_or_else(
+                || dir.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
             Source::Trash => "Trash".into(),
             Source::Recent => "Recent".into(),
-            Source::Snapshot { target: _, live, id } => {
-                let name = live
-                    .file_name()
-                    .map_or_else(
-                        || live.display().to_string(),
-                        |n| n.to_string_lossy().into_owned(),
-                    );
-                format!(
-                    "{name} ({})",
-                    crate::snapshots::humanize(id)
-                )
+            Source::Snapshot {
+                target: _,
+                live,
+                id,
+            } => {
+                let name = live.file_name().map_or_else(
+                    || live.display().to_string(),
+                    |n| n.to_string_lossy().into_owned(),
+                );
+                format!("{name} ({})", crate::snapshots::humanize(id))
             }
         }
     }
@@ -275,11 +276,13 @@ pub(crate) struct Browser {
     /// The visible-order index cache: the tab's listing Arc (the
     /// generation check), the filter it scored, the order. See
     /// `visible_indices`.
-    visible_cache: std::cell::RefCell<Option<(
-        std::sync::Arc<Vec<Entry>>,
-        (String, Filters),
-        std::sync::Arc<Vec<usize>>,
-    )>>,
+    visible_cache: std::cell::RefCell<
+        Option<(
+            std::sync::Arc<Vec<Entry>>,
+            (String, Filters),
+            std::sync::Arc<Vec<usize>>,
+        )>,
+    >,
     /// Monotonic counter stamped on each background rescan request:
     /// the landing checks it, so a superseded scan drops whole
     /// instead of overwriting a newer listing.
@@ -518,13 +521,17 @@ impl Focusable for Browser {
 }
 
 impl Browser {
-    pub(crate) fn new(cli_dir: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(
+        cli_dir: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         let mut browser = Self {
-            tabs: vec![Tab::new(Source::Dir(dirs::home_dir().unwrap_or_else(
-                || PathBuf::from("."),
-            )))],
+            tabs: vec![Tab::new(Source::Dir(
+                dirs::home_dir().unwrap_or_else(|| PathBuf::from(".")),
+            ))],
             active: 0,
             clipboard: None,
             cut_paths: HashSet::new(),
@@ -643,22 +650,24 @@ impl Browser {
         // chapter under the visible top becomes the position, so the
         // label never lies about where the reader is
         let entity = cx.entity();
-        browser.ql_book_state.set_scroll_handler(move |event, _, cx| {
-            entity.update(cx, |browser, cx| {
-                if browser.ql_book_at == 0 {
-                    return;
-                }
-                let at = browser
-                    .ql_text_starts
-                    .iter()
-                    .rposition(|&start| start <= event.visible_range.start)
-                    .map_or(1, |i| i + 1);
-                if at != browser.ql_book_at {
-                    browser.ql_book_at = at;
-                    cx.notify();
-                }
+        browser
+            .ql_book_state
+            .set_scroll_handler(move |event, _, cx| {
+                entity.update(cx, |browser, cx| {
+                    if browser.ql_book_at == 0 {
+                        return;
+                    }
+                    let at = browser
+                        .ql_text_starts
+                        .iter()
+                        .rposition(|&start| start <= event.visible_range.start)
+                        .map_or(1, |i| i + 1);
+                    if at != browser.ql_book_at {
+                        browser.ql_book_at = at;
+                        cx.notify();
+                    }
+                });
             });
-        });
         browser.load_state(cli_dir.as_deref());
         let show_hidden = browser.show_hidden;
         browser.tab_mut().reload(show_hidden);
@@ -686,9 +695,7 @@ impl Browser {
         // something actually changed.
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(2))
-                    .await;
+                cx.background_executor().timer(Duration::from_secs(2)).await;
                 // the fold's niri half, fresh each tick; a failed ask
                 // (no niri, restart) keeps the last answer
                 let own = cx
@@ -1133,8 +1140,11 @@ impl Tab {
     /// entry is gone.
     fn land_listing(&mut self, entries: Vec<Entry>) {
         self.entries = std::sync::Arc::new(entries);
-        let live: std::collections::HashSet<&Path> =
-            self.entries.iter().map(|entry| entry.key.as_path()).collect();
+        let live: std::collections::HashSet<&Path> = self
+            .entries
+            .iter()
+            .map(|entry| entry.key.as_path())
+            .collect();
         self.selection.retain(|key| live.contains(key.as_path()));
         if let Some(ix) = self.cursor
             && self.entries.get(ix).is_none()
@@ -1177,22 +1187,18 @@ impl Tab {
                 }
             });
             let is_regular = meta.as_ref().is_some_and(|m| m.is_file());
-            let modified = meta
-                .and_then(|meta| meta.modified().ok())
-                .and_then(|time| {
-                    time.duration_since(std::time::UNIX_EPOCH)
-                        .ok()
-                        .map(|d| d.as_secs() as i64)
-                });
+            let modified = meta.and_then(|meta| meta.modified().ok()).and_then(|time| {
+                time.duration_since(std::time::UNIX_EPOCH)
+                    .ok()
+                    .map(|d| d.as_secs() as i64)
+            });
             // extension says nothing: the first 4 KB gets a vote.
             // Only regular files (a FIFO would block the open) and
             // only when the extension mapped to the generic mime.
             // A regular file rides the verdict cache (keyed on
             // mtime and size); a symlink still follows to decide,
             // uncached, exactly as before
-            let sniffed = if !is_dir
-                && mime_for_ext(&ext_of(&name)) == "application/octet-stream"
-            {
+            let sniffed = if !is_dir && mime_for_ext(&ext_of(&name)) == "application/octet-stream" {
                 if is_regular {
                     match (size, modified) {
                         (Some(len), Some(mtime)) => sniff_mime_cached(&path, mtime, len),
@@ -1237,7 +1243,6 @@ impl Tab {
 }
 
 impl Browser {
-
     fn open_selection(&mut self, cx: &mut Context<Self>) {
         if let Some(ix) = self.tab().cursor
             && let Some(entry) = self.tab().entries.get(ix).cloned()
@@ -1418,11 +1423,7 @@ fn sort_entries(entries: &mut [Entry], key: SortKey, asc: bool) {
                     .cmp(&mime_for_type(b))
                     .then_with(|| natural_cmp(&a.name, &b.name)),
             };
-            if asc {
-                ord
-            } else {
-                ord.reverse()
-            }
+            if asc { ord } else { ord.reverse() }
         })
     });
 }

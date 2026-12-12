@@ -60,7 +60,8 @@ impl Uses {
     }
 
     fn try_start(&mut self, now: Instant) -> Option<u64> {
-        self.held.retain(|(_, until)| until.is_none_or(|until| until > now));
+        self.held
+            .retain(|(_, until)| until.is_none_or(|until| until > now));
         self.held.is_empty().then(|| self.start())
     }
 
@@ -77,7 +78,10 @@ impl Uses {
     }
 }
 
-static USES: Mutex<Uses> = Mutex::new(Uses { last: 0, held: Vec::new() });
+static USES: Mutex<Uses> = Mutex::new(Uses {
+    last: 0,
+    held: Vec::new(),
+});
 
 /// One use of the reader, until it drops. Hold it on the thread that
 /// waits for PAM, so it ends when the check does.
@@ -97,7 +101,9 @@ impl ReaderUse {
 
     /// The check was cut off, and last used the reader at `last_used`.
     pub fn cut_off(self, last_used: Instant) {
-        USES.lock().unwrap().end_at(self.0, last_used + CUT_OFF_HOLD);
+        USES.lock()
+            .unwrap()
+            .end_at(self.0, last_used + CUT_OFF_HOLD);
         // its drop would end it now
         std::mem::forget(self);
     }
@@ -173,10 +179,7 @@ fn default_reader() -> Option<(zbus::blocking::Connection, zbus::zvariant::Owned
         }
     };
     // no reader: the call errors, and so does the whole feature
-    match manager.call::<_, _, zbus::zvariant::OwnedObjectPath>(
-        "GetDefaultDevice",
-        &(),
-    ) {
+    match manager.call::<_, _, zbus::zvariant::OwnedObjectPath>("GetDefaultDevice", &()) {
         Ok(device) => Some((conn.clone(), device)),
         Err(err) => {
             log::info!("fingerprint: no default reader: {err}");
@@ -224,14 +227,17 @@ pub fn available(user: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{finger_prompt, waiting, Uses};
+    use super::{Uses, finger_prompt, waiting};
     use std::time::{Duration, Instant};
 
     #[test]
     fn a_touch_waits_for_every_other_use() {
         let now = Instant::now();
         let later = |secs| now + Duration::from_secs(secs);
-        let mut uses = Uses { last: 0, held: Vec::new() };
+        let mut uses = Uses {
+            last: 0,
+            held: Vec::new(),
+        };
         let touch = uses.try_start(now).unwrap();
         assert!(uses.try_start(later(600)).is_none(), "no end known");
         // a typed password does not wait, and then both must end
@@ -263,9 +269,7 @@ mod tests {
     fn finger_prompts_are_classified_and_secrets_are_not() {
         // the strings in this machine's pam_fprintd.so, plus the retry
         // and timeout shapes the module sends mid-verify
-        assert!(finger_prompt(
-            "Place your finger on the fingerprint reader"
-        ));
+        assert!(finger_prompt("Place your finger on the fingerprint reader"));
         assert!(finger_prompt("Place your finger on the reader again"));
         assert!(finger_prompt("Swipe your finger again"));
         assert!(finger_prompt("Verification timed out"));

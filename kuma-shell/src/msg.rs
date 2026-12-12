@@ -49,7 +49,10 @@ pub enum Request {
     /// clients get, minus the dbus hop. The title is optional (OSC 9
     /// has none), the body required; no urgency rides either OSC
     /// spelling, so normal it is.
-    Notify { title: Option<String>, body: String },
+    Notify {
+        title: Option<String>,
+        body: String,
+    },
     /// The audio and brightness keybinds' road: applied in-process, the
     /// widgets and the OSD react at once instead of at the next poll.
     Volume(VolumeCmd),
@@ -178,9 +181,8 @@ pub fn parse(line: &str) -> Option<Request> {
             let object = value.as_object()?;
             // the body is the notification's content; the title is
             // optional (OSC 9 has none). Anything else reads as absent.
-            let string_field = |name: &str| {
-                object.get(name).and_then(|v| v.as_str()).map(str::to_owned)
-            };
+            let string_field =
+                |name: &str| object.get(name).and_then(|v| v.as_str()).map(str::to_owned);
             Some(Request::Notify {
                 title: string_field("title"),
                 body: string_field("body")?,
@@ -258,7 +260,10 @@ pub fn send(request: &Request) -> anyhow::Result<()> {
 /// a verb the shell does not.
 pub fn send_quiet(request: &Request) -> anyhow::Result<()> {
     let line = transmit(request)?;
-    anyhow::ensure!(!refused(&line), "the running shell does not know this request");
+    anyhow::ensure!(
+        !refused(&line),
+        "the running shell does not know this request"
+    );
     Ok(())
 }
 
@@ -347,9 +352,7 @@ mod tests {
         let (mine, _peers) = std::os::unix::net::UnixStream::pair().unwrap();
         let mut line = String::new();
         let started = std::time::Instant::now();
-        assert!(
-            read_request_line(&mine, &mut line, std::time::Duration::from_millis(50)).is_err()
-        );
+        assert!(read_request_line(&mine, &mut line, std::time::Duration::from_millis(50)).is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
     }
 
@@ -406,7 +409,10 @@ mod tests {
         };
         assert_eq!(parse(&to_line(&request)), Some(request));
         // OSC 9's shape: body only, the shell names the app
-        let body_only = Request::Notify { title: None, body: "done".into() };
+        let body_only = Request::Notify {
+            title: None,
+            body: "done".into(),
+        };
         assert_eq!(parse(&to_line(&body_only)), Some(body_only));
         // a body-less object is nothing: the reply says unknown request
         assert_eq!(parse("{\"Notify\":{\"title\":\"x\"}}"), None);
@@ -415,7 +421,10 @@ mod tests {
     #[test]
     fn the_settings_verb_toggles_the_panel() {
         // launcher semantics: the same press that opened closes
-        assert_eq!(parse(&to_line(&Request::Settings(None))), Some(Request::Settings(None)));
+        assert_eq!(
+            parse(&to_line(&Request::Settings(None))),
+            Some(Request::Settings(None))
+        );
         for page in Page::ALL {
             let request = Request::Settings(Some(page));
             assert_eq!(parse(&to_line(&request)), Some(request));
@@ -430,13 +439,19 @@ mod tests {
             parse(&to_line(&Request::QuickSettings)),
             Some(Request::QuickSettings)
         );
-        assert_eq!(to_line(&Request::Settings(None)), "{\"Settings\":\"Toggle\"}");
+        assert_eq!(
+            to_line(&Request::Settings(None)),
+            "{\"Settings\":\"Toggle\"}"
+        );
     }
 
     #[test]
     fn keep_awake_round_trips_and_only_toggles() {
         assert_eq!(to_line(&Request::KeepAwake), "{\"KeepAwake\":\"Toggle\"}");
-        assert_eq!(parse(&to_line(&Request::KeepAwake)), Some(Request::KeepAwake));
+        assert_eq!(
+            parse(&to_line(&Request::KeepAwake)),
+            Some(Request::KeepAwake)
+        );
         assert_eq!(parse("{\"KeepAwake\":\"Forever\"}"), None);
     }
 

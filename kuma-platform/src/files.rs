@@ -54,10 +54,7 @@ pub fn percent_decode_bytes(text: &str, plus_as_space: bool) -> Vec<u8> {
                 // hex digits only: from_str_radix would also take a
                 // leading sign, and "%+1" is literal text, not byte 1
                 let hex = &bytes[index + 1..index + 3];
-                match (
-                    (hex[0] as char).to_digit(16),
-                    (hex[1] as char).to_digit(16),
-                ) {
+                match ((hex[0] as char).to_digit(16), (hex[1] as char).to_digit(16)) {
                     (Some(high), Some(low)) => {
                         out.push(high as u8 * 16 + low as u8);
                         index += 3;
@@ -123,10 +120,7 @@ mod tests {
         // old record alone (and no temp litter)
         let ghost = dir.join("gone").join("record.toml");
         assert!(write_atomic(&ghost, b"x").is_err());
-        assert_eq!(
-            std::fs::read_to_string(&path).unwrap(),
-            "replaced = true\n"
-        );
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "replaced = true\n");
 
         let _ = std::fs::remove_dir_all(&dir);
     }

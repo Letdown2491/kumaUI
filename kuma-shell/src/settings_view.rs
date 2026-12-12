@@ -11,9 +11,7 @@ use gpui::{
 use crate::keys::{Follow, KeyTarget as _};
 use crate::panel::PanelGeometry;
 use crate::panel_kit::{self as kit, ButtonVariant};
-use crate::settings::{
-    BarAlign, BarPosition, BarRadius, BarWidth, Corner, Settings,
-};
+use crate::settings::{BarAlign, BarPosition, BarRadius, BarWidth, Corner, Settings};
 
 const HEIGHTS: [f32; 6] = [24., 28., 32., 36., 40., 48.];
 const OFFSETS: [f32; 5] = [0., 4., 8., 12., 16.];
@@ -70,14 +68,9 @@ fn load_thumb(path: PathBuf) -> Option<Arc<RenderImage>> {
 /// run at once, so opening a large gallery cannot stack a dozen
 /// multi-MB decodes into one memory spike. The channel is the token
 /// bucket: send while slots are free, receive one back when done.
-fn decode_lane() -> &'static (
-    smol::channel::Sender<()>,
-    smol::channel::Receiver<()>,
-) {
-    static LANE: std::sync::OnceLock<(
-        smol::channel::Sender<()>,
-        smol::channel::Receiver<()>,
-    )> = std::sync::OnceLock::new();
+fn decode_lane() -> &'static (smol::channel::Sender<()>, smol::channel::Receiver<()>) {
+    static LANE: std::sync::OnceLock<(smol::channel::Sender<()>, smol::channel::Receiver<()>)> =
+        std::sync::OnceLock::new();
     LANE.get_or_init(|| smol::channel::bounded(3))
 }
 
@@ -176,7 +169,9 @@ impl Page {
     }
 
     pub fn named(name: &str) -> Option<Page> {
-        Page::ALL.into_iter().find(|page| page.name().eq_ignore_ascii_case(name))
+        Page::ALL
+            .into_iter()
+            .find(|page| page.name().eq_ignore_ascii_case(name))
     }
 
     pub const ALL: [Page; 7] = [
@@ -193,7 +188,9 @@ impl Page {
 
 /// The page the panel shows, or would open on.
 fn last_page(cx: &gpui::App) -> Page {
-    cx.try_global::<LastPage>().and_then(|last| last.0).unwrap_or(Page::Bar)
+    cx.try_global::<LastPage>()
+        .and_then(|last| last.0)
+        .unwrap_or(Page::Bar)
 }
 
 /// Choose the page. An open panel follows it.
@@ -351,7 +348,8 @@ impl SettingsView {
         }
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        cx.observe_global::<LastPage>(|this, cx| this.page_chosen(cx)).detach();
+        cx.observe_global::<LastPage>(|this, cx| this.page_chosen(cx))
+            .detach();
         let view = Self {
             settings,
             widgets,
@@ -384,9 +382,7 @@ impl SettingsView {
         // dies with the view when the panel closes
         cx.spawn(async move |this, cx| {
             loop {
-                cx.background_executor()
-                    .timer(Duration::from_secs(2))
-                    .await;
+                cx.background_executor().timer(Duration::from_secs(2)).await;
                 let wanted = this
                     .update(cx, |this, _| {
                         this.page == Page::Displays && crate::displays::available()
@@ -395,7 +391,9 @@ impl SettingsView {
                 if !wanted {
                     continue;
                 }
-                let result = cx.background_spawn(async move { crate::displays::probe() }).await;
+                let result = cx
+                    .background_spawn(async move { crate::displays::probe() })
+                    .await;
                 let _ = this.update(cx, |this, cx| this.take_probe(result, cx));
             }
         })
@@ -490,7 +488,13 @@ impl SettingsView {
                     "offset",
                     &OFFSETS,
                     bar.offset_top,
-                    |v| if v == 0. { "None".to_string() } else { format!("{v}") },
+                    |v| {
+                        if v == 0. {
+                            "None".to_string()
+                        } else {
+                            format!("{v}")
+                        }
+                    },
                     move |settings, value, cx| settings.set_offset_top(value, cx),
                 ),
             ))
@@ -568,9 +572,11 @@ impl SettingsView {
             .rounded(px(design::RADIUS_CONTROL))
             .bg(rgb(theme.inset))
             .children(corners.map(|(name, corner, on)| {
-                let shape = div()
-                    .size(px(12.))
-                    .border_color(rgb(if on { theme.accent_text } else { theme.text }));
+                let shape = div().size(px(12.)).border_color(rgb(if on {
+                    theme.accent_text
+                } else {
+                    theme.text
+                }));
                 let round = px(design::RADIUS_CONTROL);
                 let shape = match corner {
                     Corner::TopLeft => shape.border_t_2().border_l_2().rounded_tl(round),
@@ -588,7 +594,9 @@ impl SettingsView {
                     .rounded(px(design::RADIUS_CONTROL))
                     .cursor_pointer()
                     .when(on, |el| el.bg(rgb(theme.accent)))
-                    .when(!on, |el| el.hover(|el| el.bg(rgb(crate::theme::current().surface))))
+                    .when(!on, |el| {
+                        el.hover(|el| el.bg(rgb(crate::theme::current().surface)))
+                    })
                     .tooltip(kit::text_tooltip(name.into()))
                     .child(shape)
                     .key_stop()
@@ -629,7 +637,8 @@ impl SettingsView {
     fn pinned_apps(&mut self, cx: &mut Context<Self>) -> Option<gpui::Stateful<Div>> {
         if self.dock_scan.is_none() {
             let changes = crate::app_watch::changes(cx);
-            cx.observe(&changes, |this, _, cx| this.scan_dock_apps(cx)).detach();
+            cx.observe(&changes, |this, _, cx| this.scan_dock_apps(cx))
+                .detach();
             self.scan_dock_apps(cx);
         }
         // before the scan, every app would look missing
@@ -648,7 +657,9 @@ impl SettingsView {
             }
             let icon = match icon {
                 Some(crate::imaging::IconImage::Raster(raster)) => {
-                    img(gpui::ImageSource::Render(raster)).size(px(24.)).into_any_element()
+                    img(gpui::ImageSource::Render(raster))
+                        .size(px(24.))
+                        .into_any_element()
                 }
                 Some(crate::imaging::IconImage::Svg(bytes)) => {
                     gpui::svg().data(&bytes).size(px(24.)).into_any_element()
@@ -663,7 +674,8 @@ impl SettingsView {
                 let (id, shown) = (id.clone(), shown.clone());
                 cx.listener(move |this, _: &gpui::ClickEvent, _, cx| {
                     cx.stop_propagation();
-                    this.settings.update(cx, |settings, cx| settings.dock_unpin(&id, &shown, cx));
+                    this.settings
+                        .update(cx, |settings, cx| settings.dock_unpin(&id, &shown, cx));
                 })
             };
             rows.push(
@@ -686,7 +698,10 @@ impl SettingsView {
                             .text_color(rgb(theme.text_dim)),
                     )
                     .child(
-                        div().flex_none().when(app.is_none(), |el| el.opacity(0.35)).child(icon),
+                        div()
+                            .flex_none()
+                            .when(app.is_none(), |el| el.opacity(0.35))
+                            .child(icon),
                     )
                     .child(
                         div()
@@ -716,9 +731,17 @@ impl SettingsView {
                         .flex_none()
                         .tooltip(kit::text_tooltip("Remove from dock".into())),
                     )
-                    .on_drag(PinDrag { id: id.clone(), label }, |drag, _, _, cx| {
-                        cx.new(|_| PinDragGhost { label: drag.label.clone() })
-                    })
+                    .on_drag(
+                        PinDrag {
+                            id: id.clone(),
+                            label,
+                        },
+                        |drag, _, _, cx| {
+                            cx.new(|_| PinDragGhost {
+                                label: drag.label.clone(),
+                            })
+                        },
+                    )
                     .on_drag_move(cx.listener(
                         move |this, event: &DragMoveEvent<PinDrag>, _, cx| {
                             let at = event.event.position;
@@ -772,7 +795,12 @@ impl SettingsView {
         };
         let connected = connected_screens(cx);
         let mut names = connected.clone();
-        names.extend(chosen.iter().filter(|name| !connected.contains(name)).cloned());
+        names.extend(
+            chosen
+                .iter()
+                .filter(|name| !connected.contains(name))
+                .cloned(),
+        );
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
         for name in names {
             let label = if connected.contains(&name) {
@@ -859,7 +887,14 @@ impl SettingsView {
             "dock-windows",
             &[false, true],
             this_workspace,
-            |this| if this { "This workspace" } else { "Every workspace" }.to_string(),
+            |this| {
+                if this {
+                    "This workspace"
+                } else {
+                    "Every workspace"
+                }
+                .to_string()
+            },
             |settings, this, cx| settings.set_dock_this_workspace(this, cx),
         );
         let screens_segmented = self.segmented(
@@ -900,12 +935,17 @@ impl SettingsView {
                 div()
                     .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(crate::theme::current().text_dim))
-                    .child(format!("The bar is on the {} edge.", bar.label().to_lowercase())),
+                    .child(format!(
+                        "The bar is on the {} edge.",
+                        bar.label().to_lowercase()
+                    )),
             )
             .child(kit::setting_row("Size", size_segmented))
             .child(kit::setting_row("Show the dock", show_segmented))
             .when(auto_hide, |el| {
-                el.child(kit::card_note("Move the pointer to the dock's edge to show it."))
+                el.child(kit::card_note(
+                    "Move the pointer to the dock's edge to show it.",
+                ))
             })
             .child(kit::setting_row("Windows from", windows_segmented))
             .child(kit::setting_row("Screens", screens_segmented))
@@ -948,7 +988,9 @@ impl SettingsView {
     /// switch and every apply kick this; the 2s tick is the net.
     fn probe_soon(&self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let result = cx.background_spawn(async move { crate::displays::probe() }).await;
+            let result = cx
+                .background_spawn(async move { crate::displays::probe() })
+                .await;
             let _ = this.update(cx, |this, cx| this.take_probe(result, cx));
         })
         .detach();
@@ -993,8 +1035,7 @@ impl SettingsView {
             // keeps its old pins; persisting here would queue a
             // change the user never saw
             Err(err) => {
-                self.displays_error =
-                    Some(format!("the change did not apply: {err:#}"));
+                self.displays_error = Some(format!("the change did not apply: {err:#}"));
             }
             Ok(applied) => {
                 match applied {
@@ -1036,14 +1077,11 @@ impl SettingsView {
     /// compositor the page says so and does nothing.
     fn displays_page(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         if !crate::displays::available() {
-            return div()
-                .id("page-displays")
-                .flex_1()
-                .child(kit::empty_state(
-                    "icons/monitor.svg",
-                    "Displays",
-                    "Changing displays here needs niri.",
-                ));
+            return div().id("page-displays").flex_1().child(kit::empty_state(
+                "icons/monitor.svg",
+                "Displays",
+                "Changing displays here needs niri.",
+            ));
         }
         let outputs = self.displays.clone();
         let mut page = div()
@@ -1084,7 +1122,8 @@ impl SettingsView {
             }
         }
         page.children(outputs.iter().map(|output| {
-            self.display_card(output, cx).when(busy, |card| card.opacity(0.5))
+            self.display_card(output, cx)
+                .when(busy, |card| card.opacity(0.5))
         }))
     }
 
@@ -1183,9 +1222,7 @@ impl SettingsView {
                 // when switching the output off would blank the session,
                 // but the probe can move between render and click; the
                 // note clears on the next apply
-                if enabled
-                    && crate::displays::would_leave_no_display(&this.displays, &name)
-                {
+                if enabled && crate::displays::would_leave_no_display(&this.displays, &name) {
                     this.displays_note = Some(format!(
                         "{name} can't be turned off: it is the only display that is on"
                     ));
@@ -1229,13 +1266,11 @@ impl SettingsView {
                 current,
                 move |index, this, _, cx| {
                     let pin = match index.checked_sub(1).and_then(|index| modes.get(index)) {
-                        Some(mode) => crate::displays::Pin::Mode(Some(
-                            crate::displays::ModeSpec {
-                                width: mode.width,
-                                height: mode.height,
-                                refresh_mhz: Some(mode.refresh_mhz),
-                            },
-                        )),
+                        Some(mode) => crate::displays::Pin::Mode(Some(crate::displays::ModeSpec {
+                            width: mode.width,
+                            height: mode.height,
+                            refresh_mhz: Some(mode.refresh_mhz),
+                        })),
                         None => crate::displays::Pin::Mode(None),
                     };
                     this.apply_display_pin(name.clone(), pin, cx);
@@ -1543,21 +1578,16 @@ impl SettingsView {
                     });
                 },
             ))
-            .when(
-                idle.lock_timeout > 0 && idle.screen_off_timeout > 0,
-                |el| {
-                    el.when(idle.screen_off_timeout < idle.lock_timeout, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(design::TEXT_SMALL))
-                                .text_color(rgb(crate::theme::current().text_dim))
-                                .child(
-                                    "The screens turn off before the computer locks.",
-                                ),
-                        )
-                    })
-                },
-            )
+            .when(idle.lock_timeout > 0 && idle.screen_off_timeout > 0, |el| {
+                el.when(idle.screen_off_timeout < idle.lock_timeout, |el| {
+                    el.child(
+                        div()
+                            .text_size(px(design::TEXT_SMALL))
+                            .text_color(rgb(crate::theme::current().text_dim))
+                            .child("The screens turn off before the computer locks."),
+                    )
+                })
+            })
     }
 
     /// The about page: what is running and where it lives. Static on
@@ -1624,7 +1654,6 @@ impl SettingsView {
             )))
     }
 
-
     /// One idle row: icon, name, an on/off toggle, the minute field,
     /// in that order. Off disables the field (the clock is 0); on
     /// again revives the clock at its default. Click the field to
@@ -1656,14 +1685,25 @@ impl SettingsView {
             .items_center()
             .gap_2()
             .py_1()
-            .child(gpui::svg().path(icon).size(px(16.)).text_color(rgb(
-                if enabled { crate::theme::current().text } else { crate::theme::current().text_dim },
-            )))
+            .child(
+                gpui::svg()
+                    .path(icon)
+                    .size(px(16.))
+                    .text_color(rgb(if enabled {
+                        crate::theme::current().text
+                    } else {
+                        crate::theme::current().text_dim
+                    })),
+            )
             .child(
                 div()
                     .flex_1()
                     .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(if enabled { crate::theme::current().text } else { crate::theme::current().text_dim }))
+                    .text_color(rgb(if enabled {
+                        crate::theme::current().text
+                    } else {
+                        crate::theme::current().text_dim
+                    }))
                     .child(name.to_string()),
             )
             .child(
@@ -1684,9 +1724,7 @@ impl SettingsView {
                             };
                             let seconds = if on { default_seconds } else { 0 };
                             match which {
-                                EditField::Lock => {
-                                    settings.set_idle_lock_timeout(seconds, cx)
-                                }
+                                EditField::Lock => settings.set_idle_lock_timeout(seconds, cx),
                                 EditField::ScreenOff => {
                                     settings.set_idle_screen_off_timeout(seconds, cx)
                                 }
@@ -1730,7 +1768,11 @@ impl SettingsView {
                     .rounded(px(design::RADIUS_CONTROL))
                     .bg(rgb(crate::theme::current().inset))
                     .border_1()
-                    .border_color(rgb(if editing.is_some() { crate::theme::current().accent } else { crate::theme::current().divider }))
+                    .border_color(rgb(if editing.is_some() {
+                        crate::theme::current().accent
+                    } else {
+                        crate::theme::current().divider
+                    }))
                     .child(
                         div()
                             .text_size(px(design::TEXT_BODY))
@@ -1796,7 +1838,11 @@ impl SettingsView {
                     edit.text.pop();
                     cx.notify();
                 }
-                digit if digit.chars().count() == 1 && digit.as_bytes()[0].is_ascii_digit() && !event.keystroke.modifiers.modified() => {
+                digit
+                    if digit.chars().count() == 1
+                        && digit.as_bytes()[0].is_ascii_digit()
+                        && !event.keystroke.modifiers.modified() =>
+                {
                     if edit.text.len() < 5 {
                         edit.text.push_str(digit);
                         cx.notify();
@@ -1810,7 +1856,11 @@ impl SettingsView {
     /// The insertion indicator: the accent line a drag leaves between
     /// chips, saying where the widget will land.
     fn drop_line(&self) -> Div {
-        div().w_full().h(px(2.)).rounded_full().bg(rgb(crate::theme::current().accent))
+        div()
+            .w_full()
+            .h(px(2.))
+            .rounded_full()
+            .bg(rgb(crate::theme::current().accent))
     }
 
     fn backgrounds_page(&mut self, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
@@ -1845,44 +1895,37 @@ impl SettingsView {
                                 .truncate()
                                 .child(format!("Folder: {}", background.folder.display())),
                         )
-                        .child(
-                            div()
-                                .flex()
-                                .gap_2()
-                                .child(kit::button(
-                                    "pick-folder",
-                                    "Choose folder",
-                                    Some("icons/image.svg"),
-                                    ButtonVariant::Primary,
-                                    cx.listener(|this, _, _, cx| {
-                                        let settings = this.settings.clone();
-                                        cx.spawn(async move |this, cx| {
-                                            let picked = cx
-                                                .background_spawn(
-                                                    async move { pick_folder().await },
-                                                )
-                                                .await;
-                                            match picked {
-                                                Ok(Some(folder)) => {
-                                                    settings.update(cx, |settings, cx| {
-                                                        settings.set_background_folder(folder, cx)
-                                                    });
-                                                    this.update(cx, |this, cx| {
-                                                        this.thumbs.clear();
-                                                        cx.notify();
-                                                    })
-                                                    .ok();
-                                                }
-                                                Ok(None) => {}
-                                                Err(err) => {
-                                                    log::error!("folder picker failed: {err:#}")
-                                                }
-                                            }
-                                        })
-                                        .detach();
-                                    }),
-                                )),
-                        ),
+                        .child(div().flex().gap_2().child(kit::button(
+                            "pick-folder",
+                            "Choose folder",
+                            Some("icons/image.svg"),
+                            ButtonVariant::Primary,
+                            cx.listener(|this, _, _, cx| {
+                                let settings = this.settings.clone();
+                                cx.spawn(async move |this, cx| {
+                                    let picked = cx
+                                        .background_spawn(async move { pick_folder().await })
+                                        .await;
+                                    match picked {
+                                        Ok(Some(folder)) => {
+                                            settings.update(cx, |settings, cx| {
+                                                settings.set_background_folder(folder, cx)
+                                            });
+                                            this.update(cx, |this, cx| {
+                                                this.thumbs.clear();
+                                                cx.notify();
+                                            })
+                                            .ok();
+                                        }
+                                        Ok(None) => {}
+                                        Err(err) => {
+                                            log::error!("folder picker failed: {err:#}")
+                                        }
+                                    }
+                                })
+                                .detach();
+                            }),
+                        ))),
                 ),
             )
             .child(kit::setting_row(
@@ -1914,29 +1957,26 @@ impl SettingsView {
                     cx.notify();
                 }),
             ))
-            .when(
-                self.settings.read(cx).theme.wallpaper_derived,
-                |el| {
-                    // the flavor only means something while the theme
-                    // derives: with the flag off the constants apply,
-                    // and an inert control would just invite the click
-                    el.child(kit::setting_row(
-                        "Color style",
-                        self.segmented(
-                            "theme-flavor",
-                            &[
-                                crate::palette::Flavor::Faithful,
-                                crate::palette::Flavor::Vibrant,
-                            ],
-                            self.settings.read(cx).theme.flavor,
-                            |flavor| format!("{flavor:?}"),
-                            |settings, flavor: crate::palette::Flavor, cx| {
-                                settings.set_theme_flavor(flavor, cx);
-                            },
-                        ),
-                    ))
-                },
-            )
+            .when(self.settings.read(cx).theme.wallpaper_derived, |el| {
+                // the flavor only means something while the theme
+                // derives: with the flag off the constants apply,
+                // and an inert control would just invite the click
+                el.child(kit::setting_row(
+                    "Color style",
+                    self.segmented(
+                        "theme-flavor",
+                        &[
+                            crate::palette::Flavor::Faithful,
+                            crate::palette::Flavor::Vibrant,
+                        ],
+                        self.settings.read(cx).theme.flavor,
+                        |flavor| format!("{flavor:?}"),
+                        |settings, flavor: crate::palette::Flavor, cx| {
+                            settings.set_theme_flavor(flavor, cx);
+                        },
+                    ),
+                ))
+            })
             .child(
                 div().id("gallery").grid().grid_cols(3).gap_2().children(
                     entries
@@ -2003,7 +2043,11 @@ impl SettingsView {
                     .rounded_sm()
                     .overflow_hidden()
                     .border_2()
-                    .border_color(rgb(if selected { crate::theme::current().accent } else { crate::theme::current().divider }))
+                    .border_color(rgb(if selected {
+                        crate::theme::current().accent
+                    } else {
+                        crate::theme::current().divider
+                    }))
                     .when_some(thumb, |el, thumb| {
                         el.child(
                             img(gpui::ImageSource::Render(thumb))
@@ -2025,7 +2069,11 @@ impl SettingsView {
             .child(
                 div()
                     .text_size(px(design::TEXT_LABEL))
-                    .text_color(rgb(if selected { crate::theme::current().text } else { crate::theme::current().text_dim }))
+                    .text_color(rgb(if selected {
+                        crate::theme::current().text
+                    } else {
+                        crate::theme::current().text_dim
+                    }))
                     .truncate()
                     .child(label),
             )
@@ -2055,7 +2103,8 @@ impl Render for SettingsView {
                     .rounded(px(design::RADIUS_CONTROL))
                     .cursor_pointer()
                     .when(current, |el| {
-                        el.bg(rgb(theme.surface)).font_weight(gpui::FontWeight::SEMIBOLD)
+                        el.bg(rgb(theme.surface))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
                     })
                     .hover(|el| el.bg(rgb(crate::theme::current().surface)))
                     .text_size(px(design::TEXT_BODY))

@@ -240,7 +240,11 @@ impl Switch {
 /// 2 windows") and what the key shows ("both", "all 3").
 pub fn count_hint(window: usize, windows: usize) -> Option<(String, String)> {
     (windows > 1).then(|| {
-        let all = if windows == 2 { "both".to_string() } else { format!("all {windows}") };
+        let all = if windows == 2 {
+            "both".to_string()
+        } else {
+            format!("all {windows}")
+        };
         (format!("{} of {windows} windows", window + 1), all)
     })
 }
@@ -334,7 +338,8 @@ fn load_icons(host: &Entity<SwitcherHost>, cx: &mut App) {
 }
 
 fn host(cx: &App) -> Option<Entity<SwitcherHost>> {
-    cx.try_global::<SwitcherGlobal>().map(|global| global.0.clone())
+    cx.try_global::<SwitcherGlobal>()
+        .map(|global| global.0.clone())
 }
 
 fn is_open(host: &Entity<SwitcherHost>, cx: &mut App) -> bool {
@@ -385,7 +390,9 @@ pub fn step(step: Step, cx: &mut App) {
         ..Default::default()
     });
     let view_host = host.clone();
-    match cx.open_window(options, |window, cx| cx.new(|cx| SwitcherView::new(view_host, window, cx))) {
+    match cx.open_window(options, |window, cx| {
+        cx.new(|cx| SwitcherView::new(view_host, window, cx))
+    }) {
         Ok(window) => host.update(cx, |host, _| host.window = Some(window)),
         Err(err) => {
             log::error!("switcher: could not open: {err:#}");
@@ -433,7 +440,9 @@ fn close_selected(host: &Entity<SwitcherHost>, cx: &mut App) {
     .detach();
     let left = host.update(cx, |host, cx| {
         cx.notify();
-        host.switch.as_mut().is_some_and(|switch| switch.remove(target))
+        host.switch
+            .as_mut()
+            .is_some_and(|switch| switch.remove(target))
     });
     if !left {
         finish(host, false, cx);
@@ -457,7 +466,11 @@ impl SwitcherView {
         cx.observe_window_activation(window, |_, window, _| {
             log::info!(
                 "switcher: keyboard {} (alt {})",
-                if window.is_window_active() { "in" } else { "out" },
+                if window.is_window_active() {
+                    "in"
+                } else {
+                    "out"
+                },
                 window.modifiers().alt
             );
         })
@@ -469,14 +482,18 @@ impl SwitcherView {
         cx.spawn_in(window, async move |this, cx| {
             let started = Instant::now();
             loop {
-                cx.background_executor().timer(Duration::from_millis(15)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(15))
+                    .await;
                 let state = this.update_in(cx, |_, window, _| {
                     (window.is_window_active(), window.modifiers().alt)
                 });
                 let Ok((active, alt)) = state else { return };
                 if active {
                     // the modifiers arrive just after the keyboard
-                    cx.background_executor().timer(Duration::from_millis(20)).await;
+                    cx.background_executor()
+                        .timer(Duration::from_millis(20))
+                        .await;
                     let alt = this
                         .update_in(cx, |_, window, _| window.modifiers().alt)
                         .unwrap_or(alt);
@@ -587,11 +604,23 @@ impl Render for SwitcherView {
                     .justify_center()
                     .rounded_full()
                     .border_2()
-                    .border_color(if selected { rgb(theme.surface).into() } else { rgba(theme.panel_bg) })
-                    .bg(rgb(if selected { theme.accent } else { theme.surface_hover }))
+                    .border_color(if selected {
+                        rgb(theme.surface).into()
+                    } else {
+                        rgba(theme.panel_bg)
+                    })
+                    .bg(rgb(if selected {
+                        theme.accent
+                    } else {
+                        theme.surface_hover
+                    }))
                     .text_size(px(11.))
                     .font_weight(FontWeight::BOLD)
-                    .text_color(rgb(if selected { theme.accent_text } else { theme.text }))
+                    .text_color(rgb(if selected {
+                        theme.accent_text
+                    } else {
+                        theme.text
+                    }))
                     .child(count.min(99).to_string())
             });
             let host = self.host.clone();
@@ -629,7 +658,10 @@ impl Render for SwitcherView {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon(group.app.as_ref().and_then(|id| state.icons.get(id)), 64.))
+                            .child(icon(
+                                group.app.as_ref().and_then(|id| state.icons.get(id)),
+                                64.,
+                            ))
                             .children(badge),
                     )
                     .child(
@@ -656,7 +688,10 @@ impl Render for SwitcherView {
                 .bg(rgb(theme.inset));
             for (ix, item) in group.windows.iter().enumerate() {
                 let on = ix == switch.window;
-                let used = item.used.map(|at| crate::relative_time::ago_capitalized(at.elapsed())).unwrap_or_default();
+                let used = item
+                    .used
+                    .map(|at| crate::relative_time::ago_capitalized(at.elapsed()))
+                    .unwrap_or_default();
                 let host = self.host.clone();
                 list = list.child(
                     div()
@@ -798,7 +833,11 @@ impl Render for SwitcherView {
                                     .child(format!("to see {all}")),
                             )
                         })
-                        .child(if count.is_some() { "Q closes this one" } else { "Q closes it" })
+                        .child(if count.is_some() {
+                            "Q closes this one"
+                        } else {
+                            "Q closes it"
+                        })
                 })
                 .into_any_element()
         };
@@ -842,7 +881,11 @@ mod tests {
     }
 
     fn apps() -> Vec<Group> {
-        vec![group("Firefox", &[1]), group("Koguma", &[2, 3, 4]), group("Higuma", &[5])]
+        vec![
+            group("Firefox", &[1]),
+            group("Koguma", &[2, 3, 4]),
+            group("Higuma", &[5]),
+        ]
     }
 
     #[test]
@@ -873,7 +916,11 @@ mod tests {
         let mut switch = Switch::start(apps(), Step::Next).unwrap();
         switch.step(Step::Windows);
         assert!(switch.listing);
-        assert_eq!(switch.target(), 2, "another app's list starts at its newest window");
+        assert_eq!(
+            switch.target(),
+            2,
+            "another app's list starts at its newest window"
+        );
         switch.step(Step::Windows);
         assert_eq!(switch.target(), 3);
         switch.window_back();
@@ -905,7 +952,13 @@ mod tests {
     #[test]
     fn several_windows_say_how_to_reach_them() {
         assert_eq!(count_hint(0, 1), None, "one window needs no hint");
-        assert_eq!(count_hint(0, 2), Some(("1 of 2 windows".into(), "both".into())));
-        assert_eq!(count_hint(2, 3), Some(("3 of 3 windows".into(), "all 3".into())));
+        assert_eq!(
+            count_hint(0, 2),
+            Some(("1 of 2 windows".into(), "both".into()))
+        );
+        assert_eq!(
+            count_hint(2, 3),
+            Some(("3 of 3 windows".into(), "all 3".into()))
+        );
     }
 }

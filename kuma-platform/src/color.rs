@@ -15,7 +15,11 @@ pub fn rgb_to_hsl(rgb: u32) -> (f32, f32, f32) {
         return (0., 0., l);
     }
     let d = max - min;
-    let s = if l > 0.5 { d / (2. - max - min) } else { d / (max + min) };
+    let s = if l > 0.5 {
+        d / (2. - max - min)
+    } else {
+        d / (max + min)
+    };
     let h = if max == r {
         (g - b) / d + if g < b { 6. } else { 0. }
     } else if max == g {
@@ -92,7 +96,10 @@ mod tests {
             let (h, s, l) = rgb_to_hsl(rgb);
             let back = hsl_to_rgb(h, s, l);
             // u8 rounding can move a channel by one
-            assert!((back as i32 - rgb as i32).abs() <= 1, "{rgb:#x} became {back:#x}");
+            assert!(
+                (back as i32 - rgb as i32).abs() <= 1,
+                "{rgb:#x} became {back:#x}"
+            );
         }
     }
 

@@ -20,17 +20,14 @@ use std::time::Duration;
 
 use chrono::{Local, Timelike};
 use futures_lite::StreamExt;
-use zeroize::Zeroize;
 use gpui::{
-    App, AppContext, Context, DisplayId, Entity, FocusHandle, Focusable, KeyDownEvent,
+    App, AppContext, Context, DisplayId, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
     ObjectFit, Render, RenderImage, SessionLockEvent, SharedString, Window,
-    FontWeight, WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, black, div,
-    img,
-    layer_shell::KeyboardInteractivity,
-    prelude::*,
-    px, relative, rgb, rgba,
+    WindowBackgroundAppearance, WindowHandle, WindowKind, WindowOptions, black, div, img,
+    layer_shell::KeyboardInteractivity, prelude::*, px, relative, rgb, rgba,
 };
 use smol::channel::{Receiver, Sender, bounded, unbounded};
+use zeroize::Zeroize;
 
 use kuma_platform::color::contrast;
 use kuma_platform::design::{
@@ -355,7 +352,9 @@ impl AuthError {
 /// machine's.
 fn classify_pam(err: &pam_client2::Error) -> AuthError {
     match err.code() {
-        pam_client2::ErrorCode::AUTH_ERR | pam_client2::ErrorCode::PERM_DENIED => AuthError::Rejected,
+        pam_client2::ErrorCode::AUTH_ERR | pam_client2::ErrorCode::PERM_DENIED => {
+            AuthError::Rejected
+        }
         _ => AuthError::Systemic(
             err.message()
                 .map(str::to_string)
@@ -560,7 +559,9 @@ impl LockState {
                     if let Some(reader) = fingerprint::ReaderUse::try_start() {
                         break reader;
                     }
-                    cx.background_executor().timer(fingerprint::READER_POLL).await;
+                    cx.background_executor()
+                        .timer(fingerprint::READER_POLL)
+                        .await;
                     if !this.update(cx, |this, _| holds(this)).unwrap_or(false) {
                         break 'attempts;
                     }
@@ -644,7 +645,9 @@ impl LockState {
                 log::info!("fingerprint attempt ended: {result:?}");
                 let executor = cx.background_executor().clone();
                 waits
-                    .pause(asked.load(Ordering::Relaxed), &wakes, |wait| executor.timer(wait))
+                    .pause(asked.load(Ordering::Relaxed), &wakes, |wait| {
+                        executor.timer(wait)
+                    })
                     .await;
                 if !this.update(cx, |this, _| holds(this)).unwrap_or(false) {
                     break;
@@ -829,7 +832,11 @@ impl Render for LockView {
             .child(icon(
                 "icons/arrow-right.svg",
                 18.,
-                if ready { theme.accent_text } else { theme.text_dim },
+                if ready {
+                    theme.accent_text
+                } else {
+                    theme.text_dim
+                },
             ));
 
         // each part has its own place, so a message never moves the rest
@@ -1098,7 +1105,11 @@ pub fn ensure_surfaces(state: &Entity<LockState>, cx: &mut App) {
 
 /// The displays that need a lock surface.
 fn uncovered<T: Copy + PartialEq>(displays: &[T], covered: &[T]) -> Vec<T> {
-    displays.iter().copied().filter(|display| !covered.contains(display)).collect()
+    displays
+        .iter()
+        .copied()
+        .filter(|display| !covered.contains(display))
+        .collect()
 }
 
 /// Listen for logind's session Lock/Unlock signals and drive the state.
@@ -1257,9 +1268,11 @@ async fn run_lock_listener(tx: Sender<LockEvent>, hint_rx: Receiver<bool>) -> an
 
 #[cfg(test)]
 mod tests {
-    use super::{auth_stack_in, touch_once, TouchWaits};
-    use super::{MAX_DIM, MIN_DIM, brightness, dim_for, display_name, has_auth_stack, uncovered, AuthError, FingerConversation,
-        PasswordConversation};
+    use super::{
+        AuthError, FingerConversation, MAX_DIM, MIN_DIM, PasswordConversation, brightness, dim_for,
+        display_name, has_auth_stack, uncovered,
+    };
+    use super::{TouchWaits, auth_stack_in, touch_once};
     use std::ffi::CString;
 
     #[test]
@@ -1271,10 +1284,12 @@ mod tests {
         };
         use pam_client2::ConversationHandler;
         let finger = conversation
-            .prompt_echo_off(&std::ffi::CStr::from_bytes_with_nul(
-                b"Place your finger on the fingerprint reader\0",
+            .prompt_echo_off(
+                &std::ffi::CStr::from_bytes_with_nul(
+                    b"Place your finger on the fingerprint reader\0",
+                )
+                .unwrap(),
             )
-            .unwrap())
             .unwrap();
         assert_eq!(finger.to_string_lossy(), "");
         // a real secret prompt still gets the password
@@ -1284,9 +1299,11 @@ mod tests {
         assert_eq!(secret.to_string_lossy(), "hunter2");
         // and the echo-on refusal stands (a re-prompt is refused, not
         // answered)
-        assert!(conversation
-            .prompt_echo_on(&std::ffi::CStr::from_bytes_with_nul(b"login: \0").unwrap())
-            .is_err());
+        assert!(
+            conversation
+                .prompt_echo_on(&std::ffi::CStr::from_bytes_with_nul(b"login: \0").unwrap())
+                .is_err()
+        );
     }
 
     #[test]
@@ -1303,7 +1320,10 @@ mod tests {
             assert!(result.is_err());
             tried.into_inner()
         };
-        assert_eq!(run(&["fingerprint-auth", "kuma-lock-touch"]), ["kuma-lock-touch"]);
+        assert_eq!(
+            run(&["fingerprint-auth", "kuma-lock-touch"]),
+            ["kuma-lock-touch"]
+        );
         assert_eq!(run(&["fingerprint-auth"]), ["fingerprint-auth"]);
         assert!(run(&["password-auth"]).is_empty());
     }
@@ -1385,7 +1405,9 @@ mod tests {
         assert!(finger_prompt("Place your finger on the fingerprint reader"));
         assert!(!finger_prompt("Password: "));
         // pam_fprintd's French: it only waits longer, up to a minute
-        assert!(!finger_prompt("Placez votre doigt sur le lecteur d’empreintes"));
+        assert!(!finger_prompt(
+            "Placez votre doigt sur le lecteur d’empreintes"
+        ));
     }
 
     #[test]
@@ -1397,7 +1419,9 @@ mod tests {
         let mut conversation = FingerConversation {
             relay: |text: &str| notes.push(text.to_string()),
         };
-        let answer = conversation.prompt_echo_off(c"Verification timed out").unwrap();
+        let answer = conversation
+            .prompt_echo_off(c"Verification timed out")
+            .unwrap();
         assert!(answer.is_empty());
         conversation.text_info(c"info line");
         conversation.error_msg(c"error line");
@@ -1409,13 +1433,17 @@ mod tests {
     #[test]
     fn a_pam_stack_counts_only_when_an_auth_rule_exists() {
         // a real stack
-        assert!(has_auth_stack("auth required pam_unix.so\naccount permit\n"));
+        assert!(has_auth_stack(
+            "auth required pam_unix.so\naccount permit\n"
+        ));
         // leading whitespace is PAM-legal
         assert!(has_auth_stack("  auth required pam_unix.so\n"));
         // the accept-shaped degenerate cases: no auth rules at all
         assert!(!has_auth_stack(""));
         assert!(!has_auth_stack("# just a comment\n"));
-        assert!(!has_auth_stack("account permit\nsession required pam_unix.so\n"));
+        assert!(!has_auth_stack(
+            "account permit\nsession required pam_unix.so\n"
+        ));
         // the word `auth` alone is a malformed stack (PAM rejects it at
         // parse); the gate treats it as auth-bearing and lets PAM's
         // reject happen
@@ -1463,7 +1491,10 @@ mod tests {
     #[test]
     fn the_surface_reads_rejections_as_typos_and_machine_failures_honestly() {
         // a rejection is the terse conventional line, unchanged
-        assert_eq!(AuthError::Rejected.surface_text(), "Wrong password. Try again.");
+        assert_eq!(
+            AuthError::Rejected.surface_text(),
+            "Wrong password. Try again."
+        );
         // a machine failure says what broke, PAM's own text
         assert_eq!(
             AuthError::Systemic("Account expired".into()).surface_text(),

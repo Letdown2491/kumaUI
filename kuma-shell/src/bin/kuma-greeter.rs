@@ -12,13 +12,12 @@ use std::sync::Arc;
 
 use gpui::layer_shell::KeyboardInteractivity;
 use gpui::{
-
-    prelude::*, div, px, rgba, rgb, App, AppContext, Context, Focusable, FocusHandle,
-    KeyDownEvent, Render, Window, WindowOptions,
+    App, AppContext, Context, FocusHandle, Focusable, KeyDownEvent, Render, Window, WindowOptions,
+    div, prelude::*, px, rgb, rgba,
 };
 use kuma_shell::greeter::{self, GreetdClient, LoginOutcome};
-use kuma_shell::lock::AuthNote;
 use kuma_shell::icons::KumaAssets;
+use kuma_shell::lock::AuthNote;
 use kuma_shell::theme;
 use zeroize::Zeroize;
 
@@ -103,7 +102,12 @@ fn headless(args: &[String]) -> i32 {
     // the password comes from stdin, one line, never echoed back; a
     // closed stdin is a usage error, not a panic
     let mut password = String::new();
-    if std::io::stdin().lock().read_line(&mut password).unwrap_or(0) == 0 {
+    if std::io::stdin()
+        .lock()
+        .read_line(&mut password)
+        .unwrap_or(0)
+        == 0
+    {
         eprintln!("kuma-greeter: no password on stdin");
         return 2;
     }
@@ -269,7 +273,11 @@ impl GreeterState {
                 self.attempt(cx);
             }
             "tab" => {
-                self.focus = if self.focus == USERNAME { PASSWORD } else { USERNAME };
+                self.focus = if self.focus == USERNAME {
+                    PASSWORD
+                } else {
+                    USERNAME
+                };
                 self.session_open = false;
                 cx.notify();
             }
@@ -378,13 +386,17 @@ impl GreeterState {
                     // out of the journal, where a failed-login diagnosis
                     // needs it
                     log::info!("greeter: auth failed: {}", description.trim());
-                    this.message = Some(AuthNote::Failure(failure_text(&description, by_finger).into()));
+                    this.message = Some(AuthNote::Failure(
+                        failure_text(&description, by_finger).into(),
+                    ));
                     cx.notify();
                 }
                 Err(err) => {
                     log::error!("greeter: login attempt failed: {err:#}");
                     this.busy = false;
-                    this.message = Some(AuthNote::Failure("something went wrong talking to greetd".into()));
+                    this.message = Some(AuthNote::Failure(
+                        "something went wrong talking to greetd".into(),
+                    ));
                     cx.notify();
                 }
             });
@@ -453,7 +465,10 @@ impl GreeterView {
         cx.observe(&state, |_, _, cx| cx.notify()).detach();
         let focus_handle = cx.focus_handle();
         focus_handle.focus(window, cx);
-        Self { state, focus_handle }
+        Self {
+            state,
+            focus_handle,
+        }
     }
 
     /// One input field: masked when it holds the password, outlined
@@ -494,10 +509,16 @@ impl GreeterView {
             }))
             .when(busy, |el| el.text_color(rgb(theme::current().text_dim)))
             // a long name stays in its box
-            .child(div().min_w_0().flex_1().truncate().child(kuma_shell::typing::text(
-                shown,
-                selected && focused && !value.is_empty(),
-            )))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .truncate()
+                    .child(kuma_shell::typing::text(
+                        shown,
+                        selected && focused && !value.is_empty(),
+                    )),
+            )
     }
 
     /// Same field, fed dots for a count instead of the password itself: the
@@ -525,7 +546,7 @@ impl Focusable for GreeterView {
 
 impl Render for GreeterView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        use gpui::{img, ObjectFit};
+        use gpui::{ObjectFit, img};
 
         let state = self.state.read(cx);
         let _theme = theme::current();
@@ -541,11 +562,7 @@ impl Render for GreeterView {
         let fingerprint_ready = state.fingerprint_ready;
         let session_open = state.session_open;
         let session_index = state.session_index;
-        let session_names: Vec<String> = state
-            .sessions
-            .iter()
-            .map(|s| s.name.clone())
-            .collect();
+        let session_names: Vec<String> = state.sessions.iter().map(|s| s.name.clone()).collect();
         let current_session = state
             .sessions
             .get(session_index)
@@ -568,12 +585,7 @@ impl Render for GreeterView {
                         .absolute(),
                 )
             })
-            .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .bg(rgba(0x000000B4)),
-            )
+            .child(div().absolute().size_full().bg(rgba(0x000000B4)))
             .child(
                 div()
                     .size_full()
@@ -595,32 +607,44 @@ impl Render for GreeterView {
                             .items_center()
                             .gap_3()
                             .child(
-                                self.field(&username, "username", focus == USERNAME, text_selected, busy)
-                                    .on_mouse_down(
-                                        gpui::MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.state.update(cx, |state, cx| {
-                                                state.focus = USERNAME;
-                                                state.text_selected = false;
-                                                state.session_open = false;
-                                                cx.notify();
-                                            });
-                                        }),
-                                    ),
+                                self.field(
+                                    &username,
+                                    "username",
+                                    focus == USERNAME,
+                                    text_selected,
+                                    busy,
+                                )
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.state.update(cx, |state, cx| {
+                                            state.focus = USERNAME;
+                                            state.text_selected = false;
+                                            state.session_open = false;
+                                            cx.notify();
+                                        });
+                                    }),
+                                ),
                             )
                             .child(
-                                self.masked_field(password_len, "password", focus == PASSWORD, text_selected, busy)
-                                    .on_mouse_down(
-                                        gpui::MouseButton::Left,
-                                        cx.listener(|this, _, _, cx| {
-                                            this.state.update(cx, |state, cx| {
-                                                state.focus = PASSWORD;
-                                                state.text_selected = false;
-                                                state.session_open = false;
-                                                cx.notify();
-                                            });
-                                        }),
-                                    ),
+                                self.masked_field(
+                                    password_len,
+                                    "password",
+                                    focus == PASSWORD,
+                                    text_selected,
+                                    busy,
+                                )
+                                .on_mouse_down(
+                                    gpui::MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        this.state.update(cx, |state, cx| {
+                                            state.focus = PASSWORD;
+                                            state.text_selected = false;
+                                            state.session_open = false;
+                                            cx.notify();
+                                        });
+                                    }),
+                                ),
                             ),
                     )
                     .when(!session_names.is_empty(), |el| {
@@ -735,7 +759,10 @@ mod tests {
             "pam_authenticate: AUTH_ERR",
             "error looking up user information",
         ] {
-            assert_eq!(short_auth_failure(description), "wrong username or password");
+            assert_eq!(
+                short_auth_failure(description),
+                "wrong username or password"
+            );
         }
         // a lockout that names itself is not a wrong password:
         // blaming the typing invites retries into a deeper lockout
@@ -756,6 +783,9 @@ mod tests {
             "sign-in failed: the system is not accepting logins"
         );
         // unrecognised shapes stay generic rather than guess
-        assert_eq!(short_auth_failure("something else entirely"), "sign-in failed");
+        assert_eq!(
+            short_auth_failure("something else entirely"),
+            "sign-in failed"
+        );
     }
 }

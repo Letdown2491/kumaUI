@@ -117,7 +117,10 @@ pub(super) fn thumb_job(path: &Path, cache_path: &Path) -> Option<gpui::RenderIm
 }
 
 /// PNG the fitted pixels into the cache root, creating it as needed.
-pub(super) fn write_thumb_cache(cache_path: &Path, image: &image::DynamicImage) -> std::io::Result<()> {
+pub(super) fn write_thumb_cache(
+    cache_path: &Path,
+    image: &image::DynamicImage,
+) -> std::io::Result<()> {
     if let Some(parent) = cache_path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -194,9 +197,7 @@ impl Browser {
             // a decode of an older file version: retire it below
             Some(_) => {}
             None => {
-                if self.thumbs_inflight.contains(&path)
-                    || self.thumbs_queue.contains(&path)
-                {
+                if self.thumbs_inflight.contains(&path) || self.thumbs_queue.contains(&path) {
                     return;
                 }
             }
@@ -243,15 +244,15 @@ impl Browser {
                 let bg_path = path.clone();
                 let render = cx
                     .background_spawn(async move {
-                        std::panic::catch_unwind(|| {
-                            thumb_job(&bg_path, &cache_path)
-                        })
-                        .unwrap_or(None)
+                        std::panic::catch_unwind(|| thumb_job(&bg_path, &cache_path))
+                            .unwrap_or(None)
                     })
                     .await;
                 let update = this.update(cx, |this, cx| {
                     this.thumbs_inflight.remove(&path);
-                    if render.is_none() && let Ok(version) = version {
+                    if render.is_none()
+                        && let Ok(version) = version
+                    {
                         this.thumbs_failed.insert(path.clone(), version);
                     }
                     if let Some(render) = render {
@@ -342,7 +343,10 @@ mod tests {
         order.push_back(new_key);
 
         assert_eq!(droplets.len(), 1);
-        assert!(!thumbs.contains_key(&oldest_key), "the oldest left the cache");
+        assert!(
+            !thumbs.contains_key(&oldest_key),
+            "the oldest left the cache"
+        );
         assert_eq!(thumbs.len(), THUMB_CACHE_MAX);
         assert!(!order.contains(&oldest_key));
     }
@@ -368,7 +372,9 @@ mod tests {
     }
 
     fn render_image() -> RenderImage {
-        RenderImage::new(smallvec::smallvec![image::Frame::new(image::RgbaImage::new(1, 1))])
+        RenderImage::new(smallvec::smallvec![image::Frame::new(
+            image::RgbaImage::new(1, 1)
+        )])
     }
 
     #[test]
@@ -406,9 +412,7 @@ mod tests {
             // whatever landed or started before these
             assert!(browser.thumbs_inflight.len() <= 3);
             assert_eq!(
-                browser.thumbs.len()
-                    + browser.thumbs_inflight.len()
-                    + browser.thumbs_queue.len(),
+                browser.thumbs.len() + browser.thumbs_inflight.len() + browser.thumbs_queue.len(),
                 8
             );
             // every path scrolled away from: the queue dies at pop
@@ -474,8 +478,7 @@ mod tests {
 
     #[test]
     fn thumb_job_rasterizes_svg() {
-        let dir =
-            std::env::temp_dir().join(format!("koguma-svg-thumb-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("koguma-svg-thumb-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("logo.svg");
@@ -544,10 +547,8 @@ mod tests {
         let mtime = meta.modified().unwrap();
         fs::write(&path, vec![0u8; png.len()]).unwrap();
         let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
-        file.set_times(
-            std::fs::FileTimes::new().set_modified(mtime),
-        )
-        .unwrap();
+        file.set_times(std::fs::FileTimes::new().set_modified(mtime))
+            .unwrap();
         drop(file);
 
         // a fresh browser is the restart case: empty memory, warm
@@ -614,8 +615,7 @@ mod tests {
             fs::write(&path, &png).unwrap();
             let file = fs::OpenOptions::new().write(true).open(&path).unwrap();
             file.set_times(
-                std::fs::FileTimes::new()
-                    .set_modified(old + std::time::Duration::from_secs(60)),
+                std::fs::FileTimes::new().set_modified(old + std::time::Duration::from_secs(60)),
             )
             .unwrap();
             drop(file);

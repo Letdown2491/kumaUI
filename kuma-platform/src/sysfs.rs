@@ -33,7 +33,9 @@ pub fn cpu_sample(stat: &str) -> Option<CpuSample> {
         return None;
     }
     let cores = lines
-        .filter(|line| line.starts_with("cpu") && line.as_bytes().get(3).is_some_and(u8::is_ascii_digit))
+        .filter(|line| {
+            line.starts_with("cpu") && line.as_bytes().get(3).is_some_and(u8::is_ascii_digit)
+        })
         .filter_map(|line| {
             let fields: Vec<u64> = line
                 .split_whitespace()
@@ -276,12 +278,7 @@ fn statvfs_raw(mount: &Path) -> Option<RawStatvfs> {
 /// this is the raw read.
 pub fn statvfs_disk(mount: &Path) -> Option<DiskUsage> {
     let stat = statvfs_raw(mount)?;
-    parse_statvfs(
-        stat.frsize,
-        stat.blocks,
-        stat.bfree,
-        stat.bavail,
-    )
+    parse_statvfs(stat.frsize, stat.blocks, stat.bfree, stat.bavail)
 }
 
 /// The user's free bytes (bavail * frsize) on the volume holding

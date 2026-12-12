@@ -96,8 +96,12 @@ fn named_color(nc: NamedColor, theme: &Theme) -> Rgb8 {
 /// writes land there), the theme underneath.
 pub fn resolve(color: Color, overrides: &Colors, theme: &Theme) -> Rgb8 {
     match color {
-        Color::Named(nc) => overrides[nc].map(rgb_of).unwrap_or_else(|| named_color(nc, theme)),
-        Color::Indexed(i) => overrides[i as usize].map(rgb_of).unwrap_or_else(|| indexed_color(i, theme)),
+        Color::Named(nc) => overrides[nc]
+            .map(rgb_of)
+            .unwrap_or_else(|| named_color(nc, theme)),
+        Color::Indexed(i) => overrides[i as usize]
+            .map(rgb_of)
+            .unwrap_or_else(|| indexed_color(i, theme)),
         // truecolor (SGR 38;2): the color rides in the sequence itself
         Color::Spec(rgb) => rgb_of(rgb),
     }
@@ -113,13 +117,21 @@ pub fn resolve_index(index: usize, overrides: &Colors, theme: &Theme) -> Rgb8 {
         indexed_color(index as u8, theme)
     } else {
         match index {
-            256 => overrides[NamedColor::Foreground].map(rgb_of).unwrap_or(theme.foreground),
-            257 => overrides[NamedColor::Background].map(rgb_of).unwrap_or(theme.background),
-            258 => overrides[NamedColor::Cursor].map(rgb_of).unwrap_or(theme.cursor),
-            259..=266 => overrides[index].map(rgb_of).unwrap_or_else(|| {
-                theme.named[(index - 259) as usize].scale(2.0 / 3.0)
-            }),
-            267 => overrides[NamedColor::BrightForeground].map(rgb_of).unwrap_or(theme.foreground),
+            256 => overrides[NamedColor::Foreground]
+                .map(rgb_of)
+                .unwrap_or(theme.foreground),
+            257 => overrides[NamedColor::Background]
+                .map(rgb_of)
+                .unwrap_or(theme.background),
+            258 => overrides[NamedColor::Cursor]
+                .map(rgb_of)
+                .unwrap_or(theme.cursor),
+            259..=266 => overrides[index]
+                .map(rgb_of)
+                .unwrap_or_else(|| theme.named[(index - 259) as usize].scale(2.0 / 3.0)),
+            267 => overrides[NamedColor::BrightForeground]
+                .map(rgb_of)
+                .unwrap_or(theme.foreground),
             _ if index < 269 => overrides[index].map(rgb_of).unwrap_or(theme.background),
             _ => theme.background,
         }
@@ -149,10 +161,19 @@ mod tests {
         let theme = Theme::builtin();
         let mut overrides = Colors::default();
         overrides[NamedColor::Foreground] = Some(Rgb { r: 1, g: 2, b: 3 });
-        assert_eq!(resolve(Color::Named(NamedColor::Foreground), &overrides, &theme), Rgb8(1, 2, 3));
+        assert_eq!(
+            resolve(Color::Named(NamedColor::Foreground), &overrides, &theme),
+            Rgb8(1, 2, 3)
+        );
         overrides[42] = Some(Rgb { r: 9, g: 8, b: 7 });
-        assert_eq!(resolve(Color::Indexed(42), &overrides, &theme), Rgb8(9, 8, 7));
-        assert_eq!(resolve(Color::Indexed(41), &overrides, &theme), indexed_color(41, &theme));
+        assert_eq!(
+            resolve(Color::Indexed(42), &overrides, &theme),
+            Rgb8(9, 8, 7)
+        );
+        assert_eq!(
+            resolve(Color::Indexed(41), &overrides, &theme),
+            indexed_color(41, &theme)
+        );
     }
 
     #[test]

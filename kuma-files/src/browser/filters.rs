@@ -56,8 +56,8 @@ impl TypeGroup {
             "zst" | "lz" | "lzma" | "tgz" | "tbz2" | "txz" | "iso" | "deb" | "rpm" => {
                 Some(TypeGroup::Archives)
             }
-            "go" | "ts" | "tsx" | "jsx" | "java" | "kt" | "rb" | "lua" | "zig" | "nix"
-            | "fish" | "zsh" | "sql" => Some(TypeGroup::Text),
+            "go" | "ts" | "tsx" | "jsx" | "java" | "kt" | "rb" | "lua" | "zig" | "nix" | "fish"
+            | "zsh" | "sql" => Some(TypeGroup::Text),
             _ => None,
         };
         if by_ext.is_some() {
@@ -132,7 +132,10 @@ pub(super) enum DateRange {
     Last30,
     ThisYear,
     /// both ends included
-    Custom { from: i64, to: i64 },
+    Custom {
+        from: i64,
+        to: i64,
+    },
 }
 
 impl DateRange {
@@ -194,10 +197,9 @@ impl Filters {
     /// Everything but the type: what the Type menu counts against, so
     /// its numbers say what picking a type would show.
     pub(super) fn matches_but_type(&self, entry: &Entry, today: i64) -> bool {
-        self.size.matches(if entry.is_dir { None } else { entry.size })
-            && self
-                .date
-                .matches(entry.modified.map(day_of), today)
+        self.size
+            .matches(if entry.is_dir { None } else { entry.size })
+            && self.date.matches(entry.modified.map(day_of), today)
     }
 
     /// The Type chip's value: "Images", "Images, Documents", "3 types".
@@ -285,8 +287,18 @@ pub(super) fn days_from_civil(y: i64, m: u32, d: u32) -> i64 {
 }
 
 const MONTHS: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 /// "Dec 8", with the year only when it is not this one.
@@ -334,7 +346,10 @@ impl Browser {
 
     fn open_filter_menu(&mut self, menu: FilterMenu, cx: &mut Context<Self>) {
         let same = std::mem::discriminant(&menu)
-            == self.filter_menu.as_ref().map_or(std::mem::discriminant(&menu), std::mem::discriminant)
+            == self
+                .filter_menu
+                .as_ref()
+                .map_or(std::mem::discriminant(&menu), std::mem::discriminant)
             && self.filter_menu.is_some();
         self.filter_menu = if same { None } else { Some(menu) };
         cx.notify();
@@ -356,7 +371,11 @@ impl Browser {
                 svg()
                     .path("icons/filter.svg")
                     .size(px(14.))
-                    .text_color(if lit { theme::accent() } else { theme::text_dim() }),
+                    .text_color(if lit {
+                        theme::accent()
+                    } else {
+                        theme::text_dim()
+                    }),
             )
     }
 
@@ -368,7 +387,8 @@ impl Browser {
         let total = self.tab().entries.len();
         let shown = self.visible_indices().len();
         let types = self.filters.types_label();
-        let size = (self.filters.size != SizeRange::Any).then(|| self.filters.size.label().to_string());
+        let size =
+            (self.filters.size != SizeRange::Any).then(|| self.filters.size.label().to_string());
         let date = (self.filters.date != DateRange::Any).then(|| self.filters.date.label());
         let open = |kind: u8| match (&self.filter_menu, kind) {
             (Some(FilterMenu::Type), 0) | (Some(FilterMenu::Size), 1) => true,
@@ -376,28 +396,58 @@ impl Browser {
             _ => false,
         };
         let type_chip = self
-            .chip("filter-type", "Type", types, open(0), cx, |this, cx| {
-                this.open_filter_menu(FilterMenu::Type, cx)
-            }, |this, cx| this.set_filters(|f| f.types.clear(), cx))
+            .chip(
+                "filter-type",
+                "Type",
+                types,
+                open(0),
+                cx,
+                |this, cx| this.open_filter_menu(FilterMenu::Type, cx),
+                |this, cx| this.set_filters(|f| f.types.clear(), cx),
+            )
             .children(open(0).then(|| self.type_menu(cx)));
         let size_chip = self
-            .chip("filter-size", "Size", size, open(1), cx, |this, cx| {
-                this.open_filter_menu(FilterMenu::Size, cx)
-            }, |this, cx| this.set_filters(|f| f.size = SizeRange::Any, cx))
+            .chip(
+                "filter-size",
+                "Size",
+                size,
+                open(1),
+                cx,
+                |this, cx| this.open_filter_menu(FilterMenu::Size, cx),
+                |this, cx| this.set_filters(|f| f.size = SizeRange::Any, cx),
+            )
             .children(open(1).then(|| self.size_menu(cx)));
         let date_chip = self
-            .chip("filter-date", "Modified", date, open(2), cx, |this, cx| {
-                let today = today();
-                let (y, m, _) = civil(today);
-                let menu = match this.filters.date {
-                    DateRange::Custom { from, to } => {
-                        let (fy, fm, _) = civil(from);
-                        FilterMenu::Modified { calendar: true, month: (fy, fm), start: Some(from), end: Some(to) }
-                    }
-                    _ => FilterMenu::Modified { calendar: false, month: (y, m), start: None, end: None },
-                };
-                this.open_filter_menu(menu, cx)
-            }, |this, cx| this.set_filters(|f| f.date = DateRange::Any, cx))
+            .chip(
+                "filter-date",
+                "Modified",
+                date,
+                open(2),
+                cx,
+                |this, cx| {
+                    let today = today();
+                    let (y, m, _) = civil(today);
+                    let menu = match this.filters.date {
+                        DateRange::Custom { from, to } => {
+                            let (fy, fm, _) = civil(from);
+                            FilterMenu::Modified {
+                                calendar: true,
+                                month: (fy, fm),
+                                start: Some(from),
+                                end: Some(to),
+                            }
+                        }
+                        _ => FilterMenu::Modified {
+                            calendar: false,
+                            month: (y, m),
+                            start: None,
+                            end: None,
+                        },
+                    };
+                    this.open_filter_menu(menu, cx)
+                },
+                |this, cx| this.set_filters(|f| f.date = DateRange::Any, cx),
+            )
             .children(open(2).then(|| self.date_menu(cx)));
         Some(
             div()
@@ -476,13 +526,21 @@ impl Browser {
             } else {
                 theme::clear()
             })
-            .text_color(if set || open { theme::text() } else { theme::text_dim() })
+            .text_color(if set || open {
+                theme::text()
+            } else {
+                theme::text_dim()
+            })
             .cursor_pointer()
             .hover(|this| this.text_color(theme::text()))
             .on_click(cx.listener(move |this, _, _, cx| on_open(this, cx)));
         chip = match &value {
             Some(value) => chip
-                .child(div().text_color(theme::text_dim()).child(format!("{label}:")))
+                .child(
+                    div()
+                        .text_color(theme::text_dim())
+                        .child(format!("{label}:")),
+                )
                 .child(value.clone()),
             None => chip.child(label),
         };
@@ -556,7 +614,10 @@ impl Browser {
             let none = count == 0 && !on;
             panel = panel.child(
                 div()
-                    .id(SharedString::from(format!("filter-type-{}", group as usize)))
+                    .id(SharedString::from(format!(
+                        "filter-type-{}",
+                        group as usize
+                    )))
                     .debug_selector(move || format!("filter-type-{}", group.label()))
                     .flex()
                     .items_center()
@@ -597,41 +658,58 @@ impl Browser {
         for (i, range) in SizeRange::ALL.into_iter().enumerate() {
             let on = self.filters.size == range;
             panel = panel.child(
-                radio_row(SharedString::from(format!("filter-size-{i}")), range.label().into(), on)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.filter_menu = None;
-                        this.set_filters(|f| f.size = range, cx)
-                    })),
+                radio_row(
+                    SharedString::from(format!("filter-size-{i}")),
+                    range.label().into(),
+                    on,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.filter_menu = None;
+                    this.set_filters(|f| f.size = range, cx)
+                })),
             );
         }
         gpui::deferred(panel).with_priority(1).into_any_element()
     }
 
     fn date_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        let Some(FilterMenu::Modified { calendar, month, start, end }) = self.filter_menu.clone() else {
+        let Some(FilterMenu::Modified {
+            calendar,
+            month,
+            start,
+            end,
+        }) = self.filter_menu.clone()
+        else {
             return div().into_any_element();
         };
         let mut panel = self.menu_panel(280., cx);
         for (i, range) in DateRange::PRESETS.into_iter().enumerate() {
             let on = self.filters.date == range && !calendar;
             panel = panel.child(
-                radio_row(SharedString::from(format!("filter-date-{i}")), range.label().into(), on)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.filter_menu = None;
-                        this.set_filters(|f| f.date = range, cx)
-                    })),
+                radio_row(
+                    SharedString::from(format!("filter-date-{i}")),
+                    range.label().into(),
+                    on,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.filter_menu = None;
+                    this.set_filters(|f| f.date = range, cx)
+                })),
             );
         }
         let custom_on = calendar || matches!(self.filters.date, DateRange::Custom { .. });
         panel = panel.child(
-            radio_row("filter-date-custom".into(), "Custom range…".into(), custom_on).on_click(
-                cx.listener(|this, _, _, cx| {
-                    if let Some(FilterMenu::Modified { calendar, .. }) = &mut this.filter_menu {
-                        *calendar = true;
-                    }
-                    cx.notify();
-                }),
-            ),
+            radio_row(
+                "filter-date-custom".into(),
+                "Custom range…".into(),
+                custom_on,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                if let Some(FilterMenu::Modified { calendar, .. }) = &mut this.filter_menu {
+                    *calendar = true;
+                }
+                cx.notify();
+            })),
         );
         if calendar {
             panel = panel.child(self.calendar(month, start, end, cx));
@@ -639,7 +717,13 @@ impl Browser {
         gpui::deferred(panel).with_priority(1).into_any_element()
     }
 
-    fn calendar(&self, (y, m): (i64, u32), start: Option<i64>, end: Option<i64>, cx: &mut Context<Self>) -> Div {
+    fn calendar(
+        &self,
+        (y, m): (i64, u32),
+        start: Option<i64>,
+        end: Option<i64>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let first = days_from_civil(y, m, 1);
         let (ny, nm) = month_step((y, m), true);
         let len = days_from_civil(ny, nm, 1) - first;
@@ -703,7 +787,8 @@ impl Browser {
                     })
                     .hover(|this| this.bg(theme::row_hover()))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if let Some(FilterMenu::Modified { start, end, .. }) = &mut this.filter_menu {
+                        if let Some(FilterMenu::Modified { start, end, .. }) = &mut this.filter_menu
+                        {
                             match (*start, *end) {
                                 (Some(s), None) => {
                                     *start = Some(s.min(day));
@@ -742,7 +827,12 @@ impl Browser {
                             .id("cal-prev")
                             .cursor_pointer()
                             .on_click(step(false))
-                            .child(svg().path("icons/chevron_left.svg").size(px(14.)).text_color(theme::text_dim())),
+                            .child(
+                                svg()
+                                    .path("icons/chevron_left.svg")
+                                    .size(px(14.))
+                                    .text_color(theme::text_dim()),
+                            ),
                     )
                     .child(
                         div()
@@ -754,7 +844,12 @@ impl Browser {
                             .id("cal-next")
                             .cursor_pointer()
                             .on_click(step(true))
-                            .child(svg().path("icons/chevron_right.svg").size(px(14.)).text_color(theme::text_dim())),
+                            .child(
+                                svg()
+                                    .path("icons/chevron_right.svg")
+                                    .size(px(14.))
+                                    .text_color(theme::text_dim()),
+                            ),
                     ),
             )
             .child(grid)
@@ -780,9 +875,14 @@ impl Browser {
                                 .cursor_pointer()
                                 .hover(|this| this.bg(theme::row_hover()))
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    let (Some(from), Some(to)) = (lo, hi) else { return };
+                                    let (Some(from), Some(to)) = (lo, hi) else {
+                                        return;
+                                    };
                                     this.filter_menu = None;
-                                    this.set_filters(|f| f.date = DateRange::Custom { from, to }, cx)
+                                    this.set_filters(
+                                        |f| f.date = DateRange::Custom { from, to },
+                                        cx,
+                                    )
                                 }))
                                 .child("Apply"),
                         )
@@ -792,7 +892,10 @@ impl Browser {
 
     /// The listing's message when the filters hide every row.
     pub(super) fn filter_empty_state(&self, cx: &mut Context<Self>) -> Option<Div> {
-        if !self.filters.is_active() || self.tab().entries.is_empty() || !self.visible_indices().is_empty() {
+        if !self.filters.is_active()
+            || self.tab().entries.is_empty()
+            || !self.visible_indices().is_empty()
+        {
             return None;
         }
         Some(
@@ -805,7 +908,12 @@ impl Browser {
                 .justify_center()
                 .gap(px(10.))
                 .text_color(theme::text_dim())
-                .child(svg().path("icons/filter.svg").size(px(32.)).text_color(theme::text_dim()))
+                .child(
+                    svg()
+                        .path("icons/filter.svg")
+                        .size(px(32.))
+                        .text_color(theme::text_dim()),
+                )
                 .child(
                     div()
                         .text_size(px(15.))
@@ -848,7 +956,12 @@ fn check_box(on: bool) -> Div {
         .border_color(if on { theme::accent() } else { theme::border() })
         .bg(if on { theme::accent() } else { theme::clear() })
         .when(on, |this| {
-            this.child(svg().path("icons/check.svg").size(px(11.)).text_color(theme::text()))
+            this.child(
+                svg()
+                    .path("icons/check.svg")
+                    .size(px(11.))
+                    .text_color(theme::text()),
+            )
         })
 }
 
@@ -874,7 +987,9 @@ fn radio_row(id: SharedString, label: SharedString, on: bool) -> Stateful<Div> {
                 .rounded(px(8.))
                 .border_1()
                 .border_color(if on { theme::accent() } else { theme::border() })
-                .when(on, |this| this.child(div().size(px(8.)).rounded(px(4.)).bg(theme::accent()))),
+                .when(on, |this| {
+                    this.child(div().size(px(8.)).rounded(px(4.)).bg(theme::accent()))
+                }),
         )
         .child(label)
 }
@@ -902,7 +1017,10 @@ mod tests {
     #[test]
     fn dates_round_trip() {
         assert_eq!(civil(0), (1970, 1, 1));
-        assert_eq!(days_from_civil(2026, 12, 9), days_from_civil(2026, 12, 1) + 8);
+        assert_eq!(
+            days_from_civil(2026, 12, 9),
+            days_from_civil(2026, 12, 1) + 8
+        );
         for day in [-800, 0, 59, 365, 20_000, 20_796] {
             let (y, m, d) = civil(day);
             assert_eq!(days_from_civil(y, m, d), day);
@@ -923,7 +1041,10 @@ mod tests {
         assert_eq!(group("photos.zip"), Some(TypeGroup::Archives));
         assert_eq!(group("main.rs"), Some(TypeGroup::Text));
         assert_eq!(group("mystery.bin"), None);
-        assert_eq!(TypeGroup::of(&entry("Screenshots", true, None, None)), Some(TypeGroup::Folders));
+        assert_eq!(
+            TypeGroup::of(&entry("Screenshots", true, None, None)),
+            Some(TypeGroup::Folders)
+        );
     }
 
     #[test]
@@ -955,7 +1076,10 @@ mod tests {
         filters.size = SizeRange::M1To100;
         assert!(filters.matches(&photo, today));
 
-        filters.date = DateRange::Custom { from: today - 40, to: today - 40 };
+        filters.date = DateRange::Custom {
+            from: today - 40,
+            to: today - 40,
+        };
         filters.size = SizeRange::Any;
         assert!(filters.matches(&old_pdf, today) && !filters.matches(&photo, today));
         // a size range leaves folders out: they have no size
@@ -987,9 +1111,12 @@ mod tests {
         app.run_until_parked();
         window.update(|browser, _, cx| {
             let all = browser.visible_indices().len();
-            browser.set_filters(|f| {
-                f.types.insert(TypeGroup::Images);
-            }, cx);
+            browser.set_filters(
+                |f| {
+                    f.types.insert(TypeGroup::Images);
+                },
+                cx,
+            );
             let names: Vec<String> = browser
                 .visible_indices()
                 .iter()
@@ -1000,7 +1127,10 @@ mod tests {
             assert!(browser.visible_indices().is_empty());
             assert!(browser.filter_empty_state(cx).is_some());
             browser.load_source(Source::Dir(lab.dir.join("sub")), cx);
-            assert!(!browser.filters.is_active(), "a new folder starts unfiltered");
+            assert!(
+                !browser.filters.is_active(),
+                "a new folder starts unfiltered"
+            );
         });
     }
 
@@ -1022,7 +1152,12 @@ mod tests {
         let first = days_from_civil(2026, 12, 1);
         window.update(|browser, _, cx| {
             browser.open_filter_menu(
-                FilterMenu::Modified { calendar: true, month: (2026, 12), start: None, end: None },
+                FilterMenu::Modified {
+                    calendar: true,
+                    month: (2026, 12),
+                    start: None,
+                    end: None,
+                },
                 cx,
             )
         });
@@ -1041,7 +1176,13 @@ mod tests {
         window.simulate_click(apply.center(), MouseButton::Left);
         app.run_until_parked();
         window.update(|browser, _, _| {
-            assert_eq!(browser.filters.date, DateRange::Custom { from: first, to: first + 7 });
+            assert_eq!(
+                browser.filters.date,
+                DateRange::Custom {
+                    from: first,
+                    to: first + 7
+                }
+            );
             assert!(browser.filter_menu.is_none());
         });
     }

@@ -9,7 +9,7 @@
 //! window (CLI parsing, activation handoff, env the pty inherits), and
 //! the run closure's body.
 
-use gpui::{App, Context, Render, WindowHandle, AppContext as _};
+use gpui::{App, AppContext as _, Context, Render, WindowHandle};
 
 use std::time::Duration;
 

@@ -67,7 +67,10 @@ pub struct SessionWindow {
 
 /// The monotonic clock, which niri's focus timestamps count on.
 fn monotonic_now() -> Option<Duration> {
-    let mut now = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+    let mut now = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
     // SAFETY: clock_gettime writes only the timespec it is given
     if unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut now) } != 0 {
         return None;
@@ -141,13 +144,22 @@ pub struct OutputsChanged;
 #[derive(Debug)]
 pub enum SessionEvent {
     Workspaces(Vec<Workspace>),
-    WorkspaceActivated { id: u64, focused: bool },
+    WorkspaceActivated {
+        id: u64,
+        focused: bool,
+    },
     Windows(HashMap<u64, SessionWindow>),
     WindowOpenedOrChanged(SessionWindow),
     WindowClosed(u64),
     WindowFocusChanged(Option<u64>),
-    WindowUrgencyChanged { id: u64, urgent: bool },
-    WorkspaceUrgencyChanged { id: u64, urgent: bool },
+    WindowUrgencyChanged {
+        id: u64,
+        urgent: bool,
+    },
+    WorkspaceUrgencyChanged {
+        id: u64,
+        urgent: bool,
+    },
     Casts(Vec<Cast>),
     CastStartedOrChanged(Cast),
     CastStopped(u64),
@@ -215,7 +227,11 @@ impl SessionState {
     /// the window is still the one in use. None on an empty workspace,
     /// where sway still reports the window it left.
     pub fn current_window(&self) -> Option<&SessionWindow> {
-        let workspace = self.workspaces.iter().find(|workspace| workspace.is_focused)?.id;
+        let workspace = self
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.is_focused)?
+            .id;
         let here = |window: &&SessionWindow| window.workspace_id == Some(workspace);
         self.focused_window()
             .filter(|window| window.workspace_id.is_none() || here(window))
@@ -295,7 +311,8 @@ impl SessionState {
             SessionEvent::WorkspaceActivated { id, focused } => {
                 // a workspace this mirror has not heard of yet changes
                 // nothing: the next full report brings it
-                let Some(known) = self.workspaces.iter().find(|workspace| workspace.id == id) else {
+                let Some(known) = self.workspaces.iter().find(|workspace| workspace.id == id)
+                else {
                     return;
                 };
                 let output = known.output.clone();
@@ -318,8 +335,10 @@ impl SessionState {
             }
             SessionEvent::Windows(windows) => {
                 self.windows = windows;
-                self.focus_order.retain(|id, _| self.windows.contains_key(id));
-                self.focus_times.retain(|id, _| self.windows.contains_key(id));
+                self.focus_order
+                    .retain(|id, _| self.windows.contains_key(id));
+                self.focus_times
+                    .retain(|id, _| self.windows.contains_key(id));
                 // the compositor's own order, where it has one: it goes
                 // back further than this mirror does
                 let mut timed: Vec<(FocusTime, u64)> = self
@@ -357,8 +376,10 @@ impl SessionState {
                 }
                 // sway's window events do not say where the window is
                 if window.workspace_id.is_none() {
-                    window.workspace_id =
-                        self.windows.get(&window.id).and_then(|known| known.workspace_id);
+                    window.workspace_id = self
+                        .windows
+                        .get(&window.id)
+                        .and_then(|known| known.workspace_id);
                 }
                 self.windows.insert(window.id, window);
             }
@@ -408,9 +429,15 @@ impl SessionState {
             log::info!(
                 "session: workspaces {} (focused {}), windows {} (focused {})",
                 after.0,
-                after.1.map(|id| id.to_string()).unwrap_or_else(|| "none".into()),
+                after
+                    .1
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "none".into()),
                 after.2,
-                after.3.map(|id| id.to_string()).unwrap_or_else(|| "none".into()),
+                after
+                    .3
+                    .map(|id| id.to_string())
+                    .unwrap_or_else(|| "none".into()),
             );
         }
     }
@@ -455,8 +482,12 @@ pub fn connect(state: &Entity<SessionState>, cx: &mut App) {
 /// mirror. Both halves of the plumbing live here; only the stream
 /// function is the adapter's own. `name` is what a broken stream gets
 /// to be called in the log, and what the attempt thread is named.
-pub(crate) fn mirror<Stream>(state: &Entity<SessionState>, name: &'static str, cx: &mut App, stream: Stream)
-where
+pub(crate) fn mirror<Stream>(
+    state: &Entity<SessionState>,
+    name: &'static str,
+    cx: &mut App,
+    stream: Stream,
+) where
     Stream: Fn(Sender<SessionEvent>) -> Result<()> + Send + Sync + 'static,
 {
     let state = state.downgrade();
@@ -479,14 +510,12 @@ where
             let (done_tx, done_rx) = bounded::<Result<()>>(1);
             let event_tx = event_tx.clone();
             let started = Instant::now();
-            let spawned = std::thread::Builder::new()
-                .name(name.to_string())
-                .spawn({
-                    let stream = stream.clone();
-                    move || {
-                        let _ = done_tx.send_blocking(stream(event_tx));
-                    }
-                });
+            let spawned = std::thread::Builder::new().name(name.to_string()).spawn({
+                let stream = stream.clone();
+                move || {
+                    let _ = done_tx.send_blocking(stream(event_tx));
+                }
+            });
             match &spawned {
                 Ok(_) => match done_rx.recv().await {
                     Ok(Ok(())) => {
@@ -500,7 +529,9 @@ where
                     Err(_) => error!("{name} event stream thread died; retrying in {delay:?}"),
                 },
                 Err(err) => {
-                    error!("{name} event stream thread could not spawn: {err:#}; retrying in {delay:?}")
+                    error!(
+                        "{name} event stream thread could not spawn: {err:#}; retrying in {delay:?}"
+                    )
                 }
             }
             // the ladder is for a dead socket, not for a compositor
@@ -686,7 +717,11 @@ mod tests {
             ]
         };
         state.apply(SessionEvent::Workspaces(both(true)));
-        let windows = [window(1, 5, false), window(2, 5, false), window(3, 6, false)];
+        let windows = [
+            window(1, 5, false),
+            window(2, 5, false),
+            window(3, 6, false),
+        ];
         state.apply(SessionEvent::Windows(windows.map(|w| (w.id, w)).into()));
         // none has been used yet
         assert_eq!(id(&state), None);
@@ -745,14 +780,28 @@ mod tests {
     fn urgency_changes_on_its_own() {
         let mut state = SessionState::default();
         state.apply(SessionEvent::Windows([(1, window(1, 1, false))].into()));
-        state.apply(SessionEvent::Workspaces(vec![workspace(5, 1, "eDP-1", true, true)]));
-        state.apply(SessionEvent::WindowUrgencyChanged { id: 1, urgent: true });
-        state.apply(SessionEvent::WorkspaceUrgencyChanged { id: 5, urgent: true });
+        state.apply(SessionEvent::Workspaces(vec![workspace(
+            5, 1, "eDP-1", true, true,
+        )]));
+        state.apply(SessionEvent::WindowUrgencyChanged {
+            id: 1,
+            urgent: true,
+        });
+        state.apply(SessionEvent::WorkspaceUrgencyChanged {
+            id: 5,
+            urgent: true,
+        });
         assert!(state.windows()[0].is_urgent);
         assert!(state.workspaces_on("eDP-1")[0].is_urgent);
         // one that is already gone is ignored
-        state.apply(SessionEvent::WindowUrgencyChanged { id: 9, urgent: true });
-        state.apply(SessionEvent::WindowUrgencyChanged { id: 1, urgent: false });
+        state.apply(SessionEvent::WindowUrgencyChanged {
+            id: 9,
+            urgent: true,
+        });
+        state.apply(SessionEvent::WindowUrgencyChanged {
+            id: 1,
+            urgent: false,
+        });
         assert!(!state.windows()[0].is_urgent);
     }
 
@@ -776,27 +825,28 @@ mod tests {
     fn keyboard_layouts_lie_down_on_apply() {
         let mut state = SessionState::default();
         assert!(state.keyboard_layouts().is_none());
-        state.apply(SessionEvent::KeyboardLayouts(crate::session::KeyboardLayouts {
-            names: vec!["English (US)".into(), "German".into()],
-            current_idx: 1,
-        }));
+        state.apply(SessionEvent::KeyboardLayouts(
+            crate::session::KeyboardLayouts {
+                names: vec!["English (US)".into(), "German".into()],
+                current_idx: 1,
+            },
+        ));
         let layouts = state.keyboard_layouts().unwrap();
         assert_eq!(layouts.current_idx, 1);
         // a fresh report replaces the last one whole: the compositor
         // re-reads its config, the list follows
-        state.apply(SessionEvent::KeyboardLayouts(crate::session::KeyboardLayouts {
-            names: vec!["German".into()],
-            current_idx: 0,
-        }));
+        state.apply(SessionEvent::KeyboardLayouts(
+            crate::session::KeyboardLayouts {
+                names: vec!["German".into()],
+                current_idx: 0,
+            },
+        ));
         assert_eq!(state.keyboard_layouts().unwrap().names.len(), 1);
     }
 
     #[test]
     fn the_layout_argument_parses_three_ways() {
-        assert_eq!(
-            parse_layout_target("next"),
-            Some(LayoutTarget::Next)
-        );
+        assert_eq!(parse_layout_target("next"), Some(LayoutTarget::Next));
         assert_eq!(parse_layout_target("prev"), Some(LayoutTarget::Prev));
         assert_eq!(parse_layout_target("2"), Some(LayoutTarget::Index(2)));
         // a garbage argument is not a target, and neither is a
@@ -910,7 +960,10 @@ mod tests {
 
         // focus moving to the other output leaves eDP-1's workspace
         // active but no longer focused: one focused workspace in all
-        state.apply(SessionEvent::WorkspaceActivated { id: 3, focused: true });
+        state.apply(SessionEvent::WorkspaceActivated {
+            id: 3,
+            focused: true,
+        });
         let laptop = state.workspaces.iter().find(|w| w.id == 2).unwrap();
         assert!(laptop.is_active && !laptop.is_focused);
         assert_eq!(state.workspaces.iter().filter(|w| w.is_focused).count(), 1);
@@ -968,9 +1021,10 @@ mod tests {
         assert_eq!(state.focused_window().unwrap().id, 2);
 
         // a full snapshot replaces the map and re-derives focus
-        state.apply(SessionEvent::Windows(HashMap::from([
-            (1, window(1, 1, true)),
-        ])));
+        state.apply(SessionEvent::Windows(HashMap::from([(
+            1,
+            window(1, 1, true),
+        )])));
         assert_eq!(state.focused_window().unwrap().id, 1);
         assert!(state.windows.get(&2).is_none());
     }

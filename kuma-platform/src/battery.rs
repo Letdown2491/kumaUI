@@ -84,14 +84,21 @@ pub fn parse(name: &str, field: impl Fn(&str) -> Option<String>) -> Option<Batte
         return None;
     }
     let number = |file: &str| field(file).and_then(|text| text.trim().parse::<i64>().ok());
-    let text = |file: &str| field(file).map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
+    let text = |file: &str| {
+        field(file)
+            .map(|text| text.trim().to_string())
+            .filter(|text| !text.is_empty())
+    };
     // µWh and µW to Wh and W
     let micro = |value: i64| value.unsigned_abs() as f64 / 1e6;
     // µAh times µV to Wh, and µA times µV to W
-    let volts = number("voltage_min_design").or(number("voltage_now")).map(micro);
+    let volts = number("voltage_min_design")
+        .or(number("voltage_now"))
+        .map(micro);
     let from_charge = |file: &str| Some(micro(number(file)?) * volts?);
 
-    let energy = |energy: &str, charge: &str| number(energy).map(micro).or_else(|| from_charge(charge));
+    let energy =
+        |energy: &str, charge: &str| number(energy).map(micro).or_else(|| from_charge(charge));
     let energy_now = energy("energy_now", "charge_now");
     let energy_full = energy("energy_full", "charge_full");
     let power = number("power_now")
@@ -109,13 +116,17 @@ pub fn parse(name: &str, field: impl Fn(&str) -> Option<String>) -> Option<Batte
     };
     Some(Battery {
         name: name.to_string(),
-        state: field("status").map(|status| State::parse(&status)).unwrap_or_default(),
+        state: field("status")
+            .map(|status| State::parse(&status))
+            .unwrap_or_default(),
         percent,
         energy_now,
         energy_full,
         energy_design: energy("energy_full_design", "charge_full_design"),
         power,
-        cycles: number("cycle_count").and_then(|cycles| u32::try_from(cycles).ok()).filter(|cycles| *cycles > 0),
+        cycles: number("cycle_count")
+            .and_then(|cycles| u32::try_from(cycles).ok())
+            .filter(|cycles| *cycles > 0),
         limit: number("charge_control_end_threshold")
             .and_then(|limit| u8::try_from(limit).ok())
             .filter(|limit| (1..100).contains(limit)),
@@ -172,7 +183,10 @@ pub fn total(batteries: &[Battery]) -> Option<Total> {
     let (energy_now, energy_full) = (sum(|b| b.energy_now), sum(|b| b.energy_full));
     let percent = match (energy_now, energy_full) {
         (Some(now), Some(full)) if full > 0. => (100. * now / full).round().clamp(0., 100.) as u8,
-        _ => (batteries.iter().map(|b| u32::from(b.percent)).sum::<u32>() / batteries.len() as u32) as u8,
+        _ => {
+            (batteries.iter().map(|b| u32::from(b.percent)).sum::<u32>() / batteries.len() as u32)
+                as u8
+        }
     };
     let any = |state| batteries.iter().any(|b| b.state == state);
     let state = if any(State::Discharging) {
@@ -216,8 +230,10 @@ mod tests {
     use std::collections::HashMap;
 
     fn supply(fields: &[(&str, &str)]) -> impl Fn(&str) -> Option<String> {
-        let fields: HashMap<String, String> =
-            fields.iter().map(|(k, v)| (k.to_string(), format!("{v}\n"))).collect();
+        let fields: HashMap<String, String> = fields
+            .iter()
+            .map(|(k, v)| (k.to_string(), format!("{v}\n")))
+            .collect();
         move |file| fields.get(file).cloned()
     }
 

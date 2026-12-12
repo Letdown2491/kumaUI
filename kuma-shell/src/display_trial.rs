@@ -136,13 +136,19 @@ pub(crate) fn start(niri: &impl Displays, output: &str, pin: Pin) -> Result<Star
         }
         _ => {}
     }
-    let after = settle(niri, |now| seen(now, output, &pin) != was)
-        .and_then(|now| seen(&now, output, &pin));
+    let after =
+        settle(niri, |now| seen(now, output, &pin) != was).and_then(|now| seen(&now, output, &pin));
     // niri may have made the change without its answer arriving
     if after == was {
         applied?;
     }
-    Ok(Started::Trial(Trial { output: output.to_string(), pin, before, after, back }))
+    Ok(Started::Trial(Trial {
+        output: output.to_string(),
+        pin,
+        before,
+        after,
+        back,
+    }))
 }
 
 /// Save the change, if it is still the one in use. If not, go back.
@@ -195,7 +201,10 @@ pub(crate) fn go_back(niri: &impl Displays, trial: &Trial) -> Result<Ended> {
 
 /// Read the displays until `done` and two reads in a row agree, or time
 /// runs out. The last read, if there was one.
-pub(crate) fn settle(niri: &impl Displays, done: impl Fn(&[Output]) -> bool) -> Option<Vec<Output>> {
+pub(crate) fn settle(
+    niri: &impl Displays,
+    done: impl Fn(&[Output]) -> bool,
+) -> Option<Vec<Output>> {
     let mut last: Option<Vec<Output>> = None;
     for _ in 0..READS {
         niri.wait(READ_EVERY);
@@ -215,7 +224,11 @@ pub(crate) fn settle(niri: &impl Displays, done: impl Fn(&[Output]) -> bool) -> 
 /// comes or goes, such as a laptop's on closing its lid, the rest move.
 fn restored(before: &[Output], now: &[Output], trial: &Trial, back: &Pin) -> bool {
     fn on(outputs: &[Output]) -> Vec<&str> {
-        outputs.iter().filter(|o| o.enabled).map(|o| o.name.as_str()).collect()
+        outputs
+            .iter()
+            .filter(|o| o.enabled)
+            .map(|o| o.name.as_str())
+            .collect()
     }
     let same_set = on(before) == on(now);
     now.iter().any(|is| is.name == trial.output)
@@ -251,7 +264,10 @@ fn ways_back(before: &[Output], name: &str, pin: &Pin, saved: Option<Saved>) -> 
     let (saved, reported) = match pin {
         Pin::Off(_) => (None, Some(Pin::Off(!was.enabled))),
         Pin::Mode(_) => (None, was.mode_spec().map(|mode| Pin::Mode(Some(mode)))),
-        Pin::Scale(_) => (saved.map(|saved| Pin::Scale(saved.scale)), Some(Pin::Scale(Some(was.scale)))),
+        Pin::Scale(_) => (
+            saved.map(|saved| Pin::Scale(saved.scale)),
+            Some(Pin::Scale(Some(was.scale))),
+        ),
         Pin::Transform(_) => (
             saved.map(|saved| Pin::Transform(saved.transform)),
             Some(Pin::Transform(was.transform)),
@@ -290,11 +306,20 @@ mod tests {
     }
 
     fn mode(width: u16) -> displays::Mode {
-        displays::Mode { width, height: 1000, refresh_mhz: 60_000, preferred: false }
+        displays::Mode {
+            width,
+            height: 1000,
+            refresh_mhz: 60_000,
+            preferred: false,
+        }
     }
 
     fn spec(width: u16) -> ModeSpec {
-        ModeSpec { width, height: 1000, refresh_mhz: Some(60_000) }
+        ModeSpec {
+            width,
+            height: 1000,
+            refresh_mhz: Some(60_000),
+        }
     }
 
     fn output(name: &str, x: i32) -> Output {
@@ -333,7 +358,13 @@ mod tests {
         }
 
         fn edit(&self, name: &str, edit: impl Fn(&mut Output)) {
-            edit(self.outputs.borrow_mut().iter_mut().find(|o| o.name == name).unwrap());
+            edit(
+                self.outputs
+                    .borrow_mut()
+                    .iter_mut()
+                    .find(|o| o.name == name)
+                    .unwrap(),
+            );
         }
 
         fn change(&self, name: &str, pin: &Pin) {
@@ -444,7 +475,10 @@ mod tests {
         let trial = niri.trial(Pin::Scale(Some(3.)));
         assert_eq!(go_back(&niri, &trial).unwrap(), Ended::WentBack);
         assert_eq!(niri.a().scale, 1.5);
-        assert_eq!(niri.sent.borrow()[1..], [Pin::Scale(None), Pin::Scale(Some(1.5))]);
+        assert_eq!(
+            niri.sent.borrow()[1..],
+            [Pin::Scale(None), Pin::Scale(Some(1.5))]
+        );
     }
 
     #[test]
@@ -462,7 +496,10 @@ mod tests {
             let niri = Fake::new();
             let trial = niri.trial(pin);
             assert_eq!(go_back(&niri, &trial).unwrap(), Ended::WentBack);
-            assert_eq!((niri.a().enabled, niri.a().transform), (true, Transform::Normal));
+            assert_eq!(
+                (niri.a().enabled, niri.a().transform),
+                (true, Transform::Normal)
+            );
         }
     }
 
@@ -506,7 +543,10 @@ mod tests {
             let trial = niri.trial(Pin::Mode(Some(spec(2000))));
             niri.outputs.borrow_mut().remove(0);
             assert_eq!(end(&niri, &trial).unwrap(), Ended::Disconnected);
-            assert_eq!(niri.sent.borrow().last(), Some(&Pin::Mode(Some(spec(4000)))));
+            assert_eq!(
+                niri.sent.borrow().last(),
+                Some(&Pin::Mode(Some(spec(4000))))
+            );
             assert!(niri.stored.borrow().is_empty());
         }
     }
@@ -524,7 +564,10 @@ mod tests {
     fn a_disconnected_display_is_saved_right_away() {
         let niri = Fake::new();
         let pin = Pin::Scale(Some(3.));
-        assert!(matches!(start(&niri, "C", pin).unwrap(), Started::SavedForLater));
+        assert!(matches!(
+            start(&niri, "C", pin).unwrap(),
+            Started::SavedForLater
+        ));
         assert_eq!(niri.stored.borrow().len(), 1);
     }
 
@@ -566,12 +609,18 @@ mod tests {
 
         let trial = niri.trial(Pin::Scale(Some(3.)));
         niri.cannot_save.set(true);
-        assert_eq!(keep(&niri, &trial).unwrap(), Ended::NotSaved("disk full".into()));
+        assert_eq!(
+            keep(&niri, &trial).unwrap(),
+            Ended::NotSaved("disk full".into())
+        );
 
         niri.refuse.set(true);
         assert!(go_back(&niri, &trial).is_err(), "niri refused");
         niri.refuse.set(false);
         niri.ignore.set(true);
-        assert!(go_back(&niri, &trial).is_err(), "niri said yes and did nothing");
+        assert!(
+            go_back(&niri, &trial).is_err(),
+            "niri said yes and did nothing"
+        );
     }
 }

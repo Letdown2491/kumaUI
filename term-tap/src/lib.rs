@@ -112,7 +112,7 @@ impl Tap {
                     if b == 0x1b {
                         self.stage = Stage::Esc;
                     }
-                },
+                }
                 Stage::Esc => {
                     if b == b']' {
                         self.stage = Stage::Body;
@@ -123,7 +123,7 @@ impl Tap {
                     }
                     // ESC ESC stays in Esc: the second escape opens the
                     // sequence the first no longer can
-                },
+                }
                 Stage::Body => match b {
                     0x07 => self.dispatch(&bytes[..=at], &mut events),
                     0x1b => self.stage = Stage::BodyEsc,
@@ -141,10 +141,10 @@ impl Tap {
                             self.stage = Stage::Body;
                             self.buf.clear();
                             self.abandoned = false;
-                        },
+                        }
                         _ => self.stage = Stage::Ground,
                     }
-                },
+                }
             }
         }
         events
@@ -244,18 +244,18 @@ fn parse(body: &[u8]) -> Option<OscEvent> {
                             std::str::from_utf8(code)
                                 .ok()
                                 .and_then(|s| s.trim().parse::<i32>().ok())
-                        },
+                        }
                         _ => None,
                     };
                     Some(OscEvent::CommandFinished(code))
-                },
+                }
                 _ => None,
             }
-        },
+        }
         b"7" => {
             let uri: Vec<u8> = params.collect::<Vec<&[u8]>>().join(&b';');
             file_uri_cwd(&uri)
-        },
+        }
         b"9" => {
             let first = params.next()?;
             if first == b"9" {
@@ -275,15 +275,12 @@ fn parse(body: &[u8]) -> Option<OscEvent> {
             // misread's price. A plain numeric message ("42") has no
             // second segment and stays a notification.
             let rest: Vec<&[u8]> = std::iter::once(first).chain(params).collect();
-            if rest.len() > 1
-                && !rest[0].is_empty()
-                && rest[0].iter().all(|b| b.is_ascii_digit())
-            {
+            if rest.len() > 1 && !rest[0].is_empty() && rest[0].iter().all(|b| b.is_ascii_digit()) {
                 return None;
             }
             let body = String::from_utf8_lossy(&rest.join(&b';')).into_owned();
             Some(OscEvent::Notification { title: None, body })
-        },
+        }
         b"777" => {
             if params.next()? != b"notify" {
                 return None;
@@ -291,8 +288,11 @@ fn parse(body: &[u8]) -> Option<OscEvent> {
             let title = params.next().map(String::from_utf8_lossy).map(String::from);
             let body: Vec<u8> = params.collect::<Vec<&[u8]>>().join(&b';');
             let body = String::from_utf8_lossy(&body).into_owned();
-            Some(OscEvent::Notification { title: Some(title?), body })
-        },
+            Some(OscEvent::Notification {
+                title: Some(title?),
+                body,
+            })
+        }
         b"7501" => {
             let body = params.next()?;
             if body == b"?" {
@@ -300,7 +300,7 @@ fn parse(body: &[u8]) -> Option<OscEvent> {
             }
             let status = program_status(body)?;
             Some(OscEvent::ProgramStatus(status))
-        },
+        }
         _ => None,
     }
 }
@@ -335,7 +335,7 @@ fn program_status(body: &[u8]) -> Option<ProgramStatus> {
                     _ => return None,
                 };
                 has_state = true;
-            },
+            }
             b"kind" => {
                 status.kind = match value {
                     b"permission" => Some(ProgramBlockedKind::Permission),
@@ -343,21 +343,22 @@ fn program_status(body: &[u8]) -> Option<ProgramStatus> {
                     b"auth" => Some(ProgramBlockedKind::Auth),
                     _ => None,
                 };
-            },
+            }
             b"progress" => {
                 status.progress = std::str::from_utf8(value)
                     .ok()
                     .and_then(|s| s.parse::<u8>().ok())
                     .filter(|p| *p <= 100);
-            },
+            }
             b"app" => status.app = Some(String::from_utf8_lossy(value).into_owned()),
             b"msg" => {
-                status.message = Some(base64_decode(value).unwrap_or_else(|| {
-                    String::from_utf8_lossy(value).into_owned()
-                }));
-            },
+                status.message = Some(
+                    base64_decode(value)
+                        .unwrap_or_else(|| String::from_utf8_lossy(value).into_owned()),
+                );
+            }
             // unknown keys are ignored: the report stands
-            _ => {},
+            _ => {}
         }
     }
     has_state.then_some(status)
@@ -409,7 +410,11 @@ pub fn parse_file_uri(uri: &str) -> Option<(Option<String>, String)> {
         // file:///path spells an empty host
         None => ("", rest),
     };
-    let host = if host.is_empty() { None } else { Some(host.to_owned()) };
+    let host = if host.is_empty() {
+        None
+    } else {
+        Some(host.to_owned())
+    };
     let path = percent_decode(path)?;
     if !path.starts_with('/') {
         return None;
@@ -445,7 +450,10 @@ mod tests {
     use super::*;
 
     fn feed(tap: &mut Tap, bytes: &[u8]) -> Vec<OscEvent> {
-        tap.feed(bytes).into_iter().map(|(_, event)| event).collect()
+        tap.feed(bytes)
+            .into_iter()
+            .map(|(_, event)| event)
+            .collect()
     }
 
     #[test]
@@ -487,7 +495,10 @@ mod tests {
                 events,
                 vec![
                     OscEvent::CommandFinished(Some(127)),
-                    OscEvent::Cwd { host: Some("host".into()), path: "/home/user dir".into() },
+                    OscEvent::Cwd {
+                        host: Some("host".into()),
+                        path: "/home/user dir".into()
+                    },
                 ],
                 "split at {mid}"
             );
@@ -499,7 +510,10 @@ mod tests {
         let mut tap = Tap::default();
         assert_eq!(
             feed(&mut tap, b"\x1b]9;9;/var/tmp\x07"),
-            vec![OscEvent::Cwd { host: None, path: "/var/tmp".into() }]
+            vec![OscEvent::Cwd {
+                host: None,
+                path: "/var/tmp".into()
+            }]
         );
     }
 
@@ -508,7 +522,10 @@ mod tests {
         let mut tap = Tap::default();
         assert_eq!(
             feed(&mut tap, b"\x1b]9;build done\x07"),
-            vec![OscEvent::Notification { title: None, body: "build done".into() }]
+            vec![OscEvent::Notification {
+                title: None,
+                body: "build done".into()
+            }]
         );
         assert_eq!(
             feed(&mut tap, b"\x1b]777;notify;Title;Body;more\x07"),
@@ -547,7 +564,10 @@ mod tests {
         );
         // an unknown state discards the whole report
         assert!(feed(&mut tap, b"\x1b]7501;state=running\x07").is_empty());
-        assert_eq!(feed(&mut tap, b"\x1b]7501;?\x07"), vec![OscEvent::ProgramStatusQuery]);
+        assert_eq!(
+            feed(&mut tap, b"\x1b]7501;?\x07"),
+            vec![OscEvent::ProgramStatusQuery]
+        );
     }
 
     #[test]
@@ -557,7 +577,10 @@ mod tests {
         // the abandoned sequence dispatches nothing...
         assert!(feed(&mut tap, &[&b"\x1b]133;A;"[..], &long, b"\x07"].concat()).is_empty());
         // ...and the tap still recognizes the next one
-        assert_eq!(feed(&mut tap, b"\x1b]133;A\x07"), vec![OscEvent::PromptStart]);
+        assert_eq!(
+            feed(&mut tap, b"\x1b]133;A\x07"),
+            vec![OscEvent::PromptStart]
+        );
     }
 
     #[test]
@@ -565,7 +588,10 @@ mod tests {
         let mut tap = Tap::default();
         // xterm's behavior: the fresh escape wins, the OSC is gone
         assert!(feed(&mut tap, b"\x1b]133;A\x1b[2J").is_empty());
-        assert_eq!(feed(&mut tap, b"\x1b]133;A\x07"), vec![OscEvent::PromptStart]);
+        assert_eq!(
+            feed(&mut tap, b"\x1b]133;A\x07"),
+            vec![OscEvent::PromptStart]
+        );
     }
 
     #[test]
@@ -607,7 +633,10 @@ mod tests {
         let mut tap = Tap::default();
         assert_eq!(
             feed(&mut tap, b"\x1b]7;file:///\x07"),
-            vec![OscEvent::Cwd { host: None, path: "/".into() }]
+            vec![OscEvent::Cwd {
+                host: None,
+                path: "/".into()
+            }]
         );
     }
 

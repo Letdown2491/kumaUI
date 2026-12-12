@@ -9,11 +9,8 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use gpui::{
-    App, AppContext, Context, Entity, Render, Window,
-    WindowHandle, WindowOptions, div,
-    layer_shell::Anchor,
-    prelude::*,
-    px, relative, rgb, rgba, size, svg,
+    App, AppContext, Context, Entity, Render, Window, WindowHandle, WindowOptions, div,
+    layer_shell::Anchor, prelude::*, px, relative, rgb, rgba, size, svg,
 };
 
 use kuma_platform::design;
@@ -446,8 +443,16 @@ impl Render for OsdView {
         let Some(content) = self.content.clone() else {
             return div().size_full();
         };
-        let color = if content.urgent { crate::theme::URGENT } else { crate::theme::current().accent };
-        let icon_color = if content.urgent { crate::theme::URGENT } else { crate::theme::current().text };
+        let color = if content.urgent {
+            crate::theme::URGENT
+        } else {
+            crate::theme::current().accent
+        };
+        let icon_color = if content.urgent {
+            crate::theme::URGENT
+        } else {
+            crate::theme::current().text
+        };
         let theme = crate::theme::current();
         let named = content.named;
         let track = content.percent.map(|percent| {
@@ -608,11 +613,17 @@ mod tests {
 
     #[test]
     fn the_microphone_has_no_bar_but_names_its_state() {
-        let muted = mic_content(Mic { muted: true, percent: 42 });
+        let muted = mic_content(Mic {
+            muted: true,
+            percent: 42,
+        });
         assert_eq!(muted.value, "Muted");
         assert!(muted.urgent);
         assert_eq!(muted.percent, None);
-        let on = mic_content(Mic { muted: false, percent: 42 });
+        let on = mic_content(Mic {
+            muted: false,
+            percent: 42,
+        });
         assert_eq!(on.value, "On");
         assert!(!on.urgent);
     }
@@ -707,7 +718,10 @@ mod tests {
                 percent: 64,
                 muted: false,
             }),
-            mic: Some(Mic { muted: false, percent: 42 }),
+            mic: Some(Mic {
+                muted: false,
+                percent: 42,
+            }),
             brightness: Some(Brightness { percent: 80 }),
             ..Default::default()
         };

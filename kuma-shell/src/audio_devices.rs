@@ -42,7 +42,10 @@ static CHOICES: Choices = Choices::new();
 
 impl Choices {
     const fn new() -> Self {
-        Self { newest: [AtomicU64::new(0), AtomicU64::new(0)], turn: Mutex::new(()) }
+        Self {
+            newest: [AtomicU64::new(0), AtomicU64::new(0)],
+            turn: Mutex::new(()),
+        }
     }
 
     /// Note a choice. Call these in the order the choices were made.
@@ -119,7 +122,12 @@ fn parse(text: &str) -> Vec<AudioDevice> {
             continue;
         };
         let name = name.rsplit_once("[vol:").map_or(name, |(name, _)| name);
-        devices.push(AudioDevice { id, name: name.trim().to_string(), direction, current });
+        devices.push(AudioDevice {
+            id,
+            name: name.trim().to_string(),
+            direction,
+            current,
+        });
     }
     devices
 }

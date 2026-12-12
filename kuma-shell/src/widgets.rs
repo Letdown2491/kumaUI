@@ -16,14 +16,17 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, atomic::{AtomicU64, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use gpui::{App, AppContext as _, Context, Entity};
-use notify::{Watcher as _, RecursiveMode};
-use std::process::Command;
 use log::{debug, error, warn};
+use notify::{RecursiveMode, Watcher as _};
 use serde::Deserialize;
+use std::process::Command;
 
 use crate::launcher::reap;
 use crate::settings::WidgetKind;
@@ -164,8 +167,8 @@ fn load(dir: &Path, stem: &str) -> Result<CustomWidget, String> {
     }
     let text = std::fs::read_to_string(&manifest_path)
         .map_err(|err| format!("reading widget.toml failed: {err}"))?;
-    let manifest: WidgetManifest = toml::from_str(&text)
-        .map_err(|err| format!("parsing widget.toml failed: {err}"))?;
+    let manifest: WidgetManifest =
+        toml::from_str(&text).map_err(|err| format!("parsing widget.toml failed: {err}"))?;
 
     // identity: the stem wins. A manifest id that names something else is
     // a config drift bug waiting to happen, so it is a rejection, not a
@@ -239,12 +242,17 @@ fn resolve_relative(dir: &Path, relative: &str, what: &str) -> Result<PathBuf, S
     if path.is_absolute() {
         return Err(format!("{what} must be relative to the widget directory"));
     }
-    if path.components().any(|c| c == std::path::Component::ParentDir) {
+    if path
+        .components()
+        .any(|c| c == std::path::Component::ParentDir)
+    {
         return Err(format!("{what} must not escape the widget directory"));
     }
     let joined = dir.join(path);
     if !joined.is_file() {
-        return Err(format!("{what} {relative:?} does not exist in the widget directory"));
+        return Err(format!(
+            "{what} {relative:?} does not exist in the widget directory"
+        ));
     }
     Ok(joined)
 }
@@ -520,7 +528,8 @@ impl CustomWidgets {
             .find(|w| w.id == id)
             .map(|w| w.interval)
             .unwrap_or(DEFAULT_INTERVAL);
-        self.next_due.insert(id.to_string(), Instant::now() + interval);
+        self.next_due
+            .insert(id.to_string(), Instant::now() + interval);
         match result {
             Ok(read) => {
                 let changed = self.reads.get(id).map(|old| old != &read).unwrap_or(true);
@@ -585,11 +594,7 @@ impl CustomWidgets {
     /// finds: the config follows the filesystem, so deleting a widget
     /// directory unplaces it instead of leaving an inert line behind.
     /// A no-op when every placed id is alive.
-    fn prune(
-        &self,
-        settings: &Entity<crate::settings::Settings>,
-        cx: &mut Context<Self>,
-    ) {
+    fn prune(&self, settings: &Entity<crate::settings::Settings>, cx: &mut Context<Self>) {
         let alive: Vec<String> = self.widgets.iter().map(|w| w.id.clone()).collect();
         settings.update(cx, |settings, cx| settings.prune_custom(&alive, cx));
     }
@@ -618,9 +623,7 @@ pub fn start(settings: &Entity<crate::settings::Settings>, cx: &mut App) -> Enti
             {
                 break;
             }
-            cx.background_executor()
-                .timer(Duration::from_secs(1))
-                .await;
+            cx.background_executor().timer(Duration::from_secs(1)).await;
         }
     })
     .detach();
@@ -684,11 +687,8 @@ mod tests {
     /// A scratch widgets pool with a unique name; the caller's closure
     /// fills it. No tempfile dependency, so the tests build their own.
     fn pool(name: &str, fill: impl Fn(&Path)) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "kuma-widgets-{}-{}",
-            name,
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("kuma-widgets-{}-{}", name, std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
         fill(&dir);
@@ -724,18 +724,18 @@ mod tests {
     #[test]
     fn source_must_exist_inside_the_directory() {
         let dir = pool("source", |dir| {
-            let widget = write_widget(
-                dir,
-                "good",
-                "source = \"run.sh\"\ninterval = 30\n",
-            );
+            let widget = write_widget(dir, "good", "source = \"run.sh\"\ninterval = 30\n");
             fs::write(widget.join("run.sh"), "#!/bin/sh\necho hi\n").unwrap();
             write_widget(dir, "missing", "source = \"absent.sh\"\n");
             write_widget(dir, "escape", "source = \"../good/run.sh\"\n");
             write_widget(dir, "absolute", "source = \"/bin/echo\"\n");
         });
         let widgets = discover(&dir, Path::new("/nonexistent"));
-        assert_eq!(widgets.len(), 1, "only the good widget survives: {widgets:?}");
+        assert_eq!(
+            widgets.len(),
+            1,
+            "only the good widget survives: {widgets:?}"
+        );
         assert_eq!(
             find(&widgets, "good").run,
             WidgetRun::Script(dir.join("good").join("run.sh"))
@@ -774,14 +774,26 @@ mod tests {
         // the stem may not name a built-in ("updates" is one now), so
         // the shared stem here is an invented one
         let user = pool("user", |dir| {
-            write_widget(dir, "stocker", "command = \"echo mine\"\nlabel = \"Mine\"\n");
+            write_widget(
+                dir,
+                "stocker",
+                "command = \"echo mine\"\nlabel = \"Mine\"\n",
+            );
         });
         let system = pool("system", |dir| {
-            write_widget(dir, "stocker", "command = \"echo stock\"\nlabel = \"Stock\"\n");
+            write_widget(
+                dir,
+                "stocker",
+                "command = \"echo stock\"\nlabel = \"Stock\"\n",
+            );
             write_widget(dir, "other", "command = \"echo other\"\n");
         });
         let widgets = discover(&user, &system);
-        assert_eq!(widgets.len(), 2, "the shared stem collapses to one: {widgets:?}");
+        assert_eq!(
+            widgets.len(),
+            2,
+            "the shared stem collapses to one: {widgets:?}"
+        );
         assert_eq!(find(&widgets, "stocker").label, "Mine");
         assert_eq!(find(&widgets, "other").label, "other");
     }
@@ -801,7 +813,10 @@ mod tests {
         for id in ["nan", "negative", "overflow"] {
             assert_eq!(find(&widgets, id).interval, DEFAULT_INTERVAL, "{id}");
         }
-        assert_eq!(find(&widgets, "sane").interval, Duration::from_secs_f64(30.5));
+        assert_eq!(
+            find(&widgets, "sane").interval,
+            Duration::from_secs_f64(30.5)
+        );
     }
 
     #[test]
@@ -831,11 +846,7 @@ mod tests {
     #[test]
     fn icon_file_vs_themed_name() {
         let dir = pool("icons", |dir| {
-            write_widget(
-                dir,
-                "both",
-                "command = \"true\"\nicon = \"face.svg\"\n",
-            );
+            write_widget(dir, "both", "command = \"true\"\nicon = \"face.svg\"\n");
             write_widget(
                 dir,
                 "themed",
@@ -843,18 +854,18 @@ mod tests {
             );
         });
         let widgets = discover(&dir, Path::new("/nonexistent"));
-        assert!(icon_is_file(find(&widgets, "both").icon.as_deref().unwrap()));
-        assert!(!icon_is_file(find(&widgets, "themed").icon.as_deref().unwrap()));
+        assert!(icon_is_file(
+            find(&widgets, "both").icon.as_deref().unwrap()
+        ));
+        assert!(!icon_is_file(
+            find(&widgets, "themed").icon.as_deref().unwrap()
+        ));
     }
 
     #[test]
     fn both_runners_is_a_rejection() {
         let dir = pool("both", |dir| {
-            let greedy = write_widget(
-                dir,
-                "greedy",
-                "command = \"true\"\nsource = \"run.sh\"\n",
-            );
+            let greedy = write_widget(dir, "greedy", "command = \"true\"\nsource = \"run.sh\"\n");
             fs::write(greedy.join("run.sh"), "#!/bin/sh\n").unwrap();
         });
         assert!(discover(&dir, Path::new("/nonexistent")).is_empty());
@@ -910,7 +921,10 @@ mod tests {
 
     #[test]
     fn json_with_an_empty_text_hides() {
-        assert_eq!(parse_output("{\"text\": \"\", \"tooltip\": \"gone\"}").text, None);
+        assert_eq!(
+            parse_output("{\"text\": \"\", \"tooltip\": \"gone\"}").text,
+            None
+        );
     }
 
     #[test]
@@ -1020,7 +1034,10 @@ mod tests {
         state.rediscover(&dir, Path::new("/nonexistent"));
         assert!(state.commit("stays", Ok(parse_output("first"))));
         assert!(state.read("stays").is_some());
-        assert!(state.read("leaves").is_none(), "never succeeded: nothing to keep");
+        assert!(
+            state.read("leaves").is_none(),
+            "never succeeded: nothing to keep"
+        );
 
         // the leaves widget departs; its state goes with it, the stays
         // widget's read and due time survive
@@ -1041,7 +1058,10 @@ mod tests {
         let generation = Arc::new(AtomicU64::new(0));
         let mut state = CustomWidgets::new(generation);
         assert!(state.commit("w", Ok(parse_output("last good"))));
-        assert!(state.commit("w", Err("exited 1".to_string())), "fresh to stale is a change");
+        assert!(
+            state.commit("w", Err("exited 1".to_string())),
+            "fresh to stale is a change"
+        );
         let read = state.read("w").unwrap();
         assert_eq!(read.text.as_deref(), Some("last good"));
         assert!(read.stale);
@@ -1058,7 +1078,10 @@ mod tests {
         });
         let widgets = discover(&user, &system);
         let stock = find(&widgets, "stock").clone();
-        assert!(stock.dir.starts_with(&system), "undiscovered user copies first");
+        assert!(
+            stock.dir.starts_with(&system),
+            "undiscovered user copies first"
+        );
 
         let target = install_into(&stock, &user).unwrap();
         assert_eq!(target, user.join("stock"));
@@ -1086,12 +1109,20 @@ mod tests {
             icon_key("bell.svg", &widget_dir),
             widget_dir.join("bell.svg").to_string_lossy().to_string()
         );
-        assert_eq!(icon_key("sun", &widget_dir), "sun", "a themed name rides as-is");
+        assert_eq!(
+            icon_key("sun", &widget_dir),
+            "sun",
+            "a themed name rides as-is"
+        );
         // the file does not exist: the stem falls back to themed
         // resolution (the index keys are stems), so a manifest that
         // wrote `bell.svg` meaning the theme's bell renders the
         // theme's bell instead of nothing
         assert_eq!(icon_key("absent.svg", &widget_dir), "absent");
-        assert_eq!(icon_key("Absent.PNG", &widget_dir), "Absent", "case-insensitive extension, stem kept");
+        assert_eq!(
+            icon_key("Absent.PNG", &widget_dir),
+            "Absent",
+            "case-insensitive extension, stem kept"
+        );
     }
 }

@@ -120,13 +120,10 @@ fn notice_notification(notice: Notice) -> Notification {
 /// burst, or the safety read coming due. An error means the listener
 /// is no good and the caller should drop it.
 async fn next_wake(changes: &Changes, executor: &BackgroundExecutor) -> std::io::Result<()> {
-    let changed = smol::future::or(
-        async { changes.changed().await.map(|()| true) },
-        async {
-            executor.timer(SAFETY_READ).await;
-            Ok(false)
-        },
-    )
+    let changed = smol::future::or(async { changes.changed().await.map(|()| true) }, async {
+        executor.timer(SAFETY_READ).await;
+        Ok(false)
+    })
     .await?;
     if changed {
         executor.timer(SETTLE).await;
@@ -223,7 +220,10 @@ mod tests {
     #[test]
     fn thresholds_match_the_script() {
         // above both bands, nothing
-        assert_eq!(evaluate(discharging(16), Warned::Fresh), (Warned::Fresh, None));
+        assert_eq!(
+            evaluate(discharging(16), Warned::Fresh),
+            (Warned::Fresh, None)
+        );
         // at the floors and one step inside: the bands are <=
         assert_eq!(
             evaluate(discharging(15), Warned::Fresh),
