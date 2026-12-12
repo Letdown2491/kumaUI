@@ -345,7 +345,7 @@ impl AppGroup {
 }
 
 /// The table's order over app groups. Cpu and Mem sort down (the hog
-/// first), Name and Pid sort up; a spike needs no direction toggle.
+/// first), Name and Pid sort up, until a second click flips them.
 /// Pid compares a group's first member (its lowest pid).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub(crate) enum SortKey {
@@ -356,9 +356,8 @@ pub(crate) enum SortKey {
 }
 
 impl SortKey {
-    /// The direction the key sorts in: the arrow in the active
-    /// header announces it, since the click that changes columns
-    /// never flips direction.
+    /// The direction a first click sorts in: the biggest first for
+    /// numbers worth finding. A second click on the column flips it.
     pub(crate) fn sorts_down(self) -> bool {
         matches!(self, SortKey::Cpu | SortKey::Mem)
     }
@@ -386,20 +385,20 @@ impl SortKey {
     }
 }
 
-pub(crate) fn sort_groups(groups: &mut [AppGroup], key: SortKey) {
+pub(crate) fn sort_groups(groups: &mut [AppGroup], key: SortKey, down: bool) {
     // the members are the group's own rows, and a group is never
     // built empty; sort on the first pid without indexing, so the
     // invariant breaking is a sort-order oddity, not a panic
-    match key {
-        SortKey::Cpu => groups.sort_by(|a, b| {
-            b.cpu
-                .partial_cmp(&a.cpu)
-                .unwrap_or(std::cmp::Ordering::Equal)
-        }),
-        SortKey::Mem => groups.sort_by_key(|group| std::cmp::Reverse(group.mem)),
-        SortKey::Name => groups.sort_by_key(|a| a.name.to_lowercase()),
-        SortKey::Pid => groups.sort_by_key(|group| group.members.first().map(|m| m.pid)),
-    }
+    groups.sort_by(|a, b| {
+        let first_pid = |group: &AppGroup| group.members.first().map(|row| row.pid);
+        let order = match key {
+            SortKey::Cpu => a.cpu.total_cmp(&b.cpu),
+            SortKey::Mem => a.mem.cmp(&b.mem),
+            SortKey::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
+            SortKey::Pid => first_pid(a).cmp(&first_pid(b)),
+        };
+        if down { order.reverse() } else { order }
+    });
 }
 
 /// What a filter query finds in one group: the whole group (the name
@@ -622,27 +621,31 @@ mod tests {
                 row(3, "c", 4., 30),
             ],
         );
-        sort_groups(&mut groups, SortKey::Cpu);
+        sort_groups(&mut groups, SortKey::Cpu, SortKey::Cpu.sorts_down());
         assert_eq!(
             groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
             vec!["A", "c", "b"]
         );
-        sort_groups(&mut groups, SortKey::Name);
+        sort_groups(&mut groups, SortKey::Name, SortKey::Name.sorts_down());
         assert_eq!(
             groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
             vec!["A", "b", "c"]
         );
-        sort_groups(&mut groups, SortKey::Mem);
+        sort_groups(&mut groups, SortKey::Mem, SortKey::Mem.sorts_down());
         assert_eq!(
             groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
             vec!["A", "c", "b"]
         );
-        sort_groups(&mut groups, SortKey::Pid);
+        sort_groups(&mut groups, SortKey::Pid, SortKey::Pid.sorts_down());
         assert_eq!(
             groups.iter().map(|g| g.name.as_str()).collect::<Vec<_>>(),
             vec!["b", "A", "c"]
         );
         // the arrow in the header announces each key's fixed direction
+        // either way round
+        sort_groups(&mut groups, SortKey::Pid, true);
+        let pids: Vec<u32> = groups.iter().map(|g| g.members[0].pid).collect();
+        assert!(pids.is_sorted_by(|a, b| a > b), "{pids:?}");
         assert!(SortKey::Cpu.sorts_down());
         assert!(SortKey::Mem.sorts_down());
         assert!(!SortKey::Name.sorts_down());

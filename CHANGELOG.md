@@ -6,6 +6,11 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Added
+
+- **Kamuy:** click a column again to reverse its order.
+- **Kamuy:** it now remembers which cards and apps you had open, as well as your sorting and filter.
+
 ### Fixed
 
 - The lock screen no longer leaves a file open after every fingerprint check. After many hours locked, the shell could run out of open files, and unlocking might then have failed. Restart the shell after updating to clear the ones already open.

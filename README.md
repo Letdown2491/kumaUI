@@ -168,7 +168,7 @@ Kamuy shows your CPU, memory, temperature, disks, and network, with a table of w
 The table lists **apps** instead of separate processes. A browser and all its helpers share one row, and you can click it to see them all. Background services are grouped together too. Memory counts only what belongs to that app, not what it shares with others.
 
 - **Type** to filter the table.
-- **Click** a column to sort by it. Kamuy remembers your sorting and filter.
+- **Click** a column to sort by it, and click it again to reverse the order. Kamuy remembers your sorting and filter, which cards are open, and which apps are unfolded.
 - **Use the arrow keys** to choose a row, then press **Ctrl+K** to ask that process to close. If it does not, press Ctrl+K again, then Enter, to force it to quit.
 
 Kamuy is named after the Ainu spirit that lives in the bear.

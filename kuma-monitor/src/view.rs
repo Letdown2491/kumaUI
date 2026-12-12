@@ -142,6 +142,37 @@ impl Col {
     }
 }
 
+/// The vitals cards that open a drop-down.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Card {
+    Cores,
+    Battery,
+    Mem,
+    Disks,
+    Nets,
+}
+
+impl Card {
+    const ALL: [Card; 5] = [
+        Card::Cores,
+        Card::Battery,
+        Card::Mem,
+        Card::Disks,
+        Card::Nets,
+    ];
+
+    /// Its name in the state file.
+    fn name(self) -> &'static str {
+        match self {
+            Card::Cores => "cores",
+            Card::Battery => "battery",
+            Card::Mem => "memory",
+            Card::Disks => "disks",
+            Card::Nets => "network",
+        }
+    }
+}
+
 /// One visible line: an app's row (with its fold state), one of its
 /// members when unfolded, or the background summary.
 enum Item {
@@ -187,11 +218,8 @@ pub(crate) struct MonitorView {
     power_hist: Vec<f32>,
     power_window: Vec<f32>,
     power_state: Option<kuma_platform::battery::State>,
-    show_cores: bool,
-    show_battery: bool,
-    show_nets: bool,
-    show_disks: bool,
-    show_mem: bool,
+    /// The cards whose drop-downs are open.
+    open_cards: HashSet<Card>,
     swap_used: u64,
     swap_total: u64,
     /// The app groups, persistent across beats: existing groups keep
@@ -207,6 +235,8 @@ pub(crate) struct MonitorView {
     expanded_apps: HashSet<String>,
     show_background: bool,
     sort: SortKey,
+    /// Biggest (or last) first. Clicking the active column flips it.
+    sort_down: bool,
     mem_used: u64,
     mem_total: u64,
     palette_beat: kuma_platform::palette::Beat,
@@ -293,12 +323,13 @@ impl MonitorView {
         // launch, not an error; a malformed line dies quietly so a
         // future key cannot break an older reader.
         let state_path = Self::state_path();
-        let (saved_sort, saved_filter) = state_path
+        let saved = state_path
             .as_deref()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .as_deref()
             .map(parse_state)
-            .unwrap_or((None, None));
+            .unwrap_or_default();
+        let sort = saved.sort.unwrap_or(SortKey::Cpu);
         let mut view = Self {
             history: Vec::new(),
             vitals: Vitals::default(),
@@ -311,29 +342,26 @@ impl MonitorView {
             power_hist: Vec::new(),
             power_window: Vec::new(),
             power_state: None,
-            show_cores: false,
-            show_battery: false,
-            show_nets: false,
-            show_disks: false,
-            show_mem: false,
+            open_cards: saved.cards,
             swap_used: 0,
             swap_total: 0,
             groups: Vec::new(),
             group_hists: HashMap::new(),
-            expanded_apps: HashSet::new(),
-            show_background: false,
-            sort: saved_sort.unwrap_or(SortKey::Cpu),
+            expanded_apps: saved.unfolded,
+            show_background: saved.background,
+            sort,
+            sort_down: saved.down.unwrap_or(sort.sorts_down()),
             mem_used: 0,
             mem_total: 0,
             palette_beat: kuma_platform::palette::Beat::new(),
             scroll: UniformListScrollHandle::new(),
-            filter: saved_filter.unwrap_or_default(),
+            filter: saved.filter,
             copied_flash: None,
             cursor: None,
             sigterm_pid: None,
             kill_confirm: None,
             signal_flash: None,
-            pending_sort: saved_sort.is_some(),
+            pending_sort: saved.sort.is_some(),
             state_path,
             // the fold's niri half, seeded: a window is not in niri's
             // list until it maps, so until the first beat the best
@@ -450,7 +478,7 @@ impl MonitorView {
             // user's say-so, like any other launch
             if self.pending_sort {
                 self.pending_sort = false;
-                sample::sort_groups(&mut self.groups, self.sort);
+                sample::sort_groups(&mut self.groups, self.sort, self.sort_down);
             }
         }
 
@@ -495,11 +523,26 @@ impl MonitorView {
         self.hists_snap = Arc::new(self.group_hists.clone());
     }
 
+    /// Sort by a column, or flip the one already sorted by.
     fn set_sort(&mut self, key: SortKey, cx: &mut Context<Self>) {
+        self.sort_down = if self.sort == key {
+            !self.sort_down
+        } else {
+            key.sorts_down()
+        };
         self.sort = key;
-        sample::sort_groups(&mut self.groups, key);
+        sample::sort_groups(&mut self.groups, key, self.sort_down);
         self.save_state();
         self.refresh_snapshots();
+        cx.notify();
+    }
+
+    /// Open or close a card's drop-down.
+    fn toggle_card(&mut self, card: Card, cx: &mut Context<Self>) {
+        if !self.open_cards.remove(&card) {
+            self.open_cards.insert(card);
+        }
+        self.save_soon(cx);
         cx.notify();
     }
 
@@ -514,15 +557,36 @@ impl MonitorView {
         kuma_platform::config::state_file("kuma-monitor")
     }
 
-    /// The knobs' text, one line each: the sort key's own name and
-    /// the filter buffer whole (it can hold an equals sign; the
-    /// grammar's split at the first `=` keeps the value's tail). The
-    /// render is the platform's, the keys are this app's.
+    /// The knobs' text, one line each. An unfolded app gets a line of
+    /// its own, since its name may hold any character. The filter goes
+    /// in whole (it can hold an equals sign; the grammar's split at the
+    /// first `=` keeps the value's tail). The render is the platform's,
+    /// the keys are this app's.
     fn state_text(&self) -> String {
-        kuma_platform::config::render([
+        let cards: Vec<&str> = Card::ALL
+            .into_iter()
+            .filter(|card| self.open_cards.contains(card))
+            .map(Card::name)
+            .collect();
+        let cards = cards.join(",");
+        let mut unfolded: Vec<&str> = self.expanded_apps.iter().map(String::as_str).collect();
+        unfolded.sort_unstable();
+        let mut records = vec![
             ("sort", self.sort.name()),
+            ("direction", if self.sort_down { "down" } else { "up" }),
             ("filter", self.filter.as_str()),
-        ])
+            ("cards", cards.as_str()),
+            (
+                "background",
+                if self.show_background {
+                    "open"
+                } else {
+                    "closed"
+                },
+            ),
+        ];
+        records.extend(unfolded.into_iter().map(|key| ("unfolded", key)));
+        kuma_platform::config::render(records)
     }
 
     /// The knobs land through the platform's atomic write: one
@@ -972,10 +1036,7 @@ impl MonitorView {
             .on_click({
                 let this = this.clone();
                 move |_, _, app| {
-                    let _ = this.update(app, |this, cx| {
-                        this.show_cores = !this.show_cores;
-                        cx.notify();
-                    });
+                    let _ = this.update(app, |this, cx| this.toggle_card(Card::Cores, cx));
                 }
             })
             .debug_selector(|| "card-cpu".into());
@@ -1029,10 +1090,7 @@ impl MonitorView {
                 .on_click({
                     let this = this.clone();
                     move |_, _, app| {
-                        let _ = this.update(app, |this, cx| {
-                            this.show_battery = !this.show_battery;
-                            cx.notify();
-                        });
+                        let _ = this.update(app, |this, cx| this.toggle_card(Card::Battery, cx));
                     }
                 })
                 .debug_selector(|| "card-battery".into())
@@ -1176,10 +1234,7 @@ impl MonitorView {
             .on_click({
                 let this = this.clone();
                 move |_, _, app| {
-                    let _ = this.update(app, |this, cx| {
-                        this.show_mem = !this.show_mem;
-                        cx.notify();
-                    });
+                    let _ = this.update(app, |this, cx| this.toggle_card(Card::Mem, cx));
                 }
             })
             .debug_selector(|| "card-mem".into());
@@ -1209,10 +1264,7 @@ impl MonitorView {
             .on_click({
                 let this = this.clone();
                 move |_, _, app| {
-                    let _ = this.update(app, |this, cx| {
-                        this.show_disks = !this.show_disks;
-                        cx.notify();
-                    });
+                    let _ = this.update(app, |this, cx| this.toggle_card(Card::Disks, cx));
                 }
             })
             .debug_selector(|| "card-disk".into());
@@ -1242,10 +1294,7 @@ impl MonitorView {
             .on_click({
                 let this = this.clone();
                 move |_, _, app| {
-                    let _ = this.update(app, |this, cx| {
-                        this.show_nets = !this.show_nets;
-                        cx.notify();
-                    });
+                    let _ = this.update(app, |this, cx| this.toggle_card(Card::Nets, cx));
                 }
             })
             .debug_selector(|| "card-net".into());
@@ -1268,9 +1317,12 @@ impl MonitorView {
                     .child(temp_card)
                     .children(battery_card),
             )
-            .children((self.show_cores && !self.core_usage.is_empty()).then(|| self.cores_row()))
             .children(
-                (self.show_battery && !self.vitals.batteries.is_empty())
+                (self.open_cards.contains(&Card::Cores) && !self.core_usage.is_empty())
+                    .then(|| self.cores_row()),
+            )
+            .children(
+                (self.open_cards.contains(&Card::Battery) && !self.vitals.batteries.is_empty())
                     .then(|| self.battery_detail()),
             )
             .child(
@@ -1293,21 +1345,32 @@ impl MonitorView {
                     .child(disk_card)
                     .child(net_card),
             )
-            .children((self.show_mem && self.vitals.mem.total > 0).then(|| self.mem_detail()))
-            .children((self.show_disks && !self.vitals.disks.is_empty()).then(|| {
-                self.devices_card(
-                    "DISKS",
-                    &self.vitals.disks,
-                    self.vitals.io_read + self.vitals.io_write,
-                )
-            }))
-            .children((self.show_nets && !self.vitals.nets.is_empty()).then(|| {
-                self.devices_card(
-                    "INTERFACES",
-                    &self.vitals.nets,
-                    self.vitals.net_rx + self.vitals.net_tx,
-                )
-            }))
+            .children(
+                (self.open_cards.contains(&Card::Mem) && self.vitals.mem.total > 0)
+                    .then(|| self.mem_detail()),
+            )
+            .children(
+                (self.open_cards.contains(&Card::Disks) && !self.vitals.disks.is_empty()).then(
+                    || {
+                        self.devices_card(
+                            "DISKS",
+                            &self.vitals.disks,
+                            self.vitals.io_read + self.vitals.io_write,
+                        )
+                    },
+                ),
+            )
+            .children(
+                (self.open_cards.contains(&Card::Nets) && !self.vitals.nets.is_empty()).then(
+                    || {
+                        self.devices_card(
+                            "INTERFACES",
+                            &self.vitals.nets,
+                            self.vitals.net_rx + self.vitals.net_tx,
+                        )
+                    },
+                ),
+            )
     }
 
     /// The per-core drop-down: the cards' chrome at full width, one
@@ -1605,12 +1668,10 @@ impl MonitorView {
                 this.set_sort(col.key(), cx);
             }))
             .child(if active {
-                // the direction is fixed per key; the arrow just
-                // announces it
                 format!(
                     "{} {}",
                     col.label(),
-                    if col.key().sorts_down() {
+                    if self.sort_down {
                         "\u{25be}"
                     } else {
                         "\u{25b4}"
@@ -1754,21 +1815,49 @@ fn send_signal(pid: u32, sig: i32, name: String) -> String {
     }
 }
 
-/// The state file's parse: sort and filter, nothing else. The grammar
-/// is the platform's (unknown keys and malformed values come through
-/// and die quietly here, so a future key or a hand-edited file cannot
-/// break an older reader; a duplicated line lets the last one win).
-fn parse_state(text: &str) -> (Option<SortKey>, Option<String>) {
-    let mut sort = None;
-    let mut filter = None;
+/// What the state file held.
+#[derive(Debug, Default, PartialEq)]
+struct Saved {
+    sort: Option<SortKey>,
+    down: Option<bool>,
+    filter: String,
+    cards: HashSet<Card>,
+    background: bool,
+    unfolded: HashSet<String>,
+}
+
+/// The state file's parse. The grammar is the platform's (unknown keys
+/// and malformed values come through and die quietly here, so a future
+/// key or a hand-edited file cannot break an older reader; a duplicated
+/// line lets the last one win, except `unfolded`, which has one line
+/// for each app).
+fn parse_state(text: &str) -> Saved {
+    let mut saved = Saved::default();
     for (key, value) in kuma_platform::config::parse(text) {
         match key.as_str() {
-            "sort" => sort = SortKey::from_name(&value),
-            "filter" => filter = Some(value),
+            "sort" => saved.sort = SortKey::from_name(&value),
+            "direction" => {
+                saved.down = match value.as_str() {
+                    "down" => Some(true),
+                    "up" => Some(false),
+                    _ => None,
+                }
+            }
+            "filter" => saved.filter = value,
+            "cards" => {
+                saved.cards = Card::ALL
+                    .into_iter()
+                    .filter(|card| value.split(',').any(|name| name == card.name()))
+                    .collect()
+            }
+            "background" => saved.background = value == "open",
+            "unfolded" => {
+                saved.unfolded.insert(value);
+            }
             _ => {}
         }
     }
-    (sort, filter)
+    saved
 }
 
 fn list_item(
@@ -1933,6 +2022,7 @@ fn group_row(
                 if !this.expanded_apps.remove(&click_key) {
                     this.expanded_apps.insert(click_key.clone());
                 }
+                this.save_soon(cx);
                 // a click aims too: the cursor lands on the row it
                 // landed on, so the kill keys answer to the mouse
                 // and the arrows alike
@@ -2021,6 +2111,7 @@ fn background_row(
         .on_click(move |_, _, app| {
             let _ = this.update(app, |this, cx| {
                 this.show_background = !this.show_background;
+                this.save_soon(cx);
                 cx.notify();
             });
         })
@@ -3147,22 +3238,31 @@ mod tests {
 
     #[test]
     fn the_state_parse_round_trips_the_knobs_and_forgives_the_rest() {
-        let text = "sort=mem\nfilter=zen\n";
+        let saved = parse_state(
+            "sort=mem\ndirection=up\nfilter=zen\ncards=memory,network\nbackground=open\n\
+             unfolded=zen\nunfolded=a,b=c\n",
+        );
         assert_eq!(
-            parse_state(text),
-            (Some(SortKey::Mem), Some("zen".to_string()))
+            saved,
+            Saved {
+                sort: Some(SortKey::Mem),
+                down: Some(false),
+                filter: "zen".into(),
+                cards: HashSet::from([Card::Mem, Card::Nets]),
+                background: true,
+                unfolded: HashSet::from(["zen".into(), "a,b=c".into()]),
+            }
         );
         // a filter can carry an equals sign: split_once keeps the tail
-        let text = "filter=a=b\nsort=name\n";
+        assert_eq!(parse_state("filter=a=b\nsort=name\n").filter, "a=b");
+        // a file from before 0.17.0 has no direction: the column's own
+        assert_eq!(parse_state("sort=mem\nfilter=\n").down, None);
+        // unknown keys, malformed lines, a bad word: all die quietly, a
+        // future key or a hand edit must not break a read
         assert_eq!(
-            parse_state(text),
-            (Some(SortKey::Name), Some("a=b".to_string()))
+            parse_state("future=1\nnope\nsort=zzz\ndirection=left\ncards=zzz,\nbackground=1\n"),
+            Saved::default()
         );
-        // an empty filter value is a cleared buffer, not a missing line
-        assert_eq!(parse_state("filter=\n"), (None, Some(String::new())));
-        // unknown keys, malformed lines, a bad sort word: all die
-        // quietly, a future key or a hand edit must not break a read
-        assert_eq!(parse_state("future=1\nnope\nsort=zzz\n"), (None, None));
         // every key speaks its own name and only its own
         for key in [SortKey::Cpu, SortKey::Mem, SortKey::Name, SortKey::Pid] {
             assert_eq!(SortKey::from_name(key.name()), Some(key));
@@ -3184,13 +3284,28 @@ mod tests {
         window.update(|view, _, cx| {
             view.state_path = Some(state.clone());
             view.filter.push_str("zen");
-            view.save_state();
+            view.expanded_apps = HashSet::from(["zen".into()]);
+            view.show_background = true;
+            view.toggle_card(Card::Nets, cx);
+            view.toggle_card(Card::Mem, cx);
+            view.toggle_card(Card::Nets, cx);
+            // a first click sorts the column's own way, a second flips it
             view.set_sort(SortKey::Mem, cx);
+            assert!(view.sort_down);
+            view.set_sort(SortKey::Mem, cx);
+            assert!(!view.sort_down);
         });
         let text = std::fs::read_to_string(&state).unwrap();
         assert_eq!(
             parse_state(&text),
-            (Some(SortKey::Mem), Some("zen".to_string()))
+            Saved {
+                sort: Some(SortKey::Mem),
+                down: Some(false),
+                filter: "zen".into(),
+                cards: HashSet::from([Card::Mem]),
+                background: true,
+                unfolded: HashSet::from(["zen".into()]),
+            }
         );
         std::fs::remove_file(&state).ok();
     }
@@ -3225,6 +3340,7 @@ mod tests {
         window.update(|view, _, _| {
             view.pending_sort = true;
             view.sort = SortKey::Name;
+            view.sort_down = false;
             view.apply_snapshot(
                 snap(vec![snap_row(2, "zeta", 90.), snap_row(1, "alpha", 1.)]),
                 Vitals::default(),
