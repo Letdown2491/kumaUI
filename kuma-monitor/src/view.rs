@@ -716,6 +716,14 @@ impl MonitorView {
         }
     }
 
+    /// The panel takes its room from the table, and grows when its
+    /// first read lands: keep the row it is about in view.
+    fn keep_cursor_in_view(&self) {
+        if let Some(ix) = self.cursor {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        }
+    }
+
     /// The process behind a target: an app's is the one with the
     /// window, or its oldest.
     fn target_pid(&self, target: &Target) -> Option<u32> {
@@ -746,9 +754,14 @@ impl MonitorView {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 // the panel may have closed or moved on meanwhile
-                if let Some(open) = this.detail.as_mut().filter(|open| open.target == target)
-                    && land_detail(open, read)
-                {
+                let Some(open) = this.detail.as_mut().filter(|open| open.target == target) else {
+                    return;
+                };
+                let first = open.read.is_none() && !open.ended;
+                if land_detail(open, read) {
+                    if first {
+                        this.keep_cursor_in_view();
+                    }
                     cx.notify();
                 }
             });
@@ -1599,6 +1612,16 @@ impl MonitorView {
     /// strips' ninety-six rhythm does not bind it; the cores card
     /// pins its own).
     fn dropdown_base(&self, label: &str) -> Div {
+        self.dropdown_frame().child(
+            div()
+                .text_size(px(9.))
+                .text_color(theme::text_dim())
+                .child(label.to_string()),
+        )
+    }
+
+    /// The same frame, without its label.
+    fn dropdown_frame(&self) -> Div {
         div()
             .w_full()
             .min_w(px(0.))
@@ -1612,12 +1635,6 @@ impl MonitorView {
             .border_1()
             .border_color(theme::border())
             .rounded_sm()
-            .child(
-                div()
-                    .text_size(px(9.))
-                    .text_color(theme::text_dim())
-                    .child(label.to_string()),
-            )
     }
 
     /// The memory drop-down's rows: the two sections that answer to
@@ -1851,12 +1868,14 @@ impl MonitorView {
     /// The open details: what the table has no column for, under it.
     fn detail_panel(&self) -> Option<Div> {
         let open = self.detail.as_ref()?;
+        // few lines, as the table it is about sits right above it
         let mut rows: Vec<(&str, String)> = Vec::new();
+        let mut facts: Vec<String> = Vec::new();
         let title = match &open.target {
             Target::App(key) => {
                 let group = self.groups.iter().find(|group| &group.key == key);
                 if let Some(group) = group.filter(|group| group.members.len() > 1) {
-                    rows.push(("Processes", group.members.len().to_string()));
+                    facts.push(format!("{} processes", group.members.len()));
                     if let Some(line) = busiest_disks(group) {
                         rows.push(("Disk", line));
                     }
@@ -1869,7 +1888,7 @@ impl MonitorView {
                     .iter()
                     .flat_map(|group| &group.members)
                     .find(|row| row.pid == *pid);
-                if let Some(row) = row {
+                if let Some(row) = row.filter(|row| row.disk > 0) {
                     rows.push(("Disk", rate(row.disk as f64)));
                 }
                 row.map_or_else(|| format!("Process {pid}"), |row| row.name.clone())
@@ -1879,28 +1898,32 @@ impl MonitorView {
             let unknown = || "not readable".to_string();
             rows.push(("Command", read.command.clone().unwrap_or_else(unknown)));
             rows.push(("Folder", read.folder.clone().unwrap_or_else(unknown)));
-            if let Some((pid, name)) = &read.parent {
-                rows.push(("Started by", format!("{name} (pid {pid})")));
-            }
+            let age = match self.vitals.uptime_secs - read.started {
+                secs if secs < 60. => "less than a minute".to_string(),
+                secs => human_uptime(secs),
+            };
             rows.push((
-                "Running for",
-                human_uptime((self.vitals.uptime_secs - read.started).max(0.)),
+                "Started",
+                match &read.parent {
+                    Some((pid, name)) => format!("{age} ago, by {name} (pid {pid})"),
+                    None => format!("{age} ago"),
+                },
             ));
-            let mut about = format!("pid {}", read.pid);
-            if let Some(user) = &read.user {
-                about.push_str(&format!(" \u{b7} user {user}"));
+            facts.push(format!("pid {}", read.pid));
+            facts.extend(read.user.as_ref().map(|user| format!("user {user}")));
+            facts.extend(read.threads.map(|threads| match threads {
+                1 => "1 thread".to_string(),
+                threads => format!("{threads} threads"),
+            }));
+            if !open.ended {
+                facts.extend(read.state.map(str::to_string));
             }
-            if let Some(state) = read.state.filter(|_| !open.ended) {
-                about.push_str(&format!(" \u{b7} {state}"));
-            }
-            if let Some(threads) = read.threads {
-                let noun = if threads == 1 { "thread" } else { "threads" };
-                about.push_str(&format!(" \u{b7} {threads} {noun}"));
-            }
-            rows.push(("Process", about));
+        }
+        if open.ended {
+            facts.push("has ended".into());
         }
         Some(
-            self.dropdown_base("DETAILS")
+            self.dropdown_frame()
                 .w_auto()
                 .mx_3()
                 .mb_2()
@@ -1909,17 +1932,23 @@ impl MonitorView {
                     div()
                         .flex()
                         .gap_2()
-                        .child(div().flex_1().min_w(px(0.)).truncate().child(title))
+                        .items_baseline()
+                        .child(div().flex_none().max_w(px(320.)).truncate().child(title))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(theme::text_dim())
+                                .child(facts.join(" \u{b7} ")),
+                        )
                         .child(
                             div()
                                 .flex_none()
                                 .text_size(px(11.))
                                 .text_color(theme::text_dim())
-                                .child(if open.ended {
-                                    "This process has ended \u{b7} esc closes"
-                                } else {
-                                    "esc closes"
-                                }),
+                                .child("esc closes"),
                         ),
                 )
                 .children(rows.into_iter().map(|(label, value)| {
@@ -1934,7 +1963,7 @@ impl MonitorView {
                                 .text_color(theme::text_dim())
                                 .child(label.to_string()),
                         )
-                        .child(div().flex_1().min_w(px(0.)).line_clamp(3).child(value))
+                        .child(div().flex_1().min_w(px(0.)).line_clamp(2).child(value))
                 })),
         )
     }
@@ -3902,7 +3931,7 @@ mod tests {
         });
         app.run_until_parked();
         let panel = window.update(|_, window, _| window.debug_element_bounds("details"));
-        assert!(panel.is_some_and(|bounds| bounds.size.height > gpui::px(40.)));
+        assert!(panel.is_some_and(|bounds| bounds.size.height > gpui::px(20.)));
         window.update(|view, _, cx| {
             // no such process: the read said so
             assert!(view.detail.as_ref().unwrap().ended);
