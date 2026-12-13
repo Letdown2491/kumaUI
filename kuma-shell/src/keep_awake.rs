@@ -67,7 +67,9 @@ impl KeepAwake {
         match &self.on {
             None => "Off".into(),
             Some(On { until: None, .. }) => "On".into(),
-            Some(On { until: Some(until), .. }) => until_label((*until).into(), twelve_hour),
+            Some(On {
+                until: Some(until), ..
+            }) => until_label((*until).into(), twelve_hour),
         }
     }
 
@@ -97,7 +99,11 @@ impl KeepAwake {
             }));
         }
         log::info!("keep awake: on ({})", length.label());
-        self.on = Some(On { length, until, _end: end });
+        self.on = Some(On {
+            length,
+            until,
+            _end: end,
+        });
         cx.notify();
     }
 
@@ -124,7 +130,10 @@ fn until_label(until: DateTime<Local>, twelve_hour: bool) -> String {
 }
 
 pub fn start(lock: &Entity<LockState>, cx: &mut App) -> Entity<KeepAwake> {
-    let state = cx.new(|_| KeepAwake { lock: lock.clone(), on: None });
+    let state = cx.new(|_| KeepAwake {
+        lock: lock.clone(),
+        on: None,
+    });
     cx.set_global(Shared(state.clone()));
     // or the lock screen would stay lit
     let awake = state.clone();
@@ -166,10 +175,8 @@ impl EndTimer {
         // SAFETY: a plain call. The descriptor it returns is checked, and
         // nothing else owns it.
         let fd = unsafe {
-            let fd = libc::timerfd_create(
-                libc::CLOCK_BOOTTIME,
-                libc::TFD_NONBLOCK | libc::TFD_CLOEXEC,
-            );
+            let fd =
+                libc::timerfd_create(libc::CLOCK_BOOTTIME, libc::TFD_NONBLOCK | libc::TFD_CLOEXEC);
             if fd < 0 {
                 return Err(io::Error::last_os_error());
             }

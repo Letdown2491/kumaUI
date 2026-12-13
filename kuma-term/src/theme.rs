@@ -98,27 +98,24 @@ impl Theme {
             apply_shell_palette(&mut theme, &text);
         }
         // spike knob: blow the font up for shape debugging
-        if let Ok(pt) = std::env::var("KUMA_TERM_FONT_PT") {
-            if let Ok(pt) = pt.parse::<f32>() {
-                if pt > 0.0 {
-                    theme.font_size_pt = pt;
-                }
-            }
+        if let Ok(pt) = std::env::var("KUMA_TERM_FONT_PT")
+            && let Ok(pt) = pt.parse::<f32>()
+            && pt > 0.0
+        {
+            theme.font_size_pt = pt;
         }
         // spike knobs: demo translucency without touching configs
-        if let Ok(alpha) = std::env::var("KUMA_TERM_OPACITY") {
-            if let Ok(alpha) = alpha.parse::<f32>() {
-                if (0.0..=1.0).contains(&alpha) {
-                    theme.background_opacity = alpha;
-                }
-            }
+        if let Ok(alpha) = std::env::var("KUMA_TERM_OPACITY")
+            && let Ok(alpha) = alpha.parse::<f32>()
+            && (0.0..=1.0).contains(&alpha)
+        {
+            theme.background_opacity = alpha;
         }
-        if let Ok(alpha) = std::env::var("KUMA_TERM_OPACITY_UNFOCUSED") {
-            if let Ok(alpha) = alpha.parse::<f32>() {
-                if (0.0..=1.0).contains(&alpha) {
-                    theme.background_opacity_unfocused = alpha;
-                }
-            }
+        if let Ok(alpha) = std::env::var("KUMA_TERM_OPACITY_UNFOCUSED")
+            && let Ok(alpha) = alpha.parse::<f32>()
+            && (0.0..=1.0).contains(&alpha)
+        {
+            theme.background_opacity_unfocused = alpha;
         }
         theme
     }
@@ -155,7 +152,10 @@ fn config_path() -> Option<PathBuf> {
 /// The pure rule behind `config_path`, now the platform's (the XDG
 /// handling lives in one place, kuma_platform::xdg::base_dir, and
 /// stays testable without mutating process environment).
-fn config_path_for(xdg: Option<&std::ffi::OsStr>, home: Option<&std::ffi::OsStr>) -> Option<PathBuf> {
+fn config_path_for(
+    xdg: Option<&std::ffi::OsStr>,
+    home: Option<&std::ffi::OsStr>,
+) -> Option<PathBuf> {
     kuma_platform::xdg::base_dir(xdg, home, ".config")
         .map(|dir| dir.join("kuma-term/kuma-term.conf"))
 }
@@ -165,13 +165,17 @@ fn config_path_for(xdg: Option<&std::ffi::OsStr>, home: Option<&std::ffi::OsStr>
 /// fail to parse leave the built-in in place. The key names follow
 /// kitty's theme block on purpose: a kitty theme pastes in unedited.
 fn apply_config(theme: &mut Theme, path: &Path, depth: u8) {
-    let Ok(text) = std::fs::read_to_string(path) else { return };
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return;
+    };
     for line in text.lines() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let Some((key, value)) = line.split_once(char::is_whitespace) else { continue };
+        let Some((key, value)) = line.split_once(char::is_whitespace) else {
+            continue;
+        };
         let key = key.trim();
         let value = value.trim();
 
@@ -186,12 +190,11 @@ fn apply_config(theme: &mut Theme, path: &Path, depth: u8) {
         }
 
         if let Some(rest) = key.strip_prefix("color") {
-            if let Ok(index) = rest.parse::<usize>() {
-                if index < 16 {
-                    if let Some(c) = hex_color(value) {
-                        theme.named[index] = c;
-                    }
-                }
+            if let Ok(index) = rest.parse::<usize>()
+                && index < 16
+                && let Some(c) = hex_color(value)
+            {
+                theme.named[index] = c;
             }
             continue;
         }
@@ -224,10 +227,10 @@ fn apply_config(theme: &mut Theme, path: &Path, depth: u8) {
                 }
             }
             "font_size" => {
-                if let Ok(size) = value.parse::<f32>() {
-                    if size > 0.0 {
-                        theme.font_size_pt = size;
-                    }
+                if let Ok(size) = value.parse::<f32>()
+                    && size > 0.0
+                {
+                    theme.font_size_pt = size;
                 }
             }
             // kuma-term's own key, comma-separated family list. "none"
@@ -253,18 +256,18 @@ fn apply_config(theme: &mut Theme, path: &Path, depth: u8) {
                 }
             }
             "background_opacity" => {
-                if let Ok(alpha) = value.parse::<f32>() {
-                    if (0.0..=1.0).contains(&alpha) {
-                        theme.background_opacity = alpha;
-                    }
+                if let Ok(alpha) = value.parse::<f32>()
+                    && (0.0..=1.0).contains(&alpha)
+                {
+                    theme.background_opacity = alpha;
                 }
             }
             // kuma-term's own key: unfocused alpha
             "background_opacity_unfocused" => {
-                if let Ok(alpha) = value.parse::<f32>() {
-                    if (0.0..=1.0).contains(&alpha) {
-                        theme.background_opacity_unfocused = alpha;
-                    }
+                if let Ok(alpha) = value.parse::<f32>()
+                    && (0.0..=1.0).contains(&alpha)
+                {
+                    theme.background_opacity_unfocused = alpha;
                 }
             }
             // kuma-term's own key: a finished selection copies itself
@@ -323,7 +326,8 @@ mod tests {
     #[test]
     fn config_keys_parse() {
         let mut theme = Theme::builtin();
-        let path = std::env::temp_dir().join(format!("kuma-term-test2-{}.conf", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("kuma-term-test2-{}.conf", std::process::id()));
         std::fs::write(
             &path,
             "# comment\nbackground #131317\nforeground  #e4e2e6 \ncolor1 #ffb4ab\nfont_size 12.5\nfont_family \"JetBrains Mono\"\nbackground_opacity 0.85\n",
@@ -343,7 +347,8 @@ mod tests {
     fn copy_on_select_key_parses() {
         let mut theme = Theme::builtin();
         assert!(!theme.copy_on_select);
-        let path = std::env::temp_dir().join(format!("kuma-term-test6-{}.conf", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("kuma-term-test6-{}.conf", std::process::id()));
         std::fs::write(&path, "copy_on_select true\n").unwrap();
         apply_config(&mut theme, &path, 0);
         std::fs::remove_file(&path).ok();
@@ -359,7 +364,8 @@ mod tests {
     #[test]
     fn fallback_and_scrollback_keys_parse() {
         let mut theme = Theme::builtin();
-        let path = std::env::temp_dir().join(format!("kuma-term-test4-{}.conf", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("kuma-term-test4-{}.conf", std::process::id()));
         std::fs::write(
             &path,
             "font_fallbacks \"Noto Color Emoji\", Noto Sans CJK SC, none-of-these\nscrollback_lines 250000\n",
@@ -373,16 +379,14 @@ mod tests {
         );
         assert_eq!(theme.scrollback_lines, 250_000);
         // the chain a font loads from is the parsed list, verbatim
-        assert_eq!(
-            theme.font_fallbacks().fallback_list(),
-            theme.font_fallbacks
-        );
+        assert_eq!(theme.font_fallbacks().fallback_list(), theme.font_fallbacks);
     }
 
     #[test]
     fn fallback_none_disables_and_scrollback_clamps() {
         let mut theme = Theme::builtin();
-        let path = std::env::temp_dir().join(format!("kuma-term-test5-{}.conf", std::process::id()));
+        let path =
+            std::env::temp_dir().join(format!("kuma-term-test5-{}.conf", std::process::id()));
         std::fs::write(&path, "font_fallbacks none\nscrollback_lines 999999999\n").unwrap();
         apply_config(&mut theme, &path, 0);
         std::fs::remove_file(&path).ok();

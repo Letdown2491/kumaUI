@@ -23,14 +23,32 @@ use std::time::{Duration, Instant};
 /// plenty.
 const GRACE: Duration = Duration::from_secs(2);
 
+/// Start `command` with stdin, stdout and stderr, and no other open
+/// file of this process. Rust closes the files it opens itself, but a C
+/// library may open one that every program started later inherits
+/// (#216). For apps and anything else that outlives the call.
+pub fn standard_handles_only(command: &mut Command) -> &mut Command {
+    use std::os::unix::process::CommandExt;
+    // SAFETY: close_range is a single system call, so it is safe between
+    // fork and exec. It marks the files to close at exec rather than
+    // closing them, as the one that reports a failed exec is among them.
+    unsafe {
+        command.pre_exec(|| {
+            // a kernel without it (before 5.11) starts the program anyway
+            libc::close_range(
+                3,
+                libc::c_uint::MAX,
+                libc::CLOSE_RANGE_CLOEXEC as libc::c_int,
+            );
+            Ok(())
+        })
+    }
+}
+
 /// The common shape: `timeout <secs> <program> <args...>`, output
 /// captured, capped at a mebibyte. The bluetooth acts' idiom applied
 /// to every poll and verb.
-pub fn timed_output(
-    program: &str,
-    args: &[&str],
-    secs: u32,
-) -> std::io::Result<Output> {
+pub fn timed_output(program: &str, args: &[&str], secs: u32) -> std::io::Result<Output> {
     let mut command = Command::new("timeout");
     command.arg(secs.to_string()).arg(program).args(args);
     bounded_output(command, secs, 1024 * 1024)
@@ -73,11 +91,7 @@ pub fn bounded_output(
             killed = true;
             match out_rx.recv_timeout(GRACE) {
                 Ok(bytes) => bytes,
-                Err(_) => {
-                    return Err(std::io::Error::other(
-                        "the process's output never ended",
-                    ))
-                }
+                Err(_) => return Err(std::io::Error::other("the process's output never ended")),
             }
         }
     };
@@ -96,7 +110,7 @@ pub fn bounded_output(
                 Err(_) => {
                     return Err(std::io::Error::other(
                         "the process's error output never ended",
-                    ))
+                    ));
                 }
             }
         }
@@ -166,6 +180,32 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_program_gets_only_the_standard_handles() {
+        use std::os::fd::AsRawFd;
+        // what a C library that forgets close-on-exec leaves behind
+        let file = std::fs::File::open("/dev/null").unwrap();
+        // SAFETY: a valid handle, owned by `file`
+        assert_eq!(
+            unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFD, 0) },
+            0
+        );
+        let inherited = format!("test -e /proc/self/fd/{}", file.as_raw_fd());
+        let run = |limit: bool| {
+            let mut command = Command::new("sh");
+            command.args(["-c", &inherited]);
+            if limit {
+                standard_handles_only(&mut command);
+            }
+            command.status().unwrap().success()
+        };
+        assert!(run(false), "the leak this guards against");
+        assert!(!run(true));
+        // a program that is missing still says so
+        let mut missing = Command::new("/nonexistent/kuma-test-app");
+        assert!(standard_handles_only(&mut missing).spawn().is_err());
+    }
+
+    #[test]
     fn timed_output_runs_and_bounds() {
         let output = timed_output("echo", &["hi"], 5).expect("echo runs");
         assert!(output.status.success());
@@ -183,7 +223,11 @@ mod tests {
         // the case that killed plain .output(): the direct child exits,
         // its backgrounded grandchild holds stdout open
         let mut command = Command::new("timeout");
-        command.arg("2").arg("sh").arg("-c").arg("sleep 999 & echo hi");
+        command
+            .arg("2")
+            .arg("sh")
+            .arg("-c")
+            .arg("sleep 999 & echo hi");
         let start = Instant::now();
         let output = bounded_output(command, 2, 1024 * 1024).expect("the read bounds");
         assert!(start.elapsed() < Duration::from_secs(10));

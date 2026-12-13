@@ -50,7 +50,7 @@ Settings also has its position, size, auto-hide, screens, and the order of its p
 
 ### Panels
 
-- **Launcher:** search for an app as you type. The apps you use most come first.
+- **Launcher:** search for an app or a setting as you type, or type a calculation. The apps you use most come first. Choosing a setting opens the place to change it. A switch on the Bar page of Settings leaves settings out.
 - **App switcher:** hold Alt and press Tab to step through your open apps, most recently used first, from every workspace and screen. Shift+Tab goes back, Alt+` steps through the selected app's windows, Q closes the selected window, and Escape cancels. Let go of Alt to switch. On niri, the shell adds these keys to `~/.config/niri/local.kdl` and turns off niri's own switcher.
 - **Quick settings:** sound, brightness, Wi-Fi, Bluetooth, night light, Do Not Disturb, Keep awake, the power profile, and the power options. Use the arrows to choose a speaker, join a network, set the night light's schedule, or choose how long to keep the screen awake.
 - **Settings:** choices for the whole shell, such as the bar, dock, displays, idle times, and wallpapers. Other options are where you use them: weather is in the weather panel, for example.
@@ -163,12 +163,13 @@ Its settings are in `~/.config/kuma-term/kuma-term.conf`. The color names match 
 
 ![Kamuy with its CPU, memory, disk and network tiles above the table of apps](docs/kuma-monitor.webp)
 
-Kamuy shows your CPU, memory, temperature, disks, and network, with a table of what is using them. On a laptop it also shows the battery: its charge, what it is doing, the power going in or out, and the time left. Click the battery card for its health, charge cycles, and charge limit.
+Kamuy shows your CPU, graphics, memory, temperature, disks, and network, with a table of what is using them. Click a card for more detail, such as the graphics card's memory and power. Only AMD graphics cards are supported so far. The drives card says whether your drives are healthy, and opens onto their wear, temperature, and a button to run a self-test. On a laptop it also shows the battery: its charge, what it is doing, the power going in or out, and the time left. Click the battery card for its health, charge cycles, and charge limit.
 
 The table lists **apps** instead of separate processes. A browser and all its helpers share one row, and you can click it to see them all. Background services are grouped together too. Memory counts only what belongs to that app, not what it shares with others.
 
 - **Type** to filter the table.
-- **Click** a column to sort by it. Kamuy remembers your sorting and filter.
+- **Click** a column to sort by it, and click it again to reverse the order. Kamuy remembers your sorting and filter, which cards are open, and which apps are unfolded.
+- **Double-click** a row, or choose it with the arrow keys and press **Enter**, for its details: the full command, its folder, what started it, and how long it has run. Press Escape to close them.
 - **Use the arrow keys** to choose a row, then press **Ctrl+K** to ask that process to close. If it does not, press Ctrl+K again, then Enter, to force it to quit.
 
 Kamuy is named after the Ainu spirit that lives in the bear.

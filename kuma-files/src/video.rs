@@ -107,7 +107,7 @@ mod imp {
     /// libav logs misdetections straight to stderr; pin it to error
     /// lines so the journal stays clean.
     fn quiet_logs() {
-        unsafe { sys::av_log_set_level(sys::AV_LOG_ERROR as i32) };
+        unsafe { sys::av_log_set_level(sys::AV_LOG_ERROR) };
     }
 
     /// A path as a C string, None on interior NULs.
@@ -187,7 +187,12 @@ mod imp {
             let len = stride.checked_mul(height)?.checked_add(Self::SPARE)?;
             i32::try_from(len).ok()?;
             let blocks = vec![Block([0; 64]); len / 64];
-            Some(Self { blocks, stride, width, height })
+            Some(Self {
+                blocks,
+                stride,
+                width,
+                height,
+            })
         }
 
         fn bytes(&self) -> &[u8] {
@@ -408,8 +413,7 @@ mod imp {
             let mut dict = Self(std::ptr::null_mut());
             for (key, value) in options {
                 // libav copies both
-                let set =
-                    unsafe { sys::av_dict_set(&mut dict.0, key.as_ptr(), value.as_ptr(), 0) };
+                let set = unsafe { sys::av_dict_set(&mut dict.0, key.as_ptr(), value.as_ptr(), 0) };
                 if set < 0 {
                     return Err(PosterFail::Empty);
                 }
@@ -683,11 +687,7 @@ mod imp {
             }
             let since = self.epoch.elapsed().as_micros() as u64;
             let since_write = since.saturating_sub(self.wrote_at.load(Acquire));
-            Some(heard_micros(
-                pts,
-                self.latency.load(Acquire),
-                since_write,
-            ))
+            Some(heard_micros(pts, self.latency.load(Acquire), since_write))
         }
 
         /// The decode thread's per-chunk publish: the chunk's end in
@@ -782,7 +782,12 @@ mod imp {
 
     impl PaLib {
         fn load() -> Option<PaLib> {
-            let handle = unsafe { libc::dlopen(c"libpulse-simple.so.0".as_ptr(), libc::RTLD_NOW | libc::RTLD_LOCAL) };
+            let handle = unsafe {
+                libc::dlopen(
+                    c"libpulse-simple.so.0".as_ptr(),
+                    libc::RTLD_NOW | libc::RTLD_LOCAL,
+                )
+            };
             if handle.is_null() {
                 return None;
             }
@@ -992,7 +997,9 @@ mod imp {
             }
             let current = swr.as_ref().filter(|swr| swr.fits(frame));
             if current.is_none() {
-                let out_rate = swr.as_ref().map_or((*frame).sample_rate, |swr| swr.out_rate);
+                let out_rate = swr
+                    .as_ref()
+                    .map_or((*frame).sample_rate, |swr| swr.out_rate);
                 *swr = Some(Swr::new(frame, out_rate)?);
             }
             let ctx = swr.as_ref().unwrap().ctx;
@@ -1131,8 +1138,7 @@ mod imp {
             // the header's duration (micros): the seek bar's total.
             // AV_NOPTS_VALUE reads negative, which the filter takes
             let duration = unsafe {
-                ((*input.0).duration >= 0)
-                    .then(|| (*input.0).duration as f64 / 1_000_000.0)
+                ((*input.0).duration >= 0).then(|| (*input.0).duration as f64 / 1_000_000.0)
             };
             let audio = unsafe { open_audio_decoder(input.0) };
             // the sink: the forced one (tests) wins; otherwise
@@ -1181,7 +1187,11 @@ mod imp {
                     }));
                 });
             spawned.map_err(|_| PosterFail::Empty)?;
-            Ok(Player { rx, share, duration })
+            Ok(Player {
+                rx,
+                share,
+                duration,
+            })
         }
 
         /// The next message if one is ready: a frame, the stream's
@@ -1290,14 +1300,7 @@ mod imp {
                     let target = share.seek_target.load(Acquire);
                     // stream -1 seeks the container in AV_TIME_BASE
                     // micros, the poster path's shape
-                    let _ = sys::avformat_seek_file(
-                        input.0,
-                        -1,
-                        i64::MIN,
-                        target,
-                        i64::MAX,
-                        0,
-                    );
+                    let _ = sys::avformat_seek_file(input.0, -1, i64::MIN, target, i64::MAX, 0);
                     sys::avcodec_flush_buffers(vctx.0);
                     if let Some((_, actx, _, _)) = &audio {
                         sys::avcodec_flush_buffers(actx.0);
@@ -1374,8 +1377,7 @@ mod imp {
                                     break;
                                 }
                             };
-                            let pts =
-                                frame_pts_seconds(frame.0, *a_tb, actx).unwrap_or(fallback);
+                            let pts = frame_pts_seconds(frame.0, *a_tb, actx).unwrap_or(fallback);
                             // the chunk's end in media time: its start
                             // plus the samples it holds
                             let end_micros =
@@ -1419,20 +1421,18 @@ mod imp {
                                 }
                                 landing.0
                             };
-                            let (dw, dh, mut buf) =
-                                match scale_frame(src, &mut scaler, max) {
-                                    Ok(ok) => ok,
-                                    Err(_) => {
-                                        stop = true;
-                                        break;
-                                    }
-                                };
-                            let pts = frame_pts_seconds(frame.0, v_tb, &vctx)
-                                .unwrap_or(fallback);
+                            let (dw, dh, mut buf) = match scale_frame(src, &mut scaler, max) {
+                                Ok(ok) => ok,
+                                Err(_) => {
+                                    stop = true;
+                                    break;
+                                }
+                            };
+                            let pts = frame_pts_seconds(frame.0, v_tb, &vctx).unwrap_or(fallback);
                             fallback = pts + frame_dur;
                             sys::av_frame_unref(frame.0);
                             // gpui's atlas wants BGRA
-                            for pixel in buf.chunks_exact_mut(4) {
+                            for pixel in buf.as_chunks_mut::<4>().0 {
                                 pixel.swap(0, 2);
                             }
                             let Some(rgba) = image::RgbaImage::from_raw(dw, dh, buf) else {
@@ -1508,10 +1508,7 @@ mod imp {
 
     /// The poster's dynamic twin: the fitted RGBA pixels as a plain
     /// `DynamicImage`, pre-swap, for the grid thumb job's disk cache.
-    pub(crate) fn poster_dynamic(
-        path: &Path,
-        max: u32,
-    ) -> Result<image::DynamicImage, PosterFail> {
+    pub(crate) fn poster_dynamic(path: &Path, max: u32) -> Result<image::DynamicImage, PosterFail> {
         let path = cpath(path).ok_or(PosterFail::Empty)?;
         poster(&path, max, false).or_else(|_| poster(&path, max, true))
     }
@@ -1528,17 +1525,13 @@ mod imp {
                 // base, microseconds; ten percent in, one second as
                 // the ceiling
                 let raw = (*input.0).duration;
-                let tenth = (raw > 0)
-                    .then(|| (raw as f64 * 0.1) as i64)
-                    .unwrap_or(1_000_000);
-                if sys::avformat_seek_file(
-                    input.0,
-                    -1,
-                    i64::MIN,
-                    tenth.min(1_000_000),
-                    i64::MAX,
-                    0,
-                ) < 0
+                let tenth = if raw > 0 {
+                    (raw as f64 * 0.1) as i64
+                } else {
+                    1_000_000
+                };
+                if sys::avformat_seek_file(input.0, -1, i64::MIN, tenth.min(1_000_000), i64::MAX, 0)
+                    < 0
                 {
                     return Err(PosterFail::Empty);
                 }
@@ -1638,7 +1631,8 @@ mod imp {
             let n = collected.len();
             let mut delays = vec![PREVIEW_MIN_DELAY; n];
             for ix in 0..n.saturating_sub(1) {
-                delays[ix] = delay_from_pts(collected[ix].1, collected[ix + 1].1, PREVIEW_MIN_DELAY);
+                delays[ix] =
+                    delay_from_pts(collected[ix].1, collected[ix + 1].1, PREVIEW_MIN_DELAY);
             }
             if n > 1 {
                 delays[n - 1] =
@@ -1649,7 +1643,7 @@ mod imp {
                 .enumerate()
                 .map(|(ix, (mut buffer, _))| {
                     // gpui's atlas wants BGRA
-                    for pixel in buffer.chunks_exact_mut(4) {
+                    for pixel in buffer.as_chunks_mut::<4>().0 {
                         pixel.swap(0, 2);
                     }
                     image::Frame::from_parts(
@@ -1681,12 +1675,11 @@ mod imp {
             // the hardware attempt: a device that answers, an open
             // that lands. Either miss is silent and ordinary: the
             // software decoder below is the plain path.
-            if hw {
-                if let Some(dev) = open_hw_device() {
-                    if let Ok(cctx) = avcodec_open(codec, par, Some(&dev)) {
-                        return Ok((input, video_index, cctx, Some(dev)));
-                    }
-                }
+            if hw
+                && let Some(dev) = open_hw_device()
+                && let Ok(cctx) = avcodec_open(codec, par, Some(&dev))
+            {
+                return Ok((input, video_index, cctx, Some(dev)));
             }
             let cctx = avcodec_open(codec, par, None)?;
             Ok((input, video_index, cctx, None))
@@ -1844,15 +1837,11 @@ mod imp {
                 if sys::avcodec_send_packet(cctx.0, pkt.0) < 0 {
                     return Err(PosterFail::Empty);
                 }
-                loop {
-                    let got = sys::avcodec_receive_frame(cctx.0, frame.0);
-                    if got < 0 {
-                        break; // EAGAIN or error: next packet
-                    }
+                // EAGAIN or an error goes on to the next packet
+                if sys::avcodec_receive_frame(cctx.0, frame.0) >= 0 {
                     let (dw, dh, buf) = scale_frame(frame.0, &mut scaler, max)?;
                     sys::av_frame_unref(frame.0);
-                    let image =
-                        image::RgbaImage::from_raw(dw, dh, buf).ok_or(PosterFail::Empty)?;
+                    let image = image::RgbaImage::from_raw(dw, dh, buf).ok_or(PosterFail::Empty)?;
                     return Ok(image::DynamicImage::ImageRgba8(image));
                 }
                 sys::av_packet_unref(pkt.0);
@@ -1928,11 +1917,17 @@ mod imp {
                     assert_eq!(buf.len(), (dw * dh * 4) as usize);
                     // mid gray to the last row, so all of it was drawn
                     assert!(
-                        buf.chunks_exact(4).all(|p| p[..3].iter().all(|c| (120..140).contains(c))),
+                        buf.as_chunks::<4>()
+                            .0
+                            .iter()
+                            .all(|p| p[..3].iter().all(|c| (120..140).contains(c))),
                         "{width}x{height} {format:?}"
                     );
                 }
-                assert_eq!(scaler.as_ref().unwrap().shape, (width, height, format as i32));
+                assert_eq!(
+                    scaler.as_ref().unwrap().shape,
+                    (width, height, format as i32)
+                );
             }
         }
 
@@ -1992,7 +1987,10 @@ mod imp {
             // a format newer than the bindings is skipped, not returned
             let none = sys::AVPixelFormat::AV_PIX_FMT_NONE;
             let pick = |formats: &[i32]| pick_format_impl(true, formats.as_ptr().cast());
-            assert_eq!(pick(&[new, yuv, -1]), sys::AVPixelFormat::AV_PIX_FMT_YUV420P);
+            assert_eq!(
+                pick(&[new, yuv, -1]),
+                sys::AVPixelFormat::AV_PIX_FMT_YUV420P
+            );
             assert_eq!(pick(&[new, -1]), none);
         }
 
@@ -2141,17 +2139,11 @@ mod imp {
     /// The degraded path always errs, and the panes stand in the
     /// card: the QL pane's poster beat and the tests assert exactly
     /// that.
-    pub(crate) fn decode_poster(
-        _path: &Path,
-        _max: u32,
-    ) -> Result<gpui::RenderImage, PosterFail> {
+    pub(crate) fn decode_poster(_path: &Path, _max: u32) -> Result<gpui::RenderImage, PosterFail> {
         Err(PosterFail::Empty)
     }
 
-    pub(crate) fn decode_preview(
-        _path: &Path,
-        _max: u32,
-    ) -> Result<gpui::RenderImage, PosterFail> {
+    pub(crate) fn decode_preview(_path: &Path, _max: u32) -> Result<gpui::RenderImage, PosterFail> {
         Err(PosterFail::Empty)
     }
 
@@ -2232,13 +2224,13 @@ pub(crate) fn write_codec_missing_stream(path: &std::path::Path) {
 
 #[cfg(all(test, feature = "video"))]
 mod tests {
+    use super::PosterFail;
     use super::imp::{
         AudioSink, Player, PlayerMsg, decode_poster, decode_preview, heard_micros,
         pick_format_impl, poster_dynamic, probe,
     };
-    use super::{delay_from_pts, duration_label};
-    use super::PosterFail;
     use super::write_codec_missing_stream;
+    use super::{delay_from_pts, duration_label};
     use ffmpeg_sys_next as sys;
     use std::ffi::CString;
     use std::fs;
@@ -2342,7 +2334,13 @@ mod tests {
             assert!(!pkt.is_null());
             let send = |pts: i64| {
                 (*frame).pts = pts;
-                assert_eq!(sys::avcodec_send_frame(enc, if pts < 0 { std::ptr::null_mut() } else { frame }), 0);
+                assert_eq!(
+                    sys::avcodec_send_frame(
+                        enc,
+                        if pts < 0 { std::ptr::null_mut() } else { frame }
+                    ),
+                    0
+                );
                 loop {
                     let got = sys::avcodec_receive_packet(enc, pkt);
                     if got < 0 {
@@ -2356,7 +2354,7 @@ mod tests {
             for i in 0i64..frames {
                 // moving luma bars: the poster test asserts real content
                 let stride = (*frame).linesize[0] as usize;
-                let y = (*frame).data[0] as *mut u8;
+                let y = (*frame).data[0];
                 for row in 0..64usize {
                     for col in 0..64usize {
                         *y.add(row * stride + col) = ((row + col + i as usize * 8) % 256) as u8;
@@ -2364,7 +2362,7 @@ mod tests {
                 }
                 for plane in 1..3 {
                     let stride = (*frame).linesize[plane] as usize;
-                    let chroma = (*frame).data[plane] as *mut u8;
+                    let chroma = (*frame).data[plane];
                     for cell in 0..32 * 32usize {
                         *chroma.add(cell % 32 + cell / 32 * stride) = 128;
                     }
@@ -2481,8 +2479,16 @@ mod tests {
         // order (the byte order gpui expects), stride tolerated by
         // scanning rather than indexing
         let bytes = render.as_bytes(0).expect("frame bytes");
-        let red = bytes.chunks_exact(4).any(|p| p[2] > 200 && p[0] < 60 && p[1] < 60);
-        let blue = bytes.chunks_exact(4).any(|p| p[0] > 200 && p[2] < 60 && p[1] < 60);
+        let red = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[2] > 200 && p[0] < 60 && p[1] < 60);
+        let blue = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[0] > 200 && p[2] < 60 && p[1] < 60);
         assert!(red, "no red pixel survived");
         assert!(blue, "no blue pixel survived");
     }
@@ -2536,7 +2542,7 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.h264");
         write_codec_missing_stream(&path);
-        assert!(matches!(decode_preview(&path, 256), Err(_)));
+        assert!(decode_preview(&path, 256).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2680,7 +2686,9 @@ mod tests {
         let started = std::time::Instant::now();
         let landing = loop {
             match player.try_recv() {
-                Some(PlayerMsg::Frame { pts, generation, .. }) => {
+                Some(PlayerMsg::Frame {
+                    pts, generation, ..
+                }) => {
                     if generation > before {
                         break pts;
                     }
@@ -2736,12 +2744,11 @@ mod tests {
         let mut fresh: Vec<f64> = Vec::new();
         loop {
             match player.try_recv() {
-                Some(PlayerMsg::Frame { pts, generation, .. }) => {
+                Some(PlayerMsg::Frame {
+                    pts, generation, ..
+                }) => {
                     assert!(generation > before, "a stale frame after the landing");
-                    assert!(
-                        pts > fresh_last(&landing, &fresh),
-                        "pts {pts} out of order"
-                    );
+                    assert!(pts > fresh_last(&landing, &fresh), "pts {pts} out of order");
                     fresh.push(pts);
                 }
                 Some(PlayerMsg::Eof) => break,
@@ -2843,8 +2850,8 @@ mod tests {
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("clip.h264");
         write_codec_missing_stream(&path);
-        assert!(matches!(decode_poster(&path, 256), Err(_)));
-        assert!(matches!(poster_dynamic(&path, 256), Err(_)));
+        assert!(decode_poster(&path, 256).is_err());
+        assert!(poster_dynamic(&path, 256).is_err());
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -2899,7 +2906,9 @@ mod tests {
             loop {
                 assert!(started.elapsed() < Duration::from_secs(10));
                 match player.try_recv() {
-                    Some(PlayerMsg::Frame { pts, generation, .. }) => {
+                    Some(PlayerMsg::Frame {
+                        pts, generation, ..
+                    }) => {
                         if after.is_none_or(|before| generation > before) {
                             times.push(pts);
                         }

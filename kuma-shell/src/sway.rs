@@ -152,7 +152,9 @@ fn run_command(ipc: &mut Ipc, command: &str) -> Result<()> {
 }
 
 fn check_command(reply: &Value, command: &str) -> Result<()> {
-    let replies = reply.as_array().context("sway run command reply was not a list")?;
+    let replies = reply
+        .as_array()
+        .context("sway run command reply was not a list")?;
     if replies
         .iter()
         .all(|entry| entry["success"].as_bool().unwrap_or(false))
@@ -255,10 +257,10 @@ fn run_event_stream(event_tx: Sender<SessionEvent>) -> Result<()> {
                 // only the xkb_layout change says anything the widgets
                 // read, and the event's input object is not the whole
                 // truth: refetch, the workspace events' own discipline
-                if value["change"].as_str() == Some("xkb_layout") {
-                    if let Some(layouts) = fetch_layouts(&mut ipc)? {
-                        event_tx.send_blocking(SessionEvent::KeyboardLayouts(layouts))?;
-                    }
+                if value["change"].as_str() == Some("xkb_layout")
+                    && let Some(layouts) = fetch_layouts(&mut ipc)?
+                {
+                    event_tx.send_blocking(SessionEvent::KeyboardLayouts(layouts))?;
                 }
             }
             _ => {}
@@ -339,10 +341,11 @@ impl SwayContainer {
             title: self.name.clone(),
             // sway leaves app_id empty on XWayland windows; the WM
             // class is what the dock groups by, niri-style
-            app_id: self
-                .app_id
-                .clone()
-                .or_else(|| self.window_properties.as_ref().and_then(|p| p.class.clone())),
+            app_id: self.app_id.clone().or_else(|| {
+                self.window_properties
+                    .as_ref()
+                    .and_then(|p| p.class.clone())
+            }),
             workspace_id: None,
             is_focused: self.focused,
             is_urgent: self.urgent,
@@ -355,12 +358,22 @@ impl SwayContainer {
         let mut windows: Vec<SessionWindow> = Vec::new();
         let mut stack: Vec<(&SwayContainer, Option<u64>)> = vec![(self, None)];
         while let Some((node, workspace)) = stack.pop() {
-            let workspace = if node.kind == "workspace" { Some(node.id) } else { workspace };
+            let workspace = if node.kind == "workspace" {
+                Some(node.id)
+            } else {
+                workspace
+            };
             if node.is_window() {
-                windows.push(SessionWindow { workspace_id: workspace, ..node.to_session() });
+                windows.push(SessionWindow {
+                    workspace_id: workspace,
+                    ..node.to_session()
+                });
             }
             stack.extend(
-                node.nodes.iter().chain(&node.floating_nodes).map(|node| (node, workspace)),
+                node.nodes
+                    .iter()
+                    .chain(&node.floating_nodes)
+                    .map(|node| (node, workspace)),
             );
         }
         windows
@@ -374,8 +387,7 @@ impl SwayContainer {
 /// nothing the widgets read.
 fn window_event(value: &Value) -> Option<SessionEvent> {
     let change = value["change"].as_str()?;
-    let container: SwayContainer =
-        serde_json::from_value(value["container"].clone()).ok()?;
+    let container: SwayContainer = serde_json::from_value(value["container"].clone()).ok()?;
     match change {
         "new" | "title" | "urgent" => {
             Some(SessionEvent::WindowOpenedOrChanged(container.to_session()))
@@ -481,7 +493,11 @@ mod tests {
 
         let (writer, theirs) = UnixStream::pair().unwrap();
         let reader = BufReader::new(writer.try_clone().unwrap());
-        let mut ipc = Ipc { writer, reader, stashed: VecDeque::new() };
+        let mut ipc = Ipc {
+            writer,
+            reader,
+            stashed: VecDeque::new(),
+        };
         ipc.write_message(RUN_COMMAND, b"exit").unwrap();
         drop(theirs);
         exit_reply(ipc.read_message()).expect("closed before it answered");

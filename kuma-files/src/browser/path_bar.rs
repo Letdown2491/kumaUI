@@ -121,10 +121,12 @@ impl Browser {
             target = dirs::home_dir()
                 .map(|home| home.display().to_string())
                 .unwrap_or(target);
-        } else if let Some(rest) = target.strip_prefix("~/").or_else(|| target.strip_prefix("~")) {
-            if let Some(home) = dirs::home_dir() {
-                target = home.join(rest).display().to_string();
-            }
+        } else if let Some(rest) = target
+            .strip_prefix("~/")
+            .or_else(|| target.strip_prefix("~"))
+            && let Some(home) = dirs::home_dir()
+        {
+            target = home.join(rest).display().to_string();
         }
         let mut path = PathBuf::from(target);
         if let Some(dir) = self.tab().current_dir().map(Path::to_path_buf)
@@ -294,8 +296,7 @@ mod tests {
 
         // a trailing slash lists the directory: every visible child
         // dir, nothing else (Lab ships one of its own, sub)
-        let got =
-            Browser::path_suggestions(&format!("{}/", lab.dir.display()), None, None, false);
+        let got = Browser::path_suggestions(&format!("{}/", lab.dir.display()), None, None, false);
         assert_eq!(
             got,
             vec![
@@ -307,13 +308,10 @@ mod tests {
         );
 
         // hidden dirs ride along only when show_hidden is set
-        assert!(Browser::path_suggestions(
-            &format!("{}/.s", lab.dir.display()),
-            None,
-            None,
-            false
-        )
-        .is_empty());
+        assert!(
+            Browser::path_suggestions(&format!("{}/.s", lab.dir.display()), None, None, false)
+                .is_empty()
+        );
         assert_eq!(
             Browser::path_suggestions(&format!("{}/.s", lab.dir.display()), None, None, true),
             vec![format!("{}/.secret/", lab.dir.display())]
@@ -327,12 +325,7 @@ mod tests {
         let got = Browser::path_suggestions("~", Some(&lab.dir), Some(&lab.dir), false);
         assert_eq!(
             got,
-            vec![
-                "~/Documents/",
-                "~/Downloads/",
-                "~/docs_old/",
-                "~/sub/",
-            ]
+            vec!["~/Documents/", "~/Downloads/", "~/docs_old/", "~/sub/",]
         );
 
         // relative partials suggest bare names off the tab's base

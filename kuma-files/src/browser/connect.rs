@@ -121,10 +121,7 @@ pub(super) fn compose_server_uri(
     }
     uri.push_str(host.trim());
     let port = port.trim();
-    if proto != ConnectProto::Smb
-        && !port.is_empty()
-        && port.bytes().all(|b| b.is_ascii_digit())
-    {
+    if proto != ConnectProto::Smb && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
         uri.push(':');
         uri.push_str(port);
     }
@@ -141,7 +138,9 @@ pub(super) fn compose_server_uri(
 /// Split a pasted (or reconnected) server URI into protocol and
 /// fields. A pasted password is dropped: gio re-asks through the
 /// pump. None when the scheme is not one the dialog speaks.
-pub(super) fn parse_server_uri(uri: &str) -> Option<(ConnectProto, String, String, String, String)> {
+pub(super) fn parse_server_uri(
+    uri: &str,
+) -> Option<(ConnectProto, String, String, String, String)> {
     let (scheme, rest) = uri.split_once("://")?;
     let proto = match scheme.to_lowercase().as_str() {
         "smb" => ConnectProto::Smb,
@@ -213,11 +212,7 @@ pub(super) fn mount_label(raw: &str) -> String {
         return raw.to_string();
     };
     // the smb backend's pseudo-scheme reads plainly in a label
-    let scheme = if scheme == "smb-share" {
-        "smb"
-    } else {
-        scheme
-    };
+    let scheme = if scheme == "smb-share" { "smb" } else { scheme };
     let mut host = None;
     let mut share = None;
     for part in rest.split(',') {
@@ -282,11 +277,7 @@ pub(super) fn is_gvfs_path(path: &std::path::Path) -> bool {
 /// are stripped. None for names without a network host.
 pub(super) fn uri_from_gvfs_name(raw: &str) -> Option<String> {
     let (scheme, rest) = raw.split_once(':')?;
-    let scheme = if scheme == "smb-share" {
-        "smb"
-    } else {
-        scheme
-    };
+    let scheme = if scheme == "smb-share" { "smb" } else { scheme };
     let mut host = None;
     let mut share = None;
     let mut user = None;
@@ -356,10 +347,10 @@ pub(super) fn mask_prompt(text: &str) -> bool {
 /// Kill the pump's child through its cell; a taken cell means it is
 /// already exiting under the pump's control.
 pub(super) fn child_cell_lock_kill(cell: &Mutex<Option<std::process::Child>>) {
-    if let Ok(mut guard) = cell.lock() {
-        if let Some(child) = guard.as_mut() {
-            let _ = child.kill();
-        }
+    if let Ok(mut guard) = cell.lock()
+        && let Some(child) = guard.as_mut()
+    {
+        let _ = child.kill();
     }
 }
 
@@ -379,8 +370,7 @@ pub(super) fn gvfs_fuse_bin() -> Option<String> {
         .map(|paths| {
             std::env::split_paths(&paths).find_map(|dir| {
                 let candidate = dir.join("gvfsd-fuse");
-                (fs::metadata(&candidate).is_ok())
-                    .then(|| candidate.display().to_string())
+                (fs::metadata(&candidate).is_ok()).then(|| candidate.display().to_string())
             })
         })
         .unwrap_or(None)
@@ -402,10 +392,10 @@ pub(super) fn ensure_gvfs_fuse() {
     let runtime = PathBuf::from(runtime);
     let gvfs = runtime.join("gvfs");
     use std::os::unix::fs::MetadataExt;
-    if let (Ok(parent), Ok(mount)) = (fs::metadata(&runtime), fs::metadata(&gvfs)) {
-        if parent.dev() != mount.dev() {
-            return; // bridge already mounted
-        }
+    if let (Ok(parent), Ok(mount)) = (fs::metadata(&runtime), fs::metadata(&gvfs))
+        && parent.dev() != mount.dev()
+    {
+        return; // bridge already mounted
     }
     let _ = fs::create_dir_all(&gvfs);
     let bin = gvfs_fuse_bin().unwrap_or_else(|| "gvfsd-fuse".into());
@@ -502,7 +492,7 @@ pub(super) fn run_mount_process(
             carry.clear();
             if ev.send(ConnectEvent::Prompt { text, mask }).is_err() {
                 // the view is gone (window closed): kill the child
-                let _ = child_cell_lock_kill(&child);
+                child_cell_lock_kill(&child);
                 return;
             }
             match answers.recv() {
@@ -510,7 +500,7 @@ pub(super) fn run_mount_process(
                     let _ = writeln!(stdin, "{answer}");
                 }
                 Err(_) => {
-                    let _ = child_cell_lock_kill(&child);
+                    child_cell_lock_kill(&child);
                     return;
                 }
             }
@@ -620,12 +610,12 @@ impl Browser {
     /// Click a protocol button in the connect dialog: swap the field
     /// layout, keep the buffers, caret back to Host.
     pub(super) fn set_connect_proto(&mut self, proto: ConnectProto, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.connect.as_mut() {
-            if dialog.session.is_none() {
-                dialog.proto = proto;
-                dialog.focus = FIELD_HOST;
-                cx.notify();
-            }
+        if let Some(dialog) = self.connect.as_mut()
+            && dialog.session.is_none()
+        {
+            dialog.proto = proto;
+            dialog.focus = FIELD_HOST;
+            cx.notify();
         }
     }
 
@@ -633,12 +623,12 @@ impl Browser {
     /// collapses; mouse-position placement needs text metrics Koguma
     /// does not have).
     pub(super) fn set_connect_focus(&mut self, ix: usize, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.connect.as_mut() {
-            if dialog.session.is_none() {
-                dialog.fields[dialog.focus].collapse();
-                dialog.focus = ix;
-                cx.notify();
-            }
+        if let Some(dialog) = self.connect.as_mut()
+            && dialog.session.is_none()
+        {
+            dialog.fields[dialog.focus].collapse();
+            dialog.focus = ix;
+            cx.notify();
         }
     }
 
@@ -956,14 +946,14 @@ impl Browser {
 
     /// Cancel: kill the gio child and close the dialog.
     pub(super) fn cancel_connect(&mut self, cx: &mut Context<Self>) {
-        if let Some(dialog) = self.connect.take() {
-            if let Some(session) = dialog.session {
-                log::info!("connect: cancelled");
-                if let Ok(mut cell) = session.child.lock() {
-                    if let Some(child) = cell.as_mut() {
-                        let _ = child.kill();
-                    }
-                }
+        if let Some(dialog) = self.connect.take()
+            && let Some(session) = dialog.session
+        {
+            log::info!("connect: cancelled");
+            if let Ok(mut cell) = session.child.lock()
+                && let Some(child) = cell.as_mut()
+            {
+                let _ = child.kill();
             }
         }
         cx.notify();
@@ -1070,14 +1060,13 @@ impl Browser {
                 .collect();
             div().flex().flex_col().gap_1().children(rows)
         });
-        let label = div()
-            .text_size(px(14.))
-            .text_color(theme::text())
-            .child(match dialog.prompt.as_ref() {
+        let label = div().text_size(px(14.)).text_color(theme::text()).child(
+            match dialog.prompt.as_ref() {
                 Some(prompt) => format!("{prompt}:"),
                 None if at_prompt => "Connecting".to_string(),
                 None => "Connect to Server".to_string(),
-            });
+            },
+        );
         // while connecting, the server rides along (dim, locked) so
         // the one question at a time field has visible context
         let server_row = at_prompt.then(|| {
@@ -1198,16 +1187,10 @@ mod tests {
 
         // same directory, mtime unchanged: quiet
         let stamp = Some((dir.to_path_buf(), t0));
-        assert!(matches!(
-            poll_outcome(&stamp, dir, t0),
-            PollOutcome::Quiet
-        ));
+        assert!(matches!(poll_outcome(&stamp, dir, t0), PollOutcome::Quiet));
 
         // same directory, mtime moved: rescan
-        assert!(matches!(
-            poll_outcome(&stamp, dir, t1),
-            PollOutcome::Rescan
-        ));
+        assert!(matches!(poll_outcome(&stamp, dir, t1), PollOutcome::Rescan));
 
         // a stamp from a directory we since navigated away from
         // never reads as movement for this one
@@ -1345,21 +1328,31 @@ mod connect_tests {
         let uri = compose_server_uri(ConnectProto::Smb, "NAS", "", "", "/media/sub");
         assert_eq!(uri, "smb://NAS/media/sub");
 
-        let (proto, host, user, port, share) =
-            parse_server_uri("sftp://ann@box:2222").unwrap();
+        let (proto, host, user, port, share) = parse_server_uri("sftp://ann@box:2222").unwrap();
         assert_eq!(
-            (proto, host.as_str(), user.as_str(), port.as_str(), share.as_str()),
+            (
+                proto,
+                host.as_str(),
+                user.as_str(),
+                port.as_str(),
+                share.as_str()
+            ),
             (ConnectProto::Sftp, "box", "ann", "2222", "")
         );
         let (proto, host, user, port, share) =
             parse_server_uri("smb://bob:hidden@NAS/media/sub").unwrap();
         assert_eq!(
-            (proto, host.as_str(), user.as_str(), port.as_str(), share.as_str()),
+            (
+                proto,
+                host.as_str(),
+                user.as_str(),
+                port.as_str(),
+                share.as_str()
+            ),
             (ConnectProto::Smb, "NAS", "bob", "", "media/sub")
         );
         // bracketed IPv6
-        let (proto, host, _user, port, _share) =
-            parse_server_uri("sftp://[::1]:2222").unwrap();
+        let (proto, host, _user, port, _share) = parse_server_uri("sftp://[::1]:2222").unwrap();
         assert_eq!(
             (proto, host.as_str(), port.as_str()),
             (ConnectProto::Sftp, "::1", "2222")
@@ -1472,11 +1465,13 @@ mod connect_tests {
                 // no child: Cancel's kill is a no-op on a taken cell
                 child: Arc::new(Mutex::new(None)),
             });
-            browser
-                .connect_event(ConnectEvent::Prompt {
+            browser.connect_event(
+                ConnectEvent::Prompt {
                     text: "User".into(),
                     mask: false,
-                }, cx);
+                },
+                cx,
+            );
         });
         app.run_until_parked();
         window.update(|browser, _, cx| {
@@ -1486,14 +1481,16 @@ mod connect_tests {
             browser.route_key(&key("enter"), cx);
         });
         app.run_until_parked();
-        assert_eq!(ans_rx.recv_timeout(std::time::Duration::from_secs(5)).as_deref(), Ok("bob"));
+        assert_eq!(
+            ans_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .as_deref(),
+            Ok("bob")
+        );
         window.update(|browser, _, cx| {
             let dialog = browser.connect.as_ref().unwrap();
             assert!(dialog.prompt.is_none(), "prompt consumed");
-            assert!(
-                dialog.input.text().is_empty(),
-                "answer buffer cleared"
-            );
+            assert!(dialog.input.text().is_empty(), "answer buffer cleared");
             // Esc at this point (no prompt up) still tears the dialog down
             browser.route_key(&key("escape"), cx);
         });
@@ -1522,17 +1519,27 @@ mod connect_tests {
                 child: Arc::new(Mutex::new(None)),
             });
             // a user prompt is not a password prompt: it surfaces
-            browser.connect_event(ConnectEvent::Prompt {
-                text: "User".into(),
-                mask: false,
-            }, cx);
+            browser.connect_event(
+                ConnectEvent::Prompt {
+                    text: "User".into(),
+                    mask: false,
+                },
+                cx,
+            );
             let dialog = browser.connect.as_ref().unwrap();
-            assert_eq!(dialog.prompt.as_deref(), Some("User"), "user prompt surfaces");
+            assert_eq!(
+                dialog.prompt.as_deref(),
+                Some("User"),
+                "user prompt surfaces"
+            );
             // the password prompt: answered from the form, no typing
-            browser.connect_event(ConnectEvent::Prompt {
-                text: "Password".into(),
-                mask: true,
-            }, cx);
+            browser.connect_event(
+                ConnectEvent::Prompt {
+                    text: "Password".into(),
+                    mask: true,
+                },
+                cx,
+            );
             let dialog = browser.connect.as_ref().unwrap();
             assert!(
                 dialog.prompt.is_none(),
@@ -1542,16 +1549,21 @@ mod connect_tests {
         });
         app.run_until_parked();
         assert_eq!(
-            ans_rx.recv_timeout(std::time::Duration::from_secs(5)).as_deref(),
+            ans_rx
+                .recv_timeout(std::time::Duration::from_secs(5))
+                .as_deref(),
             Ok("secret")
         );
         // the second password prompt (the stored one was wrong)
         // surfaces for typing like any other
         window.update(|browser, _, cx| {
-            browser.connect_event(ConnectEvent::Prompt {
-                text: "Password".into(),
-                mask: true,
-            }, cx);
+            browser.connect_event(
+                ConnectEvent::Prompt {
+                    text: "Password".into(),
+                    mask: true,
+                },
+                cx,
+            );
             let dialog = browser.connect.as_ref().unwrap();
             assert_eq!(
                 dialog.prompt.as_deref(),
@@ -1672,17 +1684,22 @@ mod connect_tests {
                     assert!(!mask);
                     // the choices must have arrived before the prompt,
                     // or the user is answering a question they cannot see
-                    assert!(notes.iter().any(|n: &String| n.contains("[1] Log In Anyway")));
-                    assert!(notes.iter().any(|n: &String| n.contains("[2] Cancel Login")));
+                    assert!(
+                        notes
+                            .iter()
+                            .any(|n: &String| n.contains("[1] Log In Anyway"))
+                    );
+                    assert!(
+                        notes
+                            .iter()
+                            .any(|n: &String| n.contains("[2] Cancel Login"))
+                    );
                     ans_tx.send("1".into()).unwrap();
                 }
                 ConnectEvent::Note(line) => notes.push(line),
                 ConnectEvent::Done { ok, mount, .. } => {
                     assert!(ok);
-                    assert_eq!(
-                        mount.as_deref(),
-                        Some(dir.join("sftp:host=host").as_path())
-                    );
+                    assert_eq!(mount.as_deref(), Some(dir.join("sftp:host=host").as_path()));
                     break;
                 }
             }

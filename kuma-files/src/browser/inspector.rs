@@ -252,7 +252,9 @@ impl Browser {
             Some(entry)
                 if !entry.is_dir
                     && (icons::is_video(&entry.name) || icons::is_audio(&entry.name)) =>
-            entry,
+            {
+                entry
+            }
             _ => {
                 // not a media file under the cursor: nothing may paint
                 // from a stale slot, and a resting timer must learn
@@ -357,7 +359,12 @@ impl Browser {
     /// Swap the details pane's poster slot, releasing the old
     /// frame's atlas tile when the slot held one (ADR-0016: the img
     /// element never drops the tile it paints).
-    pub(super) fn replace_sel_video(&mut self, key: PathBuf, poster: VideoPoster, cx: &mut Context<Self>) {
+    pub(super) fn replace_sel_video(
+        &mut self,
+        key: PathBuf,
+        poster: VideoPoster,
+        cx: &mut Context<Self>,
+    ) {
         if let Some((_, old)) = self.sel_video.replace((key, poster))
             && let VideoPoster::Frame(old) = old
         {
@@ -370,10 +377,7 @@ impl Browser {
     /// render (one stat syscall while open). Docked right by default,
     /// or along the bottom edge when the user prefers landscape room.
     pub(super) fn inspector_panel(&self, bottom: bool, cx: &mut Context<Self>) -> Div {
-        let entry = self
-            .tab()
-            .cursor
-            .and_then(|ix| self.tab().entries.get(ix));
+        let entry = self.tab().cursor.and_then(|ix| self.tab().entries.get(ix));
         let meta = entry.and_then(|e| fs::symlink_metadata(&e.path).ok());
         let mode = meta.as_ref().map(|m| m.permissions().mode());
         let modified = meta.as_ref().and_then(|m| {
@@ -465,9 +469,11 @@ impl Browser {
                 .text_color(theme::text())
                 .font_family("monospace");
             match text.kind {
-                TextKind::Csv => mono.children(csv_lines(&text.lines).iter().map(|line| {
-                    preview_line(line.clone()).text_color(theme::text())
-                })),
+                TextKind::Csv => mono.children(
+                    csv_lines(&text.lines)
+                        .iter()
+                        .map(|line| preview_line(line.clone()).text_color(theme::text())),
+                ),
                 TextKind::Code => mono.children(
                     text.lines
                         .iter()
@@ -615,7 +621,9 @@ impl Browser {
                         .unwrap_or_default(),
                 )
             }),
-            entry.and_then(|e| self.video_len_label(&e)).map(|len| prop_row("length", len)),
+            entry
+                .and_then(|e| self.video_len_label(e))
+                .map(|len| prop_row("length", len)),
             entry.map(|_| prop_row("permissions", mode.map(mode_string).unwrap_or_default())),
         ]
         .into_iter()
@@ -637,7 +645,13 @@ impl Browser {
                 .bg(theme::sidebar())
                 .border_t_1()
                 .border_color(theme::border())
-                .child(preview_box.w(relative(0.3)).max_w(px(280.)).flex_none().h_full())
+                .child(
+                    preview_box
+                        .w(relative(0.3))
+                        .max_w(px(280.))
+                        .flex_none()
+                        .h_full(),
+                )
                 .child(
                     div()
                         .flex_1()

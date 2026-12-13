@@ -55,7 +55,11 @@ impl Tab {
     /// The tab the panel opens on. A pairing link was just followed, so
     /// it comes first. Then requests, which wait for an answer.
     fn opening(offered: bool, requests: bool) -> Tab {
-        if requests && !offered { Tab::Asks } else { Tab::Pair }
+        if requests && !offered {
+            Tab::Asks
+        } else {
+            Tab::Pair
+        }
     }
 
     fn title(self) -> &'static str {
@@ -113,19 +117,25 @@ enum VaultForm {
         field: usize,
     },
     /// The destroy card, opened by the dry run's answer.
-    DestroyConfirm { would: String },
+    DestroyConfirm {
+        would: String,
+    },
 }
 
 impl Drop for VaultForm {
     fn drop(&mut self) {
         use zeroize::Zeroize;
         match self {
-            VaultForm::Import { secret, passphrase, .. } => {
+            VaultForm::Import {
+                secret, passphrase, ..
+            } => {
                 secret.zeroize();
                 passphrase.zeroize();
             }
             VaultForm::Export {
-                passphrase, confirm, ..
+                passphrase,
+                confirm,
+                ..
             } => {
                 passphrase.zeroize();
                 confirm.zeroize();
@@ -443,24 +453,26 @@ impl Render for NostrSignerView {
             .gap_2()
             .w(px(48.))
             .flex_shrink_0()
-            .children([Tab::Asks, Tab::Apps, Tab::Log, Tab::Pair, Tab::Vault].map(|tab| {
-                let active = self.tab == tab;
-                let count = (tab == Tab::Asks && !prompts.is_empty()).then_some(prompts.len());
-                kit::rail_tab(
-                    format!("rail-{}", tab.key()),
-                    tab.icon(),
-                    tab.title(),
-                    active,
-                    count,
-                    cx.listener(move |this, _, _, cx| {
-                        this.tab = tab;
-                        if tab == Tab::Pair {
-                            this.check_clipboard(cx);
-                        }
-                        cx.notify();
-                    }),
-                )
-            }));
+            .children(
+                [Tab::Asks, Tab::Apps, Tab::Log, Tab::Pair, Tab::Vault].map(|tab| {
+                    let active = self.tab == tab;
+                    let count = (tab == Tab::Asks && !prompts.is_empty()).then_some(prompts.len());
+                    kit::rail_tab(
+                        format!("rail-{}", tab.key()),
+                        tab.icon(),
+                        tab.title(),
+                        active,
+                        count,
+                        cx.listener(move |this, _, _, cx| {
+                            this.tab = tab;
+                            if tab == Tab::Pair {
+                                this.check_clipboard(cx);
+                            }
+                            cx.notify();
+                        }),
+                    )
+                }),
+            );
 
         // ── the pane header: title, badge, the vault's lock state ───
         let unlocked = vault.as_ref().map(|vault| vault.unlocked);
@@ -668,9 +680,8 @@ impl NostrSignerView {
                 let lines = vec![passphrase.clone()];
                 let args = vec!["export".into(), "--output".into(), path.clone()];
                 self.form = VaultForm::None;
-                self.nostr.update(cx, |state, cx| {
-                    state.act_with_stdin(args, lines, cx)
-                });
+                self.nostr
+                    .update(cx, |state, cx| state.act_with_stdin(args, lines, cx));
             }
             // the destroy card confirms by button only: Enter is too
             // easy a way to cross an unrecoverable line
@@ -969,7 +980,11 @@ fn app_card(
                         .min_w_0()
                         .text_size(px(design::TEXT_BODY))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if revoked { crate::theme::current().text_dim } else { crate::theme::current().text }))
+                        .text_color(rgb(if revoked {
+                            crate::theme::current().text_dim
+                        } else {
+                            crate::theme::current().text
+                        }))
                         .truncate()
                         .child(nostr::display_name(app)),
                 )
@@ -1001,7 +1016,11 @@ fn app_card(
         .child(
             div()
                 .text_size(px(design::TEXT_SMALL))
-                .text_color(rgb(if revoked { crate::theme::URGENT } else { crate::theme::current().text_dim }))
+                .text_color(rgb(if revoked {
+                    crate::theme::URGENT
+                } else {
+                    crate::theme::current().text_dim
+                }))
                 .child(format!(
                     "{}{}",
                     if revoked { "revoked · " } else { "" },
@@ -1223,11 +1242,7 @@ fn app_detail(
     wrap_pane(pane)
 }
 
-fn log_pane(
-    entries: &[nostr::LogEntry],
-    apps: &[PairedApp],
-    twelve_hour: bool,
-) -> gpui::Div {
+fn log_pane(entries: &[nostr::LogEntry], apps: &[PairedApp], twelve_hour: bool) -> gpui::Div {
     if entries.is_empty() {
         return kit::empty_state(
             "icons/history.svg",
@@ -1337,10 +1352,15 @@ fn pair_pane(
                         .text_color(rgb(crate::theme::current().text))
                         .child("No identity yet."),
                 )
-                .child(div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
-                    "Generate a key or import one on the Vault tab; pairing waits on an \
+                .child(
+                    div()
+                        .text_size(px(design::TEXT_BODY))
+                        .text_color(rgb(crate::theme::current().text_dim))
+                        .child(
+                            "Generate a key or import one on the Vault tab; pairing waits on an \
                              identity.",
-                )),
+                        ),
+                ),
         );
     }
     if !vault.unlocked {
@@ -1356,10 +1376,15 @@ fn pair_pane(
                         .text_color(rgb(crate::theme::current().text))
                         .child("The bunker is locked."),
                 )
-                .child(div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
-                    "Unlock it on the Vault tab. The keyring is open in this session, so \
+                .child(
+                    div()
+                        .text_size(px(design::TEXT_BODY))
+                        .text_color(rgb(crate::theme::current().text_dim))
+                        .child(
+                            "Unlock it on the Vault tab. The keyring is open in this session, so \
                              it costs nothing, and the pairing URI comes with the unlock.",
-                )),
+                        ),
+                ),
         );
     }
     pair_ready(
@@ -1377,10 +1402,15 @@ fn pair_ready(
     let pane = div().flex().flex_col().gap_2p5();
     let pane = pane.children(offered_uri.clone().map(|uri| offer_card(uri, cx)));
     let pane = pane
-        .child(div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
-            "Copy a fresh URI into any NIP-46 app. It pairs one app once; the connect \
+        .child(
+            div()
+                .text_size(px(design::TEXT_BODY))
+                .text_color(rgb(crate::theme::current().text_dim))
+                .child(
+                    "Copy a fresh URI into any NIP-46 app. It pairs one app once; the connect \
                      burns it, so mint another for the next app.",
-        ))
+                ),
+        )
         .child(
             div()
                 .flex()
@@ -1405,10 +1435,15 @@ fn pair_ready(
                     }),
                 )),
         )
-        .child(div().text_size(px(design::TEXT_SMALL)).text_color(rgb(crate::theme::current().text_dim)).child(
-            "Rotation retires every outstanding URI at once; apps holding old copies \
+        .child(
+            div()
+                .text_size(px(design::TEXT_SMALL))
+                .text_color(rgb(crate::theme::current().text_dim))
+                .child(
+                    "Rotation retires every outstanding URI at once; apps holding old copies \
                      need a fresh one.",
-        ));
+                ),
+        );
     let pane = pane.children(inactivity.map(|remaining| {
         div()
             .text_size(px(design::TEXT_SMALL))
@@ -1485,10 +1520,13 @@ fn setup_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> 
                     .child("No identity yet."),
             )
             .child(
-                div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
-                    "Generate a fresh key, or import one you already hold: an nsec, a hex \
+                div()
+                    .text_size(px(design::TEXT_BODY))
+                    .text_color(rgb(crate::theme::current().text_dim))
+                    .child(
+                        "Generate a fresh key, or import one you already hold: an nsec, a hex \
                      key, a recovery phrase, or an ncryptsec file and its passphrase.",
-                ),
+                    ),
             )
             .child(
                 div()
@@ -1549,23 +1587,24 @@ fn locked_pane(
                     .child(format!("identity {}", nostr::short(npub)))
             }))
             .child(
-                div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
-                    "Signing, pairing and export all wait on the unlock. The keyring is open \
+                div()
+                    .text_size(px(design::TEXT_BODY))
+                    .text_color(rgb(crate::theme::current().text_dim))
+                    .child(
+                        "Signing, pairing and export all wait on the unlock. The keyring is open \
                      in this session, so it costs nothing.",
-                ),
+                    ),
             )
-            .child(
-                kit::button(
-                    "vault-unlock",
-                    "Unlock",
-                    Some("icons/shield-lock.svg"),
-                    ButtonVariant::Primary,
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.nostr
-                            .update(cx, |state, cx| state.act(vec!["unlock".into()], cx));
-                    }),
-                ),
-            ),
+            .child(kit::button(
+                "vault-unlock",
+                "Unlock",
+                Some("icons/shield-lock.svg"),
+                ButtonVariant::Primary,
+                cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.nostr
+                        .update(cx, |state, cx| state.act(vec!["unlock".into()], cx));
+                }),
+            )),
     )
 }
 
@@ -1628,18 +1667,16 @@ fn unlocked_pane(
                     switch.remaining_secs, switch.window_secs
                 ))
         }))
-        .child(
-            kit::button(
-                "vault-lock",
-                "Lock now",
-                Some("icons/lock.svg"),
-                ButtonVariant::Ghost,
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.nostr
-                        .update(cx, |state, cx| state.act(vec!["lock".into()], cx));
-                }),
-            ),
-        );
+        .child(kit::button(
+            "vault-lock",
+            "Lock now",
+            Some("icons/lock.svg"),
+            ButtonVariant::Ghost,
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.nostr
+                    .update(cx, |state, cx| state.act(vec!["lock".into()], cx));
+            }),
+        ));
 
     let backup = kit::card("vault-backup")
         .child(
@@ -1650,30 +1687,31 @@ fn unlocked_pane(
                 .child("Backup"),
         )
         .child(
-            div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
-                "Wrap the key under a passphrase you choose and write the ncryptsec file. \
+            div()
+                .text_size(px(design::TEXT_BODY))
+                .text_color(rgb(crate::theme::current().text_dim))
+                .child(
+                    "Wrap the key under a passphrase you choose and write the ncryptsec file. \
                  The file is created private and never overwritten; importing it back is \
                  the import road on any machine.",
-            ),
+                ),
         )
-        .child(
-            kit::button(
-                "vault-export-open",
-                "Export a backup",
-                Some("icons/download.svg"),
-                ButtonVariant::Primary,
-                cx.listener(|this, _: &ClickEvent, window, cx| {
-                    this.form = VaultForm::Export {
-                        passphrase: String::new(),
-                        confirm: String::new(),
-                        path: export_default_path(),
-                        field: 0,
-                    };
-                    this.focus_handle.focus(window, cx);
-                    cx.notify();
-                }),
-            ),
-        );
+        .child(kit::button(
+            "vault-export-open",
+            "Export a backup",
+            Some("icons/download.svg"),
+            ButtonVariant::Primary,
+            cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.form = VaultForm::Export {
+                    passphrase: String::new(),
+                    confirm: String::new(),
+                    path: export_default_path(),
+                    field: 0,
+                };
+                this.focus_handle.focus(window, cx);
+                cx.notify();
+            }),
+        ));
 
     let danger = kit::card("vault-danger")
         .child(
@@ -1684,22 +1722,23 @@ fn unlocked_pane(
                 .child("Danger zone"),
         )
         .child(
-            div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
-                "Delete the vault outright. The key is unrecoverable afterwards; the dry \
+            div()
+                .text_size(px(design::TEXT_BODY))
+                .text_color(rgb(crate::theme::current().text_dim))
+                .child(
+                    "Delete the vault outright. The key is unrecoverable afterwards; the dry \
                  run names the cost before anything is asked twice.",
-            ),
+                ),
         )
-        .child(
-            kit::button(
-                "vault-destroy-dry",
-                "Destroy the vault",
-                None,
-                ButtonVariant::Destructive,
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.dry_destroy(cx);
-                }),
-            ),
-        );
+        .child(kit::button(
+            "vault-destroy-dry",
+            "Destroy the vault",
+            None,
+            ButtonVariant::Destructive,
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.dry_destroy(cx);
+            }),
+        ));
 
     wrap_pane(
         div()
@@ -1756,7 +1795,9 @@ fn import_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
             div()
                 .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(crate::theme::current().text_dim))
-                .child("Tab moves between the fields; the secret rides stdin, never a command line."),
+                .child(
+                    "Tab moves between the fields; the secret rides stdin, never a command line.",
+                ),
         );
     card = card.child(
         div()
@@ -1850,67 +1891,75 @@ fn export_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
 /// The destroy card, opened by the dry run: the cost named in the
 /// daemon's own words, the way out (a backup) one click away, and the
 /// unrecoverable button last.
-fn destroy_confirm_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> gpui::Div {
+fn destroy_confirm_pane(
+    view: &mut NostrSignerView,
+    cx: &mut Context<NostrSignerView>,
+) -> gpui::Div {
     let VaultForm::DestroyConfirm { would } = &view.form else {
         unreachable!("the destroy pane renders the confirm card")
     };
     let would = would.clone();
-    wrap_pane(div().child(
-        kit::card("vault-destroy-confirm")
-            .child(
-                div()
-                    .text_size(px(design::TEXT_BODY))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(crate::theme::URGENT))
-                    .child("Destroy the vault?"),
-            )
-            .child(
-                div()
-                    .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(crate::theme::current().text))
-                    .child(would),
-            )
-            .child(
-                div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
-                    "The key is unrecoverable after this. Every paired app loses the \
+    wrap_pane(
+        div().child(
+            kit::card("vault-destroy-confirm")
+                .child(
+                    div()
+                        .text_size(px(design::TEXT_BODY))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(rgb(crate::theme::URGENT))
+                        .child("Destroy the vault?"),
+                )
+                .child(
+                    div()
+                        .text_size(px(design::TEXT_BODY))
+                        .text_color(rgb(crate::theme::current().text))
+                        .child(would),
+                )
+                .child(
+                    div()
+                        .text_size(px(design::TEXT_BODY))
+                        .text_color(rgb(crate::theme::current().text_dim))
+                        .child(
+                            "The key is unrecoverable after this. Every paired app loses the \
                      signer; nothing brings the identity back except a backup you made.",
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .gap_2()
+                        .child(kit::button(
+                            "vault-destroy-export",
+                            "Export a backup first",
+                            Some("icons/download.svg"),
+                            ButtonVariant::Ghost,
+                            cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.form = VaultForm::Export {
+                                    passphrase: String::new(),
+                                    confirm: String::new(),
+                                    path: export_default_path(),
+                                    field: 0,
+                                };
+                                this.focus_handle.focus(window, cx);
+                                cx.notify();
+                            }),
+                        ))
+                        .child(cancel_button(view, cx))
+                        .child(kit::button(
+                            "vault-destroy-yes",
+                            "Destroy for good",
+                            None,
+                            ButtonVariant::Destructive,
+                            cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.form = VaultForm::None;
+                                this.nostr.update(cx, |state, cx| {
+                                    state.act(vec!["destroy".into(), "--yes".into()], cx)
+                                });
+                            }),
+                        )),
                 ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .gap_2()
-                    .child(kit::button(
-                        "vault-destroy-export",
-                        "Export a backup first",
-                        Some("icons/download.svg"),
-                        ButtonVariant::Ghost,
-                        cx.listener(|this, _: &ClickEvent, window, cx| {
-                            this.form = VaultForm::Export {
-                                passphrase: String::new(),
-                                confirm: String::new(),
-                                path: export_default_path(),
-                                field: 0,
-                            };
-                            this.focus_handle.focus(window, cx);
-                            cx.notify();
-                        }),
-                    ))
-                    .child(cancel_button(view, cx))
-                    .child(kit::button(
-                        "vault-destroy-yes",
-                        "Destroy for good",
-                        None,
-                        ButtonVariant::Destructive,
-                        cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.form = VaultForm::None;
-                            this.nostr.update(cx, |state, cx| {
-                                state.act(vec!["destroy".into(), "--yes".into()], cx)
-                            });
-                        }),
-                    )),
-            ),
-    ))
+        ),
+    )
 }
 
 fn cancel_button(
@@ -1970,54 +2019,17 @@ fn vault_field(
             crate::theme::current().text
         }))
         .truncate()
-        .child(crate::typing::text(shown, selected && focused && !value.is_empty()))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_panel_opens_on_waiting_requests_or_else_on_pair() {
-        assert_eq!(Tab::opening(false, true), Tab::Asks);
-        assert_eq!(Tab::opening(false, false), Tab::Pair);
-        // a pairing link that was just opened
-        assert_eq!(Tab::opening(true, false), Tab::Pair);
-        assert_eq!(Tab::opening(true, true), Tab::Pair);
-    }
-
-    #[test]
-    fn an_import_pipes_one_line_per_answer_the_cli_reads() {
-        // the nsec road: one line. The ncryptsec road: the secret and
-        // the passphrase it was wrapped in, in that order, because the
-        // CLI's pipe reads answers by position.
-        assert_eq!(import_lines("nsec1abc", ""), vec!["nsec1abc"]);
-        assert_eq!(
-            import_lines("ncryptsec1abc", "lakeCreature"),
-            vec!["ncryptsec1abc", "lakeCreature"]
-        );
-        // a passphrase typed for a plain nsec is dropped, not sent:
-        // the daemon asks nothing on that road
-        assert_eq!(import_lines("nsec1abc", "ignored"), vec!["nsec1abc"]);
-    }
-
-    #[test]
-    fn the_export_path_is_datestamped_in_the_home() {
-        // datestamped so a rerun never lands on yesterday's file: the
-        // CLI refuses an existing target, and a refused backup should
-        // read as a feature, not a fault
-        let path = export_path_in("/var/home/martin");
-        assert!(path.starts_with("/var/home/martin/"));
-        assert!(path.ends_with(".ncryptsec"));
-        assert!(path.contains("kuma-nostr-"));
-    }
+        .child(crate::typing::text(
+            shown,
+            selected && focused && !value.is_empty(),
+        ))
 }
 
 fn mint_cli() -> Option<serde_json::Value> {
     // bounded like every other CLI read (nostr.rs's fetch_cli): a hung
     // vault daemon costs this task one wait, never forever
-    let output = kuma_platform::process::timed_output("kuma-nostr", &["bunker", "--json"], 15)
-        .ok()?;
+    let output =
+        kuma_platform::process::timed_output("kuma-nostr", &["bunker", "--json"], 15).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -2044,10 +2056,15 @@ fn offer_card(uri: String, cx: &mut Context<NostrSignerView>) -> gpui::Stateful<
                     None => "A client asked to pair".to_string(),
                 }),
         )
-        .child(div().text_size(px(design::TEXT_BODY)).text_color(rgb(crate::theme::current().text_dim)).child(
-            "Pairing it signs nothing until you answer its asks. Ignore throws the \
+        .child(
+            div()
+                .text_size(px(design::TEXT_BODY))
+                .text_color(rgb(crate::theme::current().text_dim))
+                .child(
+                    "Pairing it signs nothing until you answer its asks. Ignore throws the \
                      invite away.",
-        ))
+                ),
+        )
         .child(
             div()
                 .flex()
@@ -2115,4 +2132,44 @@ fn level_badge(level: &str) -> gpui::Div {
                 .text_color(rgb(color))
                 .child(level.to_string()),
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_panel_opens_on_waiting_requests_or_else_on_pair() {
+        assert_eq!(Tab::opening(false, true), Tab::Asks);
+        assert_eq!(Tab::opening(false, false), Tab::Pair);
+        // a pairing link that was just opened
+        assert_eq!(Tab::opening(true, false), Tab::Pair);
+        assert_eq!(Tab::opening(true, true), Tab::Pair);
+    }
+
+    #[test]
+    fn an_import_pipes_one_line_per_answer_the_cli_reads() {
+        // the nsec road: one line. The ncryptsec road: the secret and
+        // the passphrase it was wrapped in, in that order, because the
+        // CLI's pipe reads answers by position.
+        assert_eq!(import_lines("nsec1abc", ""), vec!["nsec1abc"]);
+        assert_eq!(
+            import_lines("ncryptsec1abc", "lakeCreature"),
+            vec!["ncryptsec1abc", "lakeCreature"]
+        );
+        // a passphrase typed for a plain nsec is dropped, not sent:
+        // the daemon asks nothing on that road
+        assert_eq!(import_lines("nsec1abc", "ignored"), vec!["nsec1abc"]);
+    }
+
+    #[test]
+    fn the_export_path_is_datestamped_in_the_home() {
+        // datestamped so a rerun never lands on yesterday's file: the
+        // CLI refuses an existing target, and a refused backup should
+        // read as a feature, not a fault
+        let path = export_path_in("/var/home/martin");
+        assert!(path.starts_with("/var/home/martin/"));
+        assert!(path.ends_with(".ncryptsec"));
+        assert!(path.contains("kuma-nostr-"));
+    }
 }

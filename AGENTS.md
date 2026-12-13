@@ -31,6 +31,13 @@ such as `test` and `check`, install nothing. To build without installing:
 
     KUMA_INSTALL=0 ./scripts/build.sh build --release
 
+Before committing, format the code and fix clippy's warnings. CI fails on either:
+
+    ./scripts/build.sh fmt
+    ./scripts/build.sh clippy --release --all-targets -- -D warnings
+
+Don't use `cargo fmt --all`, as it also formats the copy of gpui in `vendor/`. The few lints that are turned off are in `Cargo.toml`, under `workspace.lints`. `git blame` skips the commit that first formatted the code after `git config blame.ignoreRevsFile .git-blame-ignore-revs`.
+
 Do not build, check, or test on the host, and do not try to set up a
 toolchain there. There is no `cc`, and brew's gcc-16 cannot link
 (`rust-lld` cannot find the system's crti.o and glibc).
@@ -130,8 +137,9 @@ note when something changes.
 
 - **Scripts, workflows, and docs:** runs ShellCheck (errors only),
   actionlint, and the docs check.
-- **Build and test:** uses `build.sh` to build everything, run all the
-  tests, and check that Koguma builds without video. Then it runs the smoke
+- **Build and test:** uses `build.sh` to build everything, check the
+  formatting and clippy's warnings, run all the tests, and check that
+  Koguma builds without video. Then it runs the smoke
   tests for the shell and the terminal. It installs nothing.
 
 Runs on `main` save the build cache. Pull requests can use it but not

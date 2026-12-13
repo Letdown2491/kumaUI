@@ -70,16 +70,14 @@ pub enum WidgetIconSpec {
 /// The widget registry: the single declaration table. Adding a widget = a new
 /// entry here + a render arm in bar.rs (compiler-checked) + data in sysmon/niri.
 /// Every widget whose body is data can dress it three ways.
-pub const MODES_DATA: &[WidgetMode] =
-    &[WidgetMode::Icon, WidgetMode::IconText, WidgetMode::Text];
+pub const MODES_DATA: &[WidgetMode] = &[WidgetMode::Icon, WidgetMode::IconText, WidgetMode::Text];
 /// Count-bearing chips: the icon is the subject and the count is its
 /// shadow; the text alone ("5", "connected") is cryptic.
 pub const MODES_CHIP: &[WidgetMode] = &[WidgetMode::Icon, WidgetMode::IconText];
 /// Chips whose text is there only when it matters: nothing to choose.
 pub const MODES_COUNT: &[WidgetMode] = &[WidgetMode::IconText];
 /// The clock's dial: what it says, never how.
-pub const MODES_CLOCK: &[WidgetMode] =
-    &[WidgetMode::DateTime, WidgetMode::Time, WidgetMode::Date];
+pub const MODES_CLOCK: &[WidgetMode] = &[WidgetMode::DateTime, WidgetMode::Time, WidgetMode::Date];
 /// Widgets that render one way and know it: no dial, no pills.
 pub const MODES_NONE: &[WidgetMode] = &[];
 
@@ -653,8 +651,7 @@ impl NightLightConfig {
         if !scheduled {
             return (None, None);
         }
-        let have_window =
-            self.window_start.is_some() && self.window_end.is_some();
+        let have_window = self.window_start.is_some() && self.window_end.is_some();
         if have_window {
             (self.window_start.clone(), self.window_end.clone())
         } else {
@@ -742,8 +739,7 @@ pub fn kelvin_ramp(kelvin: u32, size: u16) -> Vec<[u16; 3]> {
     if kelvin >= 6500 {
         return (0..size)
             .map(|step| {
-                let level = (f64::from(step) / f64::from(size.saturating_sub(1)).max(1.)
-                    * 65535.)
+                let level = (f64::from(step) / f64::from(size.saturating_sub(1)).max(1.) * 65535.)
                     .round() as u16;
                 [level, level, level]
             })
@@ -853,6 +849,8 @@ pub struct Settings {
     #[serde(default)]
     pub dock: DockSettings,
     #[serde(default)]
+    pub launcher: LauncherSettings,
+    #[serde(default)]
     pub idle: IdleSettings,
     #[serde(default)]
     pub clock: ClockSettings,
@@ -864,6 +862,19 @@ pub struct Settings {
     /// version does not know (#201).
     #[serde(skip)]
     loaded: Loaded,
+}
+
+/// What the launcher's search covers besides apps.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LauncherSettings {
+    pub settings: bool,
+}
+
+impl Default for LauncherSettings {
+    fn default() -> Self {
+        Self { settings: true }
+    }
 }
 
 /// How the shell shows times. They are always stored in 24-hour form.
@@ -1216,7 +1227,12 @@ fn paths_to_ids(paths: &[String]) -> Vec<String> {
 fn default_pins(installed: impl Fn(&str) -> bool) -> Vec<String> {
     let kinds: [&[&str]; 3] = [
         &["kuma-term", "kitty", "org.wezfurlong.wezterm"],
-        &["app.zen_browser.zen", "firefox", "org.chromium.Chromium", "chromium"],
+        &[
+            "app.zen_browser.zen",
+            "firefox",
+            "org.chromium.Chromium",
+            "chromium",
+        ],
         &["kuma-files"],
     ];
     kinds
@@ -1238,7 +1254,9 @@ where
     match T::deserialize(value.clone()) {
         Ok(known) => Ok(known),
         Err(err) => {
-            log::warn!("config: {value} is not a choice this version knows, using the default: {err}");
+            log::warn!(
+                "config: {value} is not a choice this version knows, using the default: {err}"
+            );
             Ok(T::default())
         }
     }
@@ -1277,7 +1295,10 @@ fn merge_changes(file: &toml::Table, understood: &toml::Table, now: &toml::Table
                     Some(Value::Table(inner)) => inner.clone(),
                     _ => toml::Table::new(),
                 };
-                merged.insert(key.clone(), Value::Table(merge_changes(&inner, before, after)));
+                merged.insert(
+                    key.clone(),
+                    Value::Table(merge_changes(&inner, before, after)),
+                );
             }
             (_, Some(after)) => {
                 merged.insert(key.clone(), after.clone());
@@ -1345,6 +1366,7 @@ impl Default for Settings {
             night_light: NightLightConfig::default(),
             notifications: NotificationSettings::default(),
             dock: DockSettings::default(),
+            launcher: LauncherSettings::default(),
             idle: IdleSettings::default(),
             clock: ClockSettings::default(),
             sysinfo: SysInfoSettings::default(),
@@ -1479,10 +1501,10 @@ impl Settings {
             .chain(&self.bar.center)
             .chain(&self.bar.right)
         {
-            if let Some(kind) = config.kind.builtin() {
-                if !kinds.contains(&kind) {
-                    kinds.push(kind);
-                }
+            if let Some(kind) = config.kind.builtin()
+                && !kinds.contains(&kind)
+            {
+                kinds.push(kind);
             }
         }
         kinds
@@ -1669,10 +1691,7 @@ impl Settings {
             WidgetRef::Builtin(builtin) => builtin.default_mode(),
             WidgetRef::Custom(_) => WidgetMode::default(),
         };
-        self.widgets_mut(section).push(WidgetConfig {
-            kind,
-            mode,
-        });
+        self.widgets_mut(section).push(WidgetConfig { kind, mode });
         true
     }
 
@@ -1697,10 +1716,11 @@ impl Settings {
         let mut changed = false;
         for section in SECTIONS {
             let before = self.widgets(section).len();
-            self.widgets_mut(section).retain(|placement| match &placement.kind {
-                WidgetRef::Custom(id) => alive.contains(id),
-                WidgetRef::Builtin(_) => true,
-            });
+            self.widgets_mut(section)
+                .retain(|placement| match &placement.kind {
+                    WidgetRef::Custom(id) => alive.contains(id),
+                    WidgetRef::Builtin(_) => true,
+                });
             changed |= self.widgets(section).len() != before;
         }
         changed
@@ -1746,6 +1766,11 @@ impl Settings {
 
     pub fn toggle_quick_settings(&mut self, cx: &mut Context<Self>) {
         self.bar.quick_settings = !self.bar.quick_settings;
+        self.commit(cx);
+    }
+
+    pub fn toggle_search_settings(&mut self, cx: &mut Context<Self>) {
+        self.launcher.settings = !self.launcher.settings;
         self.commit(cx);
     }
 
@@ -1861,14 +1886,13 @@ impl Settings {
         let path = self.background.current_path();
         let flavor = self.theme.flavor;
         cx.spawn(async move |this, cx| {
-        let derived = cx
-            .background_executor()
-            .spawn(async move {
-                crate::imaging::decode_sampled(&path).map(|sample| {
-                    crate::palette::palette(&sample, flavor)
+            let derived = cx
+                .background_executor()
+                .spawn(async move {
+                    crate::imaging::decode_sampled(&path)
+                        .map(|sample| crate::palette::palette(&sample, flavor))
                 })
-            })
-            .await;
+                .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some(theme) = derived {
                     crate::theme::set_current(theme);
@@ -2030,20 +2054,19 @@ impl Settings {
     }
 
     pub fn dock_unpin(&mut self, id: &str, shown: &[String], cx: &mut Context<Self>) {
-        if self.dock.edit_pins(shown, |pins| pins.retain(|pin| !pin.eq_ignore_ascii_case(id))) {
+        if self.dock.edit_pins(shown, |pins| {
+            pins.retain(|pin| !pin.eq_ignore_ascii_case(id))
+        }) {
             self.commit(cx);
         }
     }
 
     /// Put an app at a place among the pins, pinning it if it is not.
-    pub fn dock_place(
-        &mut self,
-        id: &str,
-        place: usize,
-        shown: &[String],
-        cx: &mut Context<Self>,
-    ) {
-        if self.dock.edit_pins(shown, |pins| place_pin(pins, id, place)) {
+    pub fn dock_place(&mut self, id: &str, place: usize, shown: &[String], cx: &mut Context<Self>) {
+        if self
+            .dock
+            .edit_pins(shown, |pins| place_pin(pins, id, place))
+        {
             self.commit(cx);
         }
     }
@@ -2063,7 +2086,11 @@ mod tests {
         assert_eq!(settings.bar.width, BarWidth::default());
         assert_eq!(settings.dock.size, DockSize::default());
         assert!(settings.dock.enabled);
-        assert!(WidgetKind::Clock.modes().contains(&settings.bar.left[0].mode));
+        assert!(
+            WidgetKind::Clock
+                .modes()
+                .contains(&settings.bar.left[0].mode)
+        );
     }
 
     fn saved(settings: &Settings) -> toml::Table {
@@ -2111,7 +2138,11 @@ mod tests {
         let saved = saved(&settings);
         let left = saved["bar"]["left"].as_array().unwrap();
         assert_eq!(left.len(), 2);
-        assert_ne!(left[0]["mode"].as_str(), Some("sideways"), "the list is this version's now");
+        assert_ne!(
+            left[0]["mode"].as_str(),
+            Some("sideways"),
+            "the list is this version's now"
+        );
     }
 
     #[test]
@@ -2124,13 +2155,19 @@ mod tests {
     #[test]
     fn a_first_save_writes_every_setting() {
         let settings = Settings::default();
-        let everything: toml::Table = toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
+        let everything: toml::Table =
+            toml::from_str(&toml::to_string_pretty(&settings).unwrap()).unwrap();
         assert_eq!(saved(&settings), everything);
     }
 
     #[test]
     fn the_dock_is_never_left_without_a_screen() {
-        let names = |names: &[&str]| names.iter().map(|name| name.to_string()).collect::<Vec<_>>();
+        let names = |names: &[&str]| {
+            names
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
         let both = names(&["eDP-1", "DP-1"]);
         let mut dock = DockSettings::default();
         assert!(dock.shows_on("eDP-1", &both));
@@ -2155,7 +2192,11 @@ mod tests {
     fn placed_builtin_kinds_dedupe_across_sections() {
         // a bar with none of the sysmon-fed widgets
         let mut settings = Settings::default();
-        for section in [&mut settings.bar.left, &mut settings.bar.center, &mut settings.bar.right] {
+        for section in [
+            &mut settings.bar.left,
+            &mut settings.bar.center,
+            &mut settings.bar.right,
+        ] {
             section.retain(|config| {
                 !matches!(
                     config.kind,
@@ -2213,8 +2254,7 @@ mod tests {
     #[test]
     fn an_unreadable_config_backs_up_beside_itself() {
         // no tempfile dependency, so the tests build their own path
-        let dir =
-            std::env::temp_dir().join(format!("kuma-config-backup-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("kuma-config-backup-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("config.toml");
 
@@ -2256,8 +2296,7 @@ mod tests {
         assert_eq!(settings.theme.flavor, crate::palette::Flavor::Faithful);
 
         // the choice survives the write-read loop, lowercase in the file
-        let settings: Settings =
-            toml::from_str("[theme]\nflavor = \"vibrant\"\n").unwrap();
+        let settings: Settings = toml::from_str("[theme]\nflavor = \"vibrant\"\n").unwrap();
         assert_eq!(settings.theme.flavor, crate::palette::Flavor::Vibrant);
         let text = toml::to_string_pretty(&settings).unwrap();
         assert!(text.contains("vibrant"));
@@ -2329,7 +2368,10 @@ mod tests {
     #[test]
     fn times_show_as_the_clock_setting_asks() {
         let both = |hour, minute| {
-            (format_time(hour, minute, false), format_time(hour, minute, true))
+            (
+                format_time(hour, minute, false),
+                format_time(hour, minute, true),
+            )
         };
         assert_eq!(both(0, 5), ("00:05".into(), "12:05 AM".into()));
         assert_eq!(both(9, 0), ("09:00".into(), "9:00 AM".into()));
@@ -2355,8 +2397,14 @@ mod tests {
         // left: [Apps, Workspaces, ...]; center: [Clock]
         assert!(settings.move_widget_impl(Section::Left, 0, Section::Center, 0));
         assert_eq!(settings.widgets(Section::Left).len(), 1);
-        assert_eq!(settings.widgets(Section::Left)[0].kind, WidgetRef::Builtin(WidgetKind::Workspaces));
-        assert_eq!(settings.widgets(Section::Center)[0].kind, WidgetRef::Builtin(WidgetKind::Apps));
+        assert_eq!(
+            settings.widgets(Section::Left)[0].kind,
+            WidgetRef::Builtin(WidgetKind::Workspaces)
+        );
+        assert_eq!(
+            settings.widgets(Section::Center)[0].kind,
+            WidgetRef::Builtin(WidgetKind::Apps)
+        );
 
         // within a section: dropping two chips down moves past one;
         // dropping on the immediately next chip would be a no-op
@@ -2366,7 +2414,10 @@ mod tests {
             settings.widgets(Section::Right)[0].kind,
             WidgetRef::Builtin(WidgetKind::Notifications)
         );
-        assert_eq!(settings.widgets(Section::Right)[1].kind, WidgetRef::Builtin(WidgetKind::Tray));
+        assert_eq!(
+            settings.widgets(Section::Right)[1].kind,
+            WidgetRef::Builtin(WidgetKind::Tray)
+        );
 
         // out-of-bounds source does nothing
         assert!(!settings.move_widget_impl(Section::Left, 5, Section::Right, 0));
@@ -2380,7 +2431,10 @@ mod tests {
         assert!(!settings.move_widget_impl(Section::Right, 1, Section::Right, 2));
         // a real same-section move still works
         assert!(settings.move_widget_impl(Section::Right, 0, Section::Right, 3));
-        assert_eq!(settings.widgets(Section::Right)[2].kind, WidgetRef::Builtin(WidgetKind::Tray));
+        assert_eq!(
+            settings.widgets(Section::Right)[2].kind,
+            WidgetRef::Builtin(WidgetKind::Tray)
+        );
     }
 
     #[test]
@@ -2477,9 +2531,13 @@ kind = \"volume\"
         assert_eq!(settings.widgets(Section::Right)[1].mode, WidgetMode::Icon);
 
         // the icon alone used to hide these counts
-        settings.widgets_mut(Section::Right)[1].kind = WidgetRef::Builtin(WidgetKind::Notifications);
+        settings.widgets_mut(Section::Right)[1].kind =
+            WidgetRef::Builtin(WidgetKind::Notifications);
         settings.clamp_modes();
-        assert_eq!(settings.widgets(Section::Right)[1].mode, WidgetMode::IconText);
+        assert_eq!(
+            settings.widgets(Section::Right)[1].mode,
+            WidgetMode::IconText
+        );
     }
 
     #[test]
@@ -2518,8 +2576,7 @@ kind = \"nostr\"
         // a user-made widget may not take a built-in's name (the widget
         // registry rejects the stem), so a ref that parses as a built-in
         // always is one: the custom variant never wins the parse
-        let settings: Settings =
-            toml::from_str("[[bar.right]]\nkind = \"volume\"\n").unwrap();
+        let settings: Settings = toml::from_str("[[bar.right]]\nkind = \"volume\"\n").unwrap();
         assert_eq!(
             settings.widgets(Section::Right)[0].kind,
             WidgetRef::Builtin(WidgetKind::Volume)
@@ -2589,7 +2646,9 @@ kind = \"nostr\"
                 "/usr/share/applications/Kuma-Term.desktop",
             ]"#,
         );
-        let ids = ["app.zen_browser.zen", "gone", "kuma-term"].map(String::from).to_vec();
+        let ids = ["app.zen_browser.zen", "gone", "kuma-term"]
+            .map(String::from)
+            .to_vec();
         assert_eq!(dock.pins, Some(ids));
         // saved under the new key only, and read back the same
         let text = toml::to_string(&dock).unwrap();
@@ -2605,10 +2664,16 @@ kind = \"nostr\"
         // an old empty list on a dock in use was emptied
         assert_eq!(read_dock("enabled = true\npinned = []").pins, Some(vec![]));
         // a list emptied since stays empty, with the dock off too
-        let dock = DockSettings { pins: Some(vec![]), ..DockSettings::default() };
+        let dock = DockSettings {
+            pins: Some(vec![]),
+            ..DockSettings::default()
+        };
         assert_eq!(read_dock(&toml::to_string(&dock).unwrap()), dock);
         // and an automatic one stays automatic
-        let dock = DockSettings { enabled: true, ..DockSettings::default() };
+        let dock = DockSettings {
+            enabled: true,
+            ..DockSettings::default()
+        };
         assert_eq!(read_dock(&toml::to_string(&dock).unwrap()), dock);
     }
 
@@ -2616,13 +2681,19 @@ kind = \"nostr\"
     fn default_pins_follow_what_is_installed_until_the_first_edit() {
         let apps = |ids: &[&str]| -> Vec<AppEntry> {
             ids.iter()
-                .map(|id| AppEntry { id: id.to_string(), ..AppEntry::default() })
+                .map(|id| AppEntry {
+                    id: id.to_string(),
+                    ..AppEntry::default()
+                })
                 .collect()
         };
         let mut dock = DockSettings::default();
         assert!(dock.shown_pins(&[]).is_empty());
         let first = apps(&["kuma-files", "firefox", "kuma-term"]);
-        assert_eq!(dock.shown_pins(&first), ["kuma-term", "firefox", "kuma-files"]);
+        assert_eq!(
+            dock.shown_pins(&first),
+            ["kuma-term", "firefox", "kuma-files"]
+        );
         // Zen arrives later, and takes the browser's place
         let later = apps(&["kuma-files", "firefox", "kuma-term", "app.zen_browser.zen"]);
         let shown = dock.shown_pins(&later);
@@ -2812,10 +2883,7 @@ kind = \"nostr\"
         assert_eq!(end.as_deref(), Some("06:00"));
 
         // Always is the empty window, whatever was stored
-        assert_eq!(
-            config.resolve_scheduled_window(false),
-            (None, None)
-        );
+        assert_eq!(config.resolve_scheduled_window(false), (None, None));
         config.window_start = None;
         config.window_end = None;
         assert!(config.active_now((15, 0)));

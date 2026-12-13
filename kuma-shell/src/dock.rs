@@ -8,8 +8,8 @@ use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext, Bounds, Context, Div, DisplayId, Entity, ImageSource, Render,
-    Window, WindowHandle, WindowOptions, div, img,
+    App, AppContext, Bounds, Context, DisplayId, Div, Entity, ImageSource, Render, Window,
+    WindowHandle, WindowOptions, div, img,
     layer_shell::{Anchor, Layer},
     point,
     prelude::*,
@@ -23,9 +23,9 @@ use crate::launcher::{
 };
 use crate::panel_kit as kit;
 use crate::scroll::{ScrollSteps, Swipe};
-use crate::surfaces::display_key;
 use crate::session::{SessionState, SessionWindow};
 use crate::settings::{DockPosition, DockSize, Settings, pin_index};
+use crate::surfaces::display_key;
 
 /// Dock icons decode at twice the painted size for hidpi screens.
 pub fn icon_pixels(size: DockSize) -> u32 {
@@ -155,7 +155,9 @@ fn cycle_target(
     let first = windows.first().copied()?;
     let position = |id: Option<u64>| windows.iter().position(|&window| Some(window) == id);
     Some(match position(focused) {
-        Some(at) => windows[(at as i64 + i64::from(steps)).rem_euclid(windows.len() as i64) as usize],
+        Some(at) => {
+            windows[(at as i64 + i64::from(steps)).rem_euclid(windows.len() as i64) as usize]
+        }
         None => position(recent).map_or(first, |at| windows[at]),
     })
 }
@@ -207,11 +209,7 @@ pub fn dock_entries(
             .filter(|app_id| !app_id.is_empty())
             .and_then(|app_id| match_app(apps, app_id));
         let (key, label, app) = match matched {
-            Some(app) => (
-                app.id.clone(),
-                app.name.clone(),
-                Some(app.clone()),
-            ),
+            Some(app) => (app.id.clone(), app.name.clone(), Some(app.clone())),
             None => {
                 let app_id = window
                     .app_id
@@ -270,8 +268,14 @@ fn find_by_id<'a>(apps: &'a [AppEntry], id: &str) -> Option<&'a AppEntry> {
 /// entry says its windows use, and the name as the last resort.
 pub(crate) fn match_app<'a>(apps: &'a [AppEntry], app_id: &str) -> Option<&'a AppEntry> {
     find_by_id(apps, app_id)
-        .or_else(|| apps.iter().find(|app| app.wm_class.eq_ignore_ascii_case(app_id)))
-        .or_else(|| apps.iter().find(|app| app.name.eq_ignore_ascii_case(app_id)))
+        .or_else(|| {
+            apps.iter()
+                .find(|app| app.wm_class.eq_ignore_ascii_case(app_id))
+        })
+        .or_else(|| {
+            apps.iter()
+                .find(|app| app.name.eq_ignore_ascii_case(app_id))
+        })
 }
 
 /// Whether some window's app_id matches no desktop entry: the signature of
@@ -374,10 +378,11 @@ impl DockHost {
         for (name, window) in std::mem::take(&mut self.windows) {
             let alive = window.update(cx, |_, _, _| {}).is_ok();
             let gone = !displays.iter().any(|(key, _)| *key == name);
-            if alive && gone {
-                if let Err(err) = window.update(cx, |_, window, _| window.remove_window()) {
-                    log::error!("closing the dock window on {name} failed: {err:#}");
-                }
+            if alive
+                && gone
+                && let Err(err) = window.update(cx, |_, window, _| window.remove_window())
+            {
+                log::error!("closing the dock window on {name} failed: {err:#}");
             }
             if alive && !gone {
                 live.insert(name, window);
@@ -465,7 +470,7 @@ pub fn ensure(
     else {
         return;
     };
-    let _ = host.update(cx, |host, cx| {
+    host.update(cx, |host, cx| {
         host.close_on(new_bars, cx);
         host.sync(niri, settings, cx)
     });
@@ -529,8 +534,7 @@ pub struct DockView {
 pub fn decode_icons(keys: Vec<(String, String)>, pixels: u32) -> Vec<(String, Option<IconImage>)> {
     keys.into_iter()
         .map(|(id, icon)| {
-            let icon = crate::imaging::resolve(&icon, pixels)
-                .map(|shared| shared.clone_shared());
+            let icon = crate::imaging::resolve(&icon, pixels).map(|shared| shared.clone_shared());
             (id, icon)
         })
         .collect()
@@ -548,7 +552,8 @@ impl DockView {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         // before the first scan, so it can't miss an install
         let changes = crate::app_watch::changes(cx);
-        cx.observe(&changes, |this, _, cx| this.scan_apps(cx)).detach();
+        cx.observe(&changes, |this, _, cx| this.scan_apps(cx))
+            .detach();
 
         let pixels = icon_pixels(shape.size);
         // the desktop scan is a readdir over several trees plus a read
@@ -568,7 +573,9 @@ impl DockView {
             }) else {
                 return;
             };
-            let decoded = cx.background_spawn(async move { decode_icons(icon_keys, pixels) }).await;
+            let decoded = cx
+                .background_spawn(async move { decode_icons(icon_keys, pixels) })
+                .await;
             for (id, icon) in decoded {
                 let _ = this.update(cx, |this, _| {
                     this.icons.insert(id, icon);
@@ -647,14 +654,13 @@ impl DockView {
                 .iter()
                 .map(|app| (app.id.clone(), app.icon.clone()))
                 .collect();
-            let decoded = cx.background_spawn(async move { decode_icons(keys, pixels) }).await;
+            let decoded = cx
+                .background_spawn(async move { decode_icons(keys, pixels) })
+                .await;
             let _ = this.update(cx, |this, cx| {
-                let live: std::collections::HashSet<&str> = apps
-                    .iter()
-                    .map(|app| app.id.as_str())
-                    .collect();
-                this.icons
-                    .retain(|key, _| live.contains(key.as_str()));
+                let live: std::collections::HashSet<&str> =
+                    apps.iter().map(|app| app.id.as_str()).collect();
+                this.icons.retain(|key, _| live.contains(key.as_str()));
                 for (id, icon) in decoded {
                     this.icons.insert(id, icon);
                 }
@@ -683,7 +689,12 @@ impl Render for DockView {
         let launcher = settings.dock.launcher;
 
         let mut entries = if self.scanned {
-            dock_entries(&self.apps, &on_workspace(&windows, workspace), focused, &pinned)
+            dock_entries(
+                &self.apps,
+                &on_workspace(&windows, workspace),
+                focused,
+                &pinned,
+            )
         } else {
             Vec::new()
         };
@@ -710,8 +721,7 @@ impl Render for DockView {
         // after a few fruitless rounds for an unchanged unmatched set:
         // without the cap, one bare-terminal window costs a full
         // applications-dir walk every 5 seconds for the session's life
-        let unmatched =
-            unmatched_app_ids(&self.apps, windows.iter().map(|w| w.app_id.as_deref()));
+        let unmatched = unmatched_app_ids(&self.apps, windows.iter().map(|w| w.app_id.as_deref()));
         if unmatched != self.last_unmatched {
             self.fruitless_scans = 0;
             self.last_unmatched = unmatched.clone();
@@ -732,7 +742,11 @@ impl Render for DockView {
         let shape = self.shape;
         let horizontal = shape.position.is_horizontal();
         let viewport = window.viewport_size();
-        let edge = f32::from(if horizontal { viewport.width } else { viewport.height });
+        let edge = f32::from(if horizontal {
+            viewport.width
+        } else {
+            viewport.height
+        });
         let layout = Layout::new(shape.size, launcher, pins, running, edge);
         self.scrolled = self.scrolled.clamp(0., layout.overflow());
         // the card, and the space between it and the screen edge
@@ -740,7 +754,11 @@ impl Render for DockView {
         let showing = self.showing;
         if self.applied != Some((layout, showing)) && edge > 0. {
             // the rest of the surface is clear, and passes clicks through
-            let across = f32::from(if horizontal { viewport.height } else { viewport.width });
+            let across = f32::from(if horizontal {
+                viewport.height
+            } else {
+                viewport.width
+            });
             let region = |start: f32, length: f32, depth: f32| {
                 let near = match shape.position {
                     DockPosition::Top | DockPosition::Left => 0.,
@@ -768,7 +786,9 @@ impl Render for DockView {
                 regions.push(region(0., edge, EDGE));
             }
             window.set_input_region(Some(&regions));
-            let resized = self.applied.is_none_or(|(applied, _)| applied.size != layout.size);
+            let resized = self
+                .applied
+                .is_none_or(|(applied, _)| applied.size != layout.size);
             if resized && !shape.auto_hide {
                 window.set_exclusive_zone(px(depth));
             }
@@ -822,9 +842,18 @@ impl Render for DockView {
             }
         };
         if let Some(at) = layout.divider() {
-            items.push(bar(at, DIVIDER, 32.).bg(rgb(theme.divider)).into_any_element());
+            items.push(
+                bar(at, DIVIDER, 32.)
+                    .bg(rgb(theme.divider))
+                    .into_any_element(),
+            );
         }
-        if let Some(DragState { spot: Spot::Place(place), key, .. }) = &self.drag {
+        if let Some(DragState {
+            spot: Spot::Place(place),
+            key,
+            ..
+        }) = &self.drag
+        {
             // the gaps beside a pin are where it already is
             let from = pin_index(&pinned, key);
             if from.is_none_or(|from| *place != from && *place != from + 1) {
@@ -843,7 +872,13 @@ impl Render for DockView {
         // where there is more to scroll to, the end fades into the card
         for (more, first, at, from, to) in [
             (scrolled > 0., true, 0., 1., 0.),
-            (scrolled < layout.overflow(), false, layout.length - FADE, 0., 1.),
+            (
+                scrolled < layout.overflow(),
+                false,
+                layout.length - FADE,
+                0.,
+                1.,
+            ),
         ] {
             if !more {
                 continue;
@@ -856,18 +891,10 @@ impl Render for DockView {
                     (false, true) => el.rounded_t(radius),
                     (false, false) => el.rounded_b(radius),
                 },
-                (DockPosition::Bottom, true) | (DockPosition::Right, true) => {
-                    el.rounded_tl(radius)
-                }
-                (DockPosition::Bottom, false) | (DockPosition::Left, true) => {
-                    el.rounded_tr(radius)
-                }
-                (DockPosition::Top, true) | (DockPosition::Right, false) => {
-                    el.rounded_bl(radius)
-                }
-                (DockPosition::Top, false) | (DockPosition::Left, false) => {
-                    el.rounded_br(radius)
-                }
+                (DockPosition::Bottom, true) | (DockPosition::Right, true) => el.rounded_tl(radius),
+                (DockPosition::Bottom, false) | (DockPosition::Left, true) => el.rounded_tr(radius),
+                (DockPosition::Top, true) | (DockPosition::Right, false) => el.rounded_bl(radius),
+                (DockPosition::Top, false) | (DockPosition::Left, false) => el.rounded_br(radius),
             };
             let shade = |amount| gpui::Hsla::from(rgba(theme.panel_bg)).opacity(amount);
             let fade = along(div().absolute(), horizontal, at);
@@ -920,7 +947,11 @@ impl Render for DockView {
                 .flex()
                 .items_center()
                 .h(px(DRAG_LABEL_HEIGHT))
-                .max_w(px(if horizontal { edge } else { shape.room() - 2. * design::SPACE_SM }))
+                .max_w(px(if horizontal {
+                    edge
+                } else {
+                    shape.room() - 2. * design::SPACE_SM
+                }))
                 .px(px(design::SPACE_MD))
                 .rounded(px(design::RADIUS_CONTROL))
                 .bg(rgb(theme.panel_bg >> 8))
@@ -954,44 +985,44 @@ impl Render for DockView {
             )
             .when(showing, |el| {
                 el.child(round(card).bg(rgba(theme.panel_bg))).child(
-                reach
-                    // an app's own menu stops here
-                    .on_aux_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
-                        if !event.is_right_click() {
-                            return;
-                        }
-                        let at = event.position();
-                        open_dock_menu(
-                            DockMenuContext::dock(),
-                            &this.output,
-                            f32::from(at.x),
-                            f32::from(at.y),
-                            shape.position,
-                            depth,
-                            (layout.offset, layout.length),
-                            cx,
-                        );
-                        this.menu_open = true;
-                        cx.notify();
-                    }))
-                    .when(layout.overflow() > 0., |el| {
-                        el.on_scroll(cx.listener(
-                            move |this, event: &gpui::ScrollEvent, _, cx| {
-                                let delta = event.delta.pixel_delta(px(layout.size.cell()));
-                                // a wheel only goes one way, so it moves a
-                                // dock on any edge
-                                let moved = if delta.x.abs() > delta.y.abs() {
-                                    delta.x
-                                } else {
-                                    delta.y
-                                };
-                                let to = this.scrolled - f32::from(moved);
-                                this.scrolled = to.clamp(0., layout.overflow());
-                                cx.notify();
-                            },
-                        ))
-                    })
-                    .children(items),
+                    reach
+                        // an app's own menu stops here
+                        .on_aux_click(cx.listener(move |this, event: &gpui::ClickEvent, _, cx| {
+                            if !event.is_right_click() {
+                                return;
+                            }
+                            let at = event.position();
+                            open_dock_menu(
+                                DockMenuContext::dock(),
+                                &this.output,
+                                f32::from(at.x),
+                                f32::from(at.y),
+                                shape.position,
+                                depth,
+                                (layout.offset, layout.length),
+                                cx,
+                            );
+                            this.menu_open = true;
+                            cx.notify();
+                        }))
+                        .when(layout.overflow() > 0., |el| {
+                            el.on_scroll(cx.listener(
+                                move |this, event: &gpui::ScrollEvent, _, cx| {
+                                    let delta = event.delta.pixel_delta(px(layout.size.cell()));
+                                    // a wheel only goes one way, so it moves a
+                                    // dock on any edge
+                                    let moved = if delta.x.abs() > delta.y.abs() {
+                                        delta.x
+                                    } else {
+                                        delta.y
+                                    };
+                                    let to = this.scrolled - f32::from(moved);
+                                    this.scrolled = to.clamp(0., layout.overflow());
+                                    cx.notify();
+                                },
+                            ))
+                        })
+                        .children(items),
                 )
             })
             .children(label)
@@ -1003,7 +1034,11 @@ const DRAG_LABEL_HEIGHT: f32 = 32.;
 
 /// Place an element along the dock's edge.
 fn along<E: Styled>(el: E, horizontal: bool, at: f32) -> E {
-    if horizontal { el.left(px(at)) } else { el.top(px(at)) }
+    if horizontal {
+        el.left(px(at))
+    } else {
+        el.top(px(at))
+    }
 }
 
 /// Place an element this far from the dock's edge.
@@ -1161,14 +1196,22 @@ enum MenuAct {
 #[derive(Clone, Debug, PartialEq)]
 enum MenuItem {
     Divider,
-    Row { label: String, current: bool, act: MenuAct },
+    Row {
+        label: String,
+        current: bool,
+        act: MenuAct,
+    },
 }
 
 /// A dock menu's rows: the open windows, what the app can open, then
 /// what changes the dock or closes windows. `windows` is each open
 /// window's ID and title.
 fn menu_items(context: &DockMenuContext, windows: &[(u64, String)]) -> Vec<MenuItem> {
-    let row = |label: &str, act| MenuItem::Row { label: label.to_string(), current: false, act };
+    let row = |label: &str, act| MenuItem::Row {
+        label: label.to_string(),
+        current: false,
+        act,
+    };
     if context.key == LAUNCHER_KEY {
         return vec![row("Dock settings", MenuAct::DockSettings)];
     }
@@ -1244,7 +1287,13 @@ impl DockMenuView {
     ) -> Self {
         // titles change and windows close while it is open
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        Self { settings, session, context, height: geometry.height, geometry }
+        Self {
+            settings,
+            session,
+            context,
+            height: geometry.height,
+            geometry,
+        }
     }
 
     fn act(&self, act: &MenuAct, cx: &mut App) {
@@ -1319,7 +1368,11 @@ impl Render for DockMenuView {
         let mut text = kit::text_width(&title, design::TEXT_SMALL, window);
         for item in &items {
             if let MenuItem::Row { label, current, .. } = item {
-                let mark = if *current { CURRENT_MARK + design::SPACE_SM } else { 0. };
+                let mark = if *current {
+                    CURRENT_MARK + design::SPACE_SM
+                } else {
+                    0.
+                };
                 text = text.max(kit::text_width(label, design::TEXT_BODY, window) + mark);
             }
         }
@@ -1328,27 +1381,33 @@ impl Render for DockMenuView {
         let coves = 2. * self.geometry.cove;
         let horizontal = self.settings.read(cx).dock.position.is_horizontal();
         self.geometry.width = if horizontal { body + coves } else { body };
-        self.geometry.height = if horizontal { self.height } else { self.height + coves };
+        self.geometry.height = if horizontal {
+            self.height
+        } else {
+            self.height + coves
+        };
 
         let rows: Vec<gpui::AnyElement> = items
             .into_iter()
             .enumerate()
             .map(|(index, item)| match item {
                 MenuItem::Divider => kit::menu_divider().into_any_element(),
-                MenuItem::Row { label, current, act } => {
-                    kit::menu_row(format!("dock-menu-{index}"), label)
-                        .when(current, |el| {
-                            el.child(
-                                div()
-                                    .flex_none()
-                                    .size(px(CURRENT_MARK))
-                                    .rounded_full()
-                                    .bg(rgb(crate::theme::current().accent)),
-                            )
-                        })
-                        .on_click(cx.listener(move |this, _, _, cx| this.act(&act, cx)))
-                        .into_any_element()
-                }
+                MenuItem::Row {
+                    label,
+                    current,
+                    act,
+                } => kit::menu_row(format!("dock-menu-{index}"), label)
+                    .when(current, |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .size(px(CURRENT_MARK))
+                                .rounded_full()
+                                .bg(rgb(crate::theme::current().accent)),
+                        )
+                    })
+                    .on_click(cx.listener(move |this, _, _, cx| this.act(&act, cx)))
+                    .into_any_element(),
             })
             .collect();
         let content = div()
@@ -1370,13 +1429,7 @@ impl Render for DockMenuView {
                     .child(title),
             )
             .children(rows);
-        crate::panel::measured_chrome(
-            self.geometry,
-            content,
-            |this| &mut this.height,
-            window,
-            cx,
-        )
+        crate::panel::measured_chrome(self.geometry, content, |this| &mut this.height, window, cx)
     }
 }
 
@@ -1423,9 +1476,10 @@ fn window_marks(focused: bool, windows: usize) -> gpui::Div {
             if focused {
                 el.child(mark().w(px(16.)).bg(rgb(crate::theme::current().accent)))
             } else {
-                el.children((0..windows.min(MAX_MARKS)).map(|_| {
-                    mark().w(px(4.)).bg(rgb(crate::theme::current().text))
-                }))
+                el.children(
+                    (0..windows.min(MAX_MARKS))
+                        .map(|_| mark().w(px(4.)).bg(rgb(crate::theme::current().text))),
+                )
             }
         })
 }
@@ -1561,8 +1615,13 @@ fn dock_icon(
         .cursor_pointer()
         .when(tooltips, |el| {
             el.tooltip(move |_, cx| {
-                cx.new(|_| DockTooltip { text: tooltip.clone().into(), shape, depth, middle })
-                    .into()
+                cx.new(|_| DockTooltip {
+                    text: tooltip.clone().into(),
+                    shape,
+                    depth,
+                    middle,
+                })
+                .into()
             })
         })
         .on_click(cx.listener(move |this, _, _, cx| {
@@ -1618,7 +1677,9 @@ fn dock_icon(
             }
             let key = scroll_key.clone();
             // down is the next window, as a click is
-            let steps = -this.scroll.take(key, event.delta, Swipe::Once, Instant::now());
+            let steps = -this
+                .scroll
+                .take(key, event.delta, Swipe::Once, Instant::now());
             if steps != 0
                 && let Some(target) =
                     cycle_target(&scroll_windows, focused_window, recent_window, steps)
@@ -1636,24 +1697,32 @@ fn dock_icon(
         .rounded(px(design::RADIUS_INNER))
         .when(focused, |el| el.bg(rgb(crate::theme::current().surface)))
         .when(over, |el| {
-            el.group_hover(group, |el| el.bg(rgb(crate::theme::current().surface_hover)))
+            el.group_hover(group, |el| {
+                el.bg(rgb(crate::theme::current().surface_hover))
+            })
         })
-        .child(div().when(missing, |el| el.opacity(MISSING_OPACITY)).child(match icon {
-            _ if is_fixture => svg()
-                .path("icons/apps.svg")
-                .size(icon_size)
-                .text_color(rgb(crate::theme::current().text))
-                .into_any_element(),
-            Some(IconImage::Raster(raster)) => img(ImageSource::Render(raster))
-                .size(icon_size)
-                .into_any_element(),
-            Some(IconImage::Svg(bytes)) => svg().data(&bytes).size(icon_size).into_any_element(),
-            None => svg()
-                .path("icons/dock.svg")
-                .size(icon_size)
-                .text_color(rgb(crate::theme::current().text_dim))
-                .into_any_element(),
-        }));
+        .child(
+            div()
+                .when(missing, |el| el.opacity(MISSING_OPACITY))
+                .child(match icon {
+                    _ if is_fixture => svg()
+                        .path("icons/apps.svg")
+                        .size(icon_size)
+                        .text_color(rgb(crate::theme::current().text))
+                        .into_any_element(),
+                    Some(IconImage::Raster(raster)) => img(ImageSource::Render(raster))
+                        .size(icon_size)
+                        .into_any_element(),
+                    Some(IconImage::Svg(bytes)) => {
+                        svg().data(&bytes).size(icon_size).into_any_element()
+                    }
+                    None => svg()
+                        .path("icons/dock.svg")
+                        .size(icon_size)
+                        .text_color(rgb(crate::theme::current().text_dim))
+                        .into_any_element(),
+                }),
+        );
 
     if running {
         face = face.child(window_marks(focused, window_count));
@@ -1678,7 +1747,9 @@ fn dock_icon(
     // drag to reorder, pin or unpin (fixture cells don't participate)
     if let Some(payload) = drag_payload {
         cell = cell.on_drag(payload, move |drag: &DockDrag, _, _, cx| {
-            cx.new(|_| DragGhost { icon: drag.icon.clone() })
+            cx.new(|_| DragGhost {
+                icon: drag.icon.clone(),
+            })
         });
     }
     cell
@@ -1739,7 +1810,11 @@ mod tests {
                 .into_iter()
                 .map(|item| match item {
                     MenuItem::Divider => "-".to_string(),
-                    MenuItem::Row { label, current: true, .. } => format!("*{label}"),
+                    MenuItem::Row {
+                        label,
+                        current: true,
+                        ..
+                    } => format!("*{label}"),
                     MenuItem::Row { label, .. } => label,
                 })
                 .collect()
@@ -1747,16 +1822,43 @@ mod tests {
         // its own New window is not listed twice
         assert_eq!(
             labels(&context, &[(1, "Mail"), (2, "News")]),
-            ["Mail", "*News", "-", "New window", "New Private Window", "-", "Pin to dock", "Close all windows"]
+            [
+                "Mail",
+                "*News",
+                "-",
+                "New window",
+                "New Private Window",
+                "-",
+                "Pin to dock",
+                "Close all windows"
+            ]
         );
         assert_eq!(
-            labels(&DockMenuContext { pinned: true, ..context.clone() }, &[]),
+            labels(
+                &DockMenuContext {
+                    pinned: true,
+                    ..context.clone()
+                },
+                &[]
+            ),
             ["New window", "New Private Window", "-", "Unpin from dock"]
         );
         // a window that matches no app, and a pin whose app is gone
-        let unmatched = DockMenuContext { app: None, can_pin: false, ..context.clone() };
-        assert_eq!(labels(&unmatched, &[(1, "Mail")]), ["Mail", "-", "Close window"]);
-        let missing = DockMenuContext { app: None, pinned: true, missing: true, ..context };
+        let unmatched = DockMenuContext {
+            app: None,
+            can_pin: false,
+            ..context.clone()
+        };
+        assert_eq!(
+            labels(&unmatched, &[(1, "Mail")]),
+            ["Mail", "-", "Close window"]
+        );
+        let missing = DockMenuContext {
+            app: None,
+            pinned: true,
+            missing: true,
+            ..context
+        };
         assert_eq!(labels(&missing, &[]), ["Remove from dock"]);
     }
 
@@ -1774,12 +1876,7 @@ mod tests {
                 "nautilus",
             ),
         ];
-        let entries = dock_entries(
-            &apps,
-            &[],
-            None,
-            &["firefox".to_string()],
-        );
+        let entries = dock_entries(&apps, &[], None, &["firefox".to_string()]);
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].key, "firefox");
         assert!(entries[0].pinned);
@@ -1792,10 +1889,17 @@ mod tests {
         let apps = vec![
             // the app moved, and its file changed case
             app("/flatpak/io.github.Me.riddim.desktop", "riddim", "riddim"),
-            app("/usr/share/applications/kuma-term.desktop", "Higuma", "kuma-term"),
+            app(
+                "/usr/share/applications/kuma-term.desktop",
+                "Higuma",
+                "kuma-term",
+            ),
         ];
         let pins = ["gone.App", "io.github.me.riddim", "kuma-term"].map(String::from);
-        let raw = [window(1, Some("io.github.Me.riddim"), false), window(2, Some("gone.App"), true)];
+        let raw = [
+            window(1, Some("io.github.Me.riddim"), false),
+            window(2, Some("gone.App"), true),
+        ];
         let windows: Vec<&SessionWindow> = raw.iter().collect();
         let entries = dock_entries(&apps, &windows, Some(2), &pins);
         let keys: Vec<&str> = entries.iter().map(|entry| entry.key.as_str()).collect();
@@ -1837,7 +1941,7 @@ mod tests {
             app("/usr/share/applications/kitty.desktop", "kitty", "kitty"),
         ];
         // org.gnome.Nautilus app_id matches by desktop-file stem
-        let raw_windows = vec![
+        let raw_windows = [
             window(1, Some("org.gnome.Nautilus"), false),
             window(2, Some("kitty"), true),
         ];
@@ -1853,11 +1957,17 @@ mod tests {
 
     #[test]
     fn one_workspace_keeps_its_own_windows() {
-        let on = |id, workspace_id| SessionWindow { workspace_id, ..window(id, None, false) };
+        let on = |id, workspace_id| SessionWindow {
+            workspace_id,
+            ..window(id, None, false)
+        };
         let windows = [on(1, Some(10)), on(2, Some(20)), on(3, None)];
         let windows: Vec<&SessionWindow> = windows.iter().collect();
         let ids = |workspace| -> Vec<u64> {
-            on_workspace(&windows, workspace).iter().map(|window| window.id).collect()
+            on_workspace(&windows, workspace)
+                .iter()
+                .map(|window| window.id)
+                .collect()
         };
         assert_eq!(ids(None), [1, 2, 3]);
         // one nobody can place is never hidden
@@ -1866,7 +1976,7 @@ mod tests {
 
     #[test]
     fn unmatched_windows_group_as_raw_entries() {
-        let raw_windows = vec![
+        let raw_windows = [
             window(3, Some("mystery"), false),
             window(4, Some("mystery"), false),
             window(5, None, false),
@@ -1904,13 +2014,17 @@ mod tests {
         let ids = |windows: Vec<SessionWindow>| -> Vec<Option<String>> {
             windows.into_iter().map(|w| w.app_id).collect()
         };
-        let collect =
-            |windows: &[Option<String>]| unmatched_app_ids(&apps, windows.iter().map(|id| id.as_deref()));
+        let collect = |windows: &[Option<String>]| {
+            unmatched_app_ids(&apps, windows.iter().map(|id| id.as_deref()))
+        };
         let none = ids(vec![]);
         assert!(collect(&none).is_empty());
 
         // matched by stem, and by name case-insensitively
-        let matched = ids(vec![window(1, Some("foo"), false), window(2, Some("FOO"), false)]);
+        let matched = ids(vec![
+            window(1, Some("foo"), false),
+            window(2, Some("FOO"), false),
+        ]);
         assert!(collect(&matched).is_empty());
 
         // an app_id matching nothing: the rescan trigger

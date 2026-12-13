@@ -1,6 +1,6 @@
-use kuma_platform::design;
 use crate::keys::KeyTarget as _;
 use gpui::{Context, Entity, Render, SharedString, Window, div, prelude::*, px, rgb, svg};
+use kuma_platform::design;
 
 use crate::panel_kit as kit;
 use crate::sysmon::{PROFILES, SysMon};
@@ -30,8 +30,11 @@ impl Render for PowerProfileView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let current = self.sysmon.read(cx).power_profile;
 
-        let rows = div().flex().flex_col().gap_1().children(
-            PROFILES.iter().map(|&profile| {
+        let rows = div()
+            .flex()
+            .flex_col()
+            .gap_1()
+            .children(PROFILES.iter().map(|&profile| {
                 let active = current == Some(profile);
                 div()
                     .id(SharedString::from(format!("profile-{}", profile.as_str())))
@@ -43,7 +46,11 @@ impl Render for PowerProfileView {
                     .rounded(px(design::RADIUS_CONTROL))
                     .key_stop()
                     .cursor_pointer()
-                    .bg(rgb(if active { crate::theme::current().surface } else { crate::theme::current().inset }))
+                    .bg(rgb(if active {
+                        crate::theme::current().surface
+                    } else {
+                        crate::theme::current().inset
+                    }))
                     .hover(|style| style.bg(rgb(crate::theme::current().surface)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.sysmon
@@ -53,13 +60,21 @@ impl Render for PowerProfileView {
                         svg()
                             .path("icons/power-profile.svg")
                             .size(px(14.))
-                            .text_color(rgb(if active { crate::theme::current().accent } else { crate::theme::current().text_dim })),
+                            .text_color(rgb(if active {
+                                crate::theme::current().accent
+                            } else {
+                                crate::theme::current().text_dim
+                            })),
                     )
                     .child(
                         div()
                             .flex_1()
                             .text_size(px(design::TEXT_BODY))
-                            .text_color(rgb(if active { crate::theme::current().text } else { crate::theme::current().text_dim }))
+                            .text_color(rgb(if active {
+                                crate::theme::current().text
+                            } else {
+                                crate::theme::current().text_dim
+                            }))
                             .child(profile.title()),
                     )
                     .when(active, |el| {
@@ -70,8 +85,7 @@ impl Render for PowerProfileView {
                                 .text_color(rgb(crate::theme::current().accent)),
                         )
                     })
-            }),
-        );
+            }));
 
         let content = div()
             .flex()

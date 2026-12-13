@@ -5,8 +5,8 @@ use crate::keys::KeyTarget as _;
 use std::rc::Rc;
 
 use gpui::{
-    ClickEvent, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, SharedString,
-    Task, Window, div, prelude::*, px, rgb, svg,
+    ClickEvent, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, SharedString, Task,
+    Window, div, prelude::*, px, rgb, svg,
 };
 use kuma_platform::design;
 
@@ -22,7 +22,9 @@ enum Search {
     Idle,
     /// Dropping the task drops its answer, so only the newest search's
     /// answer shows.
-    Working { _task: Task<()> },
+    Working {
+        _task: Task<()>,
+    },
     Found(Vec<Place>),
     Failed,
 }
@@ -83,7 +85,9 @@ impl WeatherPanelView {
             return;
         }
         let task = cx.spawn(async move |this, cx| {
-            let found = cx.background_spawn(async move { find_places(&query) }).await;
+            let found = cx
+                .background_spawn(async move { find_places(&query) })
+                .await;
             let _ = this.update(cx, |this, cx| {
                 this.search = match found {
                     Ok(places) => Search::Found(places),
@@ -407,7 +411,11 @@ impl WeatherPanelView {
         fahrenheit: bool,
         stale: bool,
     ) -> gpui::Div {
-        let color = if stale { crate::theme::current().text_dim } else { crate::theme::current().text };
+        let color = if stale {
+            crate::theme::current().text_dim
+        } else {
+            crate::theme::current().text
+        };
         div()
             .flex()
             .gap(px(design::SPACE_SM))

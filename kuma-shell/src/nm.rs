@@ -215,7 +215,9 @@ async fn find_connection_id(
         if device.get_property::<u32>("State").await.unwrap_or(0) != STATE_ACTIVATED {
             continue;
         }
-        let Ok(active) = device.get_property::<OwnedObjectPath>("ActiveConnection").await
+        let Ok(active) = device
+            .get_property::<OwnedObjectPath>("ActiveConnection")
+            .await
         else {
             continue;
         };
@@ -236,7 +238,11 @@ async fn find_connection_id(
 /// scan-owned (the panel's nmcli scans mint them): a state landing
 /// preserves both, and a radio flip drops the stale points, whose
 /// radio can no longer see them.
-async fn land(state: &gpui::WeakEntity<SysMon>, cx: &mut gpui::AsyncApp, mut network: NetworkState) {
+async fn land(
+    state: &gpui::WeakEntity<SysMon>,
+    cx: &mut gpui::AsyncApp,
+    mut network: NetworkState,
+) {
     let _ = state.update(cx, |sysmon, cx| {
         if let Some(current) = &sysmon.network {
             network.saved = current.saved.clone();
@@ -278,7 +284,10 @@ mod tests {
     fn the_first_activated_wifi_or_ethernet_device_speaks() {
         // NM's own order decides: loopback (19) never counts, an
         // ethernet device ahead of a wifi one wins
-        assert_eq!(pick_device(&[(19, 100), (2, 100), (1, 100)]), Some(TYPE_WIFI));
+        assert_eq!(
+            pick_device(&[(19, 100), (2, 100), (1, 100)]),
+            Some(TYPE_WIFI)
+        );
         assert_eq!(pick_device(&[(19, 100), (1, 100)]), Some(TYPE_ETHERNET));
         // connecting devices (state 30 and below) do not
         assert_eq!(pick_device(&[(2, 30), (1, 10)]), None);

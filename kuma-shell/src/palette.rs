@@ -48,7 +48,9 @@ pub const FALLBACK_ACCENT: u32 = 0x89B4FA;
 /// order for stable output.
 pub fn clusters(sample: &[u8]) -> Vec<([f32; 3], f32)> {
     let points: Vec<[f32; 3]> = sample
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|px| {
             let (h, s, l) = rgb_to_hsl((px[0] as u32) << 16 | (px[1] as u32) << 8 | px[2] as u32);
             [h, s, l]
@@ -58,9 +60,7 @@ pub fn clusters(sample: &[u8]) -> Vec<([f32; 3], f32)> {
         return Vec::new();
     }
     // spread the starting centroids across the pixel order
-    let mut centroids: Vec<[f32; 3]> = (0..K)
-        .map(|k| points[points.len() * k / K])
-        .collect();
+    let mut centroids: Vec<[f32; 3]> = (0..K).map(|k| points[points.len() * k / K]).collect();
     let mut assignment = vec![0usize; points.len()];
     for _ in 0..12 {
         for (i, point) in points.iter().enumerate() {
@@ -68,14 +68,13 @@ pub fn clusters(sample: &[u8]) -> Vec<([f32; 3], f32)> {
                 .iter()
                 .enumerate()
                 .min_by(|(_, a), (_, b)| {
-                    hsl_distance(**a, *point)
-                        .total_cmp(&hsl_distance(**b, *point))
+                    hsl_distance(**a, *point).total_cmp(&hsl_distance(**b, *point))
                 })
                 .map(|(k, _)| k)
                 .unwrap_or(0);
             assignment[i] = best;
         }
-        let mut sums = vec![[0f32; 4]; K];
+        let mut sums = [[0f32; 4]; K];
         for (point, k) in points.iter().zip(&assignment) {
             let sum = &mut sums[*k];
             sum[0] += point[0];
@@ -141,7 +140,11 @@ pub fn seed(sample: &[u8], flavor: Flavor) -> Option<Seed> {
         })
         .max_by(|(_, a), (_, b)| a.total_cmp(b))?;
     let c = scored.0;
-    Some(Seed { h: c[0], s: c[1], l: c[2] })
+    Some(Seed {
+        h: c[0],
+        s: c[1],
+        l: c[2],
+    })
 }
 
 // ---------- generation ----------
@@ -161,7 +164,7 @@ pub fn generate(seed: Seed) -> crate::theme::Theme {
     let inset = hsl_to_rgb(h, neutral_s, 0.06);
     let divider = hsl_to_rgb(h, neutral_s, 0.28);
     let divider_soft = (divider << 8) | 0x66;
-    let accent = hsl_to_rgb(h, seed.s.max(0.55).min(0.85), 0.72);
+    let accent = hsl_to_rgb(h, seed.s.clamp(0.55, 0.85), 0.72);
     let accent_text = inset;
 
     // text: the lightest tinted near-white, lifted until it clears
@@ -220,12 +223,14 @@ mod tests {
     /// A 112x112 RGB sample of a solid color.
     fn solid(rgb: u32) -> Vec<u8> {
         let (r, g, b) = (rgb >> 16 & 0xFF, rgb >> 8 & 0xFF, rgb & 0xFF);
-        vec![(r as u8), (g as u8), (b as u8)].repeat(112 * 112)
+        [r as u8, g as u8, b as u8].repeat(112 * 112)
     }
 
     #[test]
     fn hsl_round_trips() {
-        for rgb in [0xFF0000, 0x00FF88, 0x89B4FA, 0x181825, 0xFFFFFF, 0x000000, 0xCDD6F4] {
+        for rgb in [
+            0xFF0000, 0x00FF88, 0x89B4FA, 0x181825, 0xFFFFFF, 0x000000, 0xCDD6F4,
+        ] {
             let (h, s, l) = rgb_to_hsl(rgb);
             assert_eq!(hsl_to_rgb(h, s, l), rgb & 0xFFFFFF, "round trip {rgb:#x}");
         }
@@ -236,7 +241,7 @@ mod tests {
         // half teal, half a sliver of magenta: the faithful seed sits
         // in the teal family
         let mut sample = solid(0x1BA8A0);
-        let magenta: Vec<u8> = solid(0xC71585).iter().copied().collect();
+        let magenta = solid(0xC71585);
         sample.extend_from_slice(&magenta[..3 * 500]);
         let seed = seed(&sample, Flavor::Faithful).expect("teal clears the floor");
         assert!(
@@ -258,7 +263,11 @@ mod tests {
     #[test]
     fn text_meets_contrast_against_panel() {
         for hue in [15., 75., 140., 210., 270., 330.] {
-            let theme = generate(Seed { h: hue, s: 0.6, l: 0.5 });
+            let theme = generate(Seed {
+                h: hue,
+                s: 0.6,
+                l: 0.5,
+            });
             let (ph, ..) = rgb_to_hsl(theme.panel_bg >> 8);
             let _ = ph;
             assert!(
@@ -290,7 +299,11 @@ mod tests {
         check(&crate::theme::Theme::default(), "default");
         for hue in (0..360).step_by(10) {
             for s in [0.15, 0.4, 0.7, 1.0] {
-                let theme = generate(Seed { h: hue as f32, s, l: 0.5 });
+                let theme = generate(Seed {
+                    h: hue as f32,
+                    s,
+                    l: 0.5,
+                });
                 check(&theme, &format!("hue {hue}, saturation {s}"));
             }
         }
@@ -298,7 +311,11 @@ mod tests {
 
     #[test]
     fn surfaces_step_lightness_and_hold_hue() {
-        let theme = generate(Seed { h: 210., s: 0.5, l: 0.5 });
+        let theme = generate(Seed {
+            h: 210.,
+            s: 0.5,
+            l: 0.5,
+        });
         let (_, ls, ll) = rgb_to_hsl(theme.surface);
         let (_, hs, hl) = rgb_to_hsl(theme.surface_hover);
         assert!(hl > ll, "hover lighter than surface");

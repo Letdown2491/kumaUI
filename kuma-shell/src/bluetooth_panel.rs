@@ -1,8 +1,8 @@
-use kuma_platform::design;
 use gpui::{Context, Div, Entity, Render, Window, div, prelude::*, px, rgb, rgba};
+use kuma_platform::design;
 
-use crate::keys::{Follow, KeyTarget as _};
 use crate::controls;
+use crate::keys::{Follow, KeyTarget as _};
 use crate::panel_kit as kit;
 use crate::sysmon::{BluetoothAct, BluetoothDevice, SysMon};
 
@@ -67,9 +67,7 @@ impl BluetoothPanelView {
             self.remove_arm += 1;
             let stamp = self.remove_arm;
             cx.spawn(async move |this, cx| {
-                cx.background_executor()
-                    .timer(kit::CONFIRM_DISARM)
-                    .await;
+                cx.background_executor().timer(kit::CONFIRM_DISARM).await;
                 let _ = this.update(cx, |this, cx| {
                     if this.remove_arm == stamp {
                         this.armed_remove = None;
@@ -101,7 +99,11 @@ impl BluetoothPanelView {
         } else {
             BluetoothAct::Pair
         };
-        let state_word = if busy { "working..." } else { state_word(device) };
+        let state_word = if busy {
+            "working..."
+        } else {
+            state_word(device)
+        };
 
         let mut row = div()
             .id(gpui::SharedString::from(format!("bt-{}", device.mac)))
@@ -111,13 +113,21 @@ impl BluetoothPanelView {
             .px_3()
             .py_2()
             .rounded(px(design::RADIUS_INNER))
-            .bg(rgb(if device.connected { crate::theme::current().surface } else { crate::theme::current().inset }))
+            .bg(rgb(if device.connected {
+                crate::theme::current().surface
+            } else {
+                crate::theme::current().inset
+            }))
             .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
             .child(
                 gpui::svg()
                     .path("icons/bluetooth.svg")
                     .size(px(15.))
-                    .text_color(rgb(if device.connected { crate::theme::current().accent } else { crate::theme::current().text })),
+                    .text_color(rgb(if device.connected {
+                        crate::theme::current().accent
+                    } else {
+                        crate::theme::current().text
+                    })),
             )
             // the name gets a line of its own: beside the state and
             // the buttons, it was cut to a few letters
@@ -130,14 +140,22 @@ impl BluetoothPanelView {
                     .child(
                         div()
                             .text_size(px(design::TEXT_BODY))
-                            .text_color(rgb(if device.connected { crate::theme::current().accent } else { crate::theme::current().text }))
+                            .text_color(rgb(if device.connected {
+                                crate::theme::current().accent
+                            } else {
+                                crate::theme::current().text
+                            }))
                             .truncate()
                             .child(device.alias.clone()),
                     )
                     .child(
                         div()
                             .text_size(px(design::TEXT_SMALL))
-                            .text_color(rgb(if device.connected { crate::theme::current().text } else { crate::theme::current().text_dim }))
+                            .text_color(rgb(if device.connected {
+                                crate::theme::current().text
+                            } else {
+                                crate::theme::current().text_dim
+                            }))
                             .truncate()
                             .child(match device.battery {
                                 Some(battery) => format!("{state_word}, {battery}%"),
@@ -222,7 +240,8 @@ impl BluetoothPanelView {
             |this| &mut this.geometry.height,
             window,
             cx,
-        ).into_any_element()
+        )
+        .into_any_element()
     }
 }
 
@@ -249,9 +268,7 @@ impl Render for BluetoothPanelView {
                 "Bluetooth radio",
                 enabled,
                 move |_, _, cx| {
-                    sysmon_handle.update(cx, |sysmon, cx| {
-                        sysmon.request_bluetooth_toggle(cx)
-                    });
+                    sysmon_handle.update(cx, |sysmon, cx| sysmon.request_bluetooth_toggle(cx));
                 },
             ));
 
@@ -274,7 +291,12 @@ impl Render for BluetoothPanelView {
         }
 
         content = content
-            .child(div().h(px(1.)).w_full().bg(rgba(crate::theme::current().divider_soft)))
+            .child(
+                div()
+                    .h(px(1.))
+                    .w_full()
+                    .bg(rgba(crate::theme::current().divider_soft)),
+            )
             .child(
                 div()
                     .flex()
@@ -293,9 +315,8 @@ impl Render for BluetoothPanelView {
                         Some("icons/search.svg"),
                         kit::ButtonVariant::Ghost,
                         cx.listener(|this, _, _, cx| {
-                            this.sysmon.update(cx, |sysmon, cx| {
-                                sysmon.request_bluetooth_discovery(cx)
-                            });
+                            this.sysmon
+                                .update(cx, |sysmon, cx| sysmon.request_bluetooth_discovery(cx));
                         }),
                     )),
             )
@@ -308,30 +329,40 @@ impl Render for BluetoothPanelView {
                 )
             })
             .children(if state.devices.is_empty() {
-                vec![kit::empty_state(
-                    "icons/bluetooth.svg",
-                    "No devices found",
-                    "Scan to find nearby devices",
-                )
-                .into_any_element()]
+                vec![
+                    kit::empty_state(
+                        "icons/bluetooth.svg",
+                        "No devices found",
+                        "Scan to find nearby devices",
+                    )
+                    .into_any_element(),
+                ]
             } else {
                 // about seven two-line rows visible, the rest scroll:
                 // the Wi-Fi list's cap
-                vec![self.follow.clone().keep(div()
-                    .id("bluetooth-device-list")
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .max_h(px(392.))
-                    .overflow_y_scroll()
-                    .children(
-                        state
-                            .devices
-                            .iter()
-                            .map(|device| self.device_row(device, cx).into_any_element())
-                            .collect::<Vec<_>>(),
-                    ))
-                    .into_any_element()]
+                vec![
+                    self.follow
+                        .clone()
+                        .keep(
+                            div()
+                                .id("bluetooth-device-list")
+                                .flex()
+                                .flex_col()
+                                .gap_2()
+                                .max_h(px(392.))
+                                .overflow_y_scroll()
+                                .children(
+                                    state
+                                        .devices
+                                        .iter()
+                                        .map(|device| {
+                                            self.device_row(device, cx).into_any_element()
+                                        })
+                                        .collect::<Vec<_>>(),
+                                ),
+                        )
+                        .into_any_element(),
+                ]
             });
 
         self.measured(content, window, cx)

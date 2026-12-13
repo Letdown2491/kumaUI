@@ -41,7 +41,11 @@ impl Shape {
     /// it. Clicks go through it. Beside a side dock, it is the label's
     /// width.
     pub fn room(self) -> f32 {
-        if self.position.is_horizontal() { 48. } else { 180. }
+        if self.position.is_horizontal() {
+            48.
+        } else {
+            180.
+        }
     }
 
     /// The surface's size across. Icons that shrink leave more of it
@@ -85,13 +89,7 @@ pub struct Layout {
 impl Layout {
     /// The largest size that fits, up to the one chosen. Past the
     /// smallest, the dock scrolls.
-    pub fn new(
-        chosen: DockSize,
-        launcher: bool,
-        pins: usize,
-        running: usize,
-        edge: f32,
-    ) -> Layout {
+    pub fn new(chosen: DockSize, launcher: bool, pins: usize, running: usize, edge: f32) -> Layout {
         let first_pin = usize::from(launcher);
         let mut layout = Layout {
             size: chosen,
@@ -177,7 +175,12 @@ mod tests {
     const EDGE: f32 = 1280.;
 
     fn shape(attached: bool) -> Shape {
-        Shape { position: DockPosition::Bottom, size: DockSize::Medium, auto_hide: false, attached }
+        Shape {
+            position: DockPosition::Bottom,
+            size: DockSize::Medium,
+            auto_hide: false,
+            attached,
+        }
     }
 
     #[test]
@@ -190,8 +193,14 @@ mod tests {
         assert_eq!(layout.offset, (EDGE - 241.) / 2.);
         assert_eq!(layout.overflow(), 0.);
         // nothing to divide: no pins, or nothing else running
-        assert_eq!(Layout::new(DockSize::Medium, true, 0, 2, EDGE).divider(), None);
-        assert_eq!(Layout::new(DockSize::Medium, true, 2, 0, EDGE).divider(), None);
+        assert_eq!(
+            Layout::new(DockSize::Medium, true, 0, 2, EDGE).divider(),
+            None
+        );
+        assert_eq!(
+            Layout::new(DockSize::Medium, true, 2, 0, EDGE).divider(),
+            None
+        );
         // and nothing at all
         assert_eq!(Layout::new(DockSize::Medium, false, 0, 0, EDGE).length, 0.);
     }
@@ -210,7 +219,10 @@ mod tests {
         assert_eq!(fit(1000.), (DockSize::Small, 0.));
         assert_eq!(fit(900.), (DockSize::Small, 100.));
         // it never grows past the size chosen
-        assert_eq!(Layout::new(DockSize::Small, true, 1, 0, EDGE).size, DockSize::Small);
+        assert_eq!(
+            Layout::new(DockSize::Small, true, 1, 0, EDGE).size,
+            DockSize::Small
+        );
     }
 
     #[test]

@@ -104,9 +104,7 @@ impl videopane::Host for Browser {
     }
 
     fn pane_wants(&self, path: &Path) -> bool {
-        self.quicklook
-            .as_ref()
-            .is_some_and(|ql| ql.path == path)
+        self.quicklook.as_ref().is_some_and(|ql| ql.path == path)
     }
 
     fn pane_failed(&mut self, path: &Path, fail: crate::video::PosterFail) {
@@ -199,26 +197,32 @@ pub(crate) fn line_list_pane(
     scroll: &gpui::UniformListScrollHandle,
 ) -> Div {
     let count = lines.len();
-    div().flex_1().overflow_hidden().m_3().flex().flex_col().child(
-        uniform_list("quicklook-text-list", count, move |range, _, _| {
-            lines[range.clone()]
-                .iter()
-                .map(|line| {
-                    div()
-                        .h(px(20.))
-                        .w_full()
-                        .debug_selector(|| "ql-row".into())
-                        .truncate()
-                        .text_size(px(13.))
-                        .font_family("monospace")
-                        .text_color(theme::text())
-                        .child(line.clone())
-                })
-                .collect()
-        })
+    div()
         .flex_1()
-        .track_scroll(scroll),
-    )
+        .overflow_hidden()
+        .m_3()
+        .flex()
+        .flex_col()
+        .child(
+            uniform_list("quicklook-text-list", count, move |range, _, _| {
+                lines[range.clone()]
+                    .iter()
+                    .map(|line| {
+                        div()
+                            .h(px(20.))
+                            .w_full()
+                            .debug_selector(|| "ql-row".into())
+                            .truncate()
+                            .text_size(px(13.))
+                            .font_family("monospace")
+                            .text_color(theme::text())
+                            .child(line.clone())
+                    })
+                    .collect()
+            })
+            .flex_1()
+            .track_scroll(scroll),
+        )
 }
 
 /// One chapter block for the glance pane: tag-carried typography
@@ -241,7 +245,11 @@ pub(super) fn chapter_block_view(block: &epub::ChapterBlock) -> Div {
                 .child(chapter_runs_view(text, runs, theme::text(), true))
         }
         epub::ChapterBlock::Para { text, runs, quote } => {
-            let color = if *quote { theme::text_dim() } else { theme::text() };
+            let color = if *quote {
+                theme::text_dim()
+            } else {
+                theme::text()
+            };
             let mut pane = div().w_full().text_size(px(13.)).pb_2();
             if *quote {
                 pane = pane.ml_4();
@@ -304,9 +312,7 @@ pub(super) fn code_line(line: &str) -> Div {
         line.text_color(theme::accent())
     } else if trimmed.starts_with('<') {
         line.text_color(theme::text())
-    } else if let Some((key, value)) = trimmed
-        .split_once(": ")
-        .or_else(|| trimmed.split_once('='))
+    } else if let Some((key, value)) = trimmed.split_once(": ").or_else(|| trimmed.split_once('='))
     {
         div()
             .w_full()
@@ -344,12 +350,7 @@ pub(crate) fn csv_lines(lines: &[String]) -> Vec<String> {
 /// is the caller's job so a cell may contain commas: the markdown
 /// table path reuses this with its cells still separate.
 pub(super) fn csv_rows(rows: &[Vec<String>]) -> Vec<String> {
-    let columns = rows
-        .iter()
-        .map(|row| row.len())
-        .max()
-        .unwrap_or(0)
-        .min(12);
+    let columns = rows.iter().map(|row| row.len()).max().unwrap_or(0).min(12);
     let mut widths = vec![0usize; columns];
     for row in rows {
         for (c, cell) in row.iter().enumerate().take(columns) {
@@ -422,10 +423,10 @@ impl Browser {
     /// video_player_asked reset, so a reopen asks fresh.
     pub(super) fn stop_video_player(&mut self, cx: &mut Context<Self>) {
         self.video_player_asked = false;
-        if let Some(mut vid) = self.ql_video.take() {
-            if let Some((image, _)) = vid.frame.take() {
-                cx.drop_image(image, None);
-            }
+        if let Some(mut vid) = self.ql_video.take()
+            && let Some((image, _)) = vid.frame.take()
+        {
+            cx.drop_image(image, None);
         }
     }
 
@@ -776,7 +777,11 @@ impl Browser {
     /// unwinds the fullscreen before it closes the pane, and a close
     /// that runs without a key handler (the close button's road)
     /// still puts the window back.
-    pub(super) fn quicklook_video_fullscreen(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn quicklook_video_fullscreen(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.ql_fullscreen = !self.ql_fullscreen;
         window.toggle_fullscreen();
         cx.notify();
@@ -790,16 +795,18 @@ impl Browser {
     /// screen honest: a held tile for the file reverts the counter
     /// to the page it shows; nothing held stands the card in via the
     /// failed slot so sync does not re-spawn every frame.
-    pub(super) fn request_quicklook_render(&mut self, path: PathBuf, page: usize, cx: &mut Context<Self>) {
+    pub(super) fn request_quicklook_render(
+        &mut self,
+        path: PathBuf,
+        page: usize,
+        cx: &mut Context<Self>,
+    ) {
         let nothing_held_failed = self.ql_render.as_ref().is_none_or(|(p, _, _)| *p != path)
-            && self
-                .ql_failed
-                .as_ref()
-                .is_some_and(|(p, _)| *p == path);
+            && self.ql_failed.as_ref().is_some_and(|(p, _)| *p == path);
         // an epub whose meta already landed is read: a retry would
         // not find a cover that was not there
-        let already_read = self.ql_book.is_some()
-            && self.quicklook.as_ref().is_some_and(|ql| ql.path == path);
+        let already_read =
+            self.ql_book.is_some() && self.quicklook.as_ref().is_some_and(|ql| ql.path == path);
         if self
             .ql_render
             .as_ref()
@@ -852,9 +859,9 @@ impl Browser {
                         } else if is_epub {
                             match crate::epub::read_epub_meta(&bg_path) {
                                 Some(meta) => (
-                                    meta.cover
-                                        .as_deref()
-                                        .and_then(|bytes| icons::decode_cover(bytes, QL_DECODE_MAX)),
+                                    meta.cover.as_deref().and_then(|bytes| {
+                                        icons::decode_cover(bytes, QL_DECODE_MAX)
+                                    }),
                                     Some(meta),
                                     None,
                                 ),
@@ -953,11 +960,10 @@ impl Browser {
     /// settles when the chapter arrives.
     pub(super) fn jump_book_chapter(&self, chapter: usize) {
         if let Some(&ix) = self.ql_text_starts.get(chapter - 1) {
-            self.ql_book_state
-                .scroll_to(gpui::ListOffset {
-                    item_ix: ix,
-                    offset_in_item: px(0.),
-                });
+            self.ql_book_state.scroll_to(gpui::ListOffset {
+                item_ix: ix,
+                offset_in_item: px(0.),
+            });
         }
     }
 
@@ -1399,9 +1405,10 @@ impl Browser {
             .and_then(|vid| vid.frame.as_ref().map(|(image, _)| image.clone()))
             .or_else(|| image.clone());
         // the whole-file read lands over the snippet once here
-        let full_text = self.ql_text.as_ref().and_then(|(p, preview)| {
-            (p == &entry.path && !entry.is_dir).then(|| preview.clone())
-        });
+        let full_text = self
+            .ql_text
+            .as_ref()
+            .and_then(|(p, preview)| (p == &entry.path && !entry.is_dir).then(|| preview.clone()));
         let pane: Div = if reading {
             // the whole spine as one continuous scroll: deferred
             // blocks (list, variable heights), chapters decoded in
@@ -1416,16 +1423,18 @@ impl Browser {
                 .m_3()
                 .flex()
                 .flex_col()
-                .child(list(self.ql_book_state.clone(), move |ix, _, _| {
-                    // flat index to (chapter, within): the chapters'
-                    // starts are sorted, one binary search
-                    let chapter = starts.partition_point(|&start| start <= ix) - 1;
-                    let block = &blocks[chapter][ix - starts[chapter]];
-                    chapter_block_view(block)
-                        .debug_selector(|| "ql-chapter-block".into())
-                        .into_any_element()
-                })
-                .flex_1())
+                .child(
+                    list(self.ql_book_state.clone(), move |ix, _, _| {
+                        // flat index to (chapter, within): the chapters'
+                        // starts are sorted, one binary search
+                        let chapter = starts.partition_point(|&start| start <= ix) - 1;
+                        let block = &blocks[chapter][ix - starts[chapter]];
+                        chapter_block_view(block)
+                            .debug_selector(|| "ql-chapter-block".into())
+                            .into_any_element()
+                    })
+                    .flex_1(),
+                )
         } else if let Some(render) = ql_frame {
             let viewport = window.viewport_size();
             // the pane's own budget: this overlay's top row and the
@@ -1486,35 +1495,39 @@ impl Browser {
                         .m_3()
                         .flex()
                         .flex_col()
-                        .child(list(self.ql_md_state.clone(), move |ix, _, _| {
-                            div()
-                                .text_size(px(13.))
-                                .pb_2()
-                                .text_color(theme::text())
-                                .debug_selector(|| "ql-md-block".into())
-                                .child(md_block_view(&blocks[ix]))
-                                .into_any_element()
-                        })
-                        .flex_1()),
+                        .child(
+                            list(self.ql_md_state.clone(), move |ix, _, _| {
+                                div()
+                                    .text_size(px(13.))
+                                    .pb_2()
+                                    .text_color(theme::text())
+                                    .debug_selector(|| "ql-md-block".into())
+                                    .child(md_block_view(&blocks[ix]))
+                                    .into_any_element()
+                            })
+                            .flex_1(),
+                        ),
                     None => line_list_pane(preview.lines.clone(), &self.ql_text_scroll),
                 },
                 TextKind::Csv | TextKind::Code | TextKind::Plain => {
                     line_list_pane(preview.lines.clone(), &self.ql_text_scroll)
                 }
             }
-        } else if !entry.is_dir && self.preview_key.as_ref() == Some(&entry.key)
-            && self.text_preview.is_some()
+        } else if !entry.is_dir
+            && self.preview_key.as_ref() == Some(&entry.key)
+            && let Some(text) = self.text_preview.as_ref()
         {
-            let text = self.text_preview.as_ref().unwrap();
             let mono = div()
                 .w_full()
                 .text_size(px(13.))
                 .text_color(theme::text())
                 .font_family("monospace");
             let lines: Div = match text.kind {
-                TextKind::Csv => mono.children(csv_lines(&text.lines).iter().map(|line| {
-                    preview_line(line.clone()).text_color(theme::text())
-                })),
+                TextKind::Csv => mono.children(
+                    csv_lines(&text.lines)
+                        .iter()
+                        .map(|line| preview_line(line.clone()).text_color(theme::text())),
+                ),
                 TextKind::Code => mono.children(
                     text.lines
                         .iter()
@@ -1534,18 +1547,14 @@ impl Browser {
                         .map(|line| preview_line(line.clone()).text_color(theme::text())),
                 ),
             };
-            div()
-                .flex_1()
-                .overflow_hidden()
-                .m_3()
-                .child(
-                    div()
-                        .id("quicklook-text")
-                        .overflow_y_scroll()
-                        .track_scroll(&self.ql_scroll)
-                        .w_full()
-                        .child(lines),
-                )
+            div().flex_1().overflow_hidden().m_3().child(
+                div()
+                    .id("quicklook-text")
+                    .overflow_y_scroll()
+                    .track_scroll(&self.ql_scroll)
+                    .w_full()
+                    .child(lines),
+            )
         } else {
             // dirs, undecoded/failed page files, unknown types: the
             // card. Enter still hands the file to the system.
@@ -1639,13 +1648,16 @@ impl Browser {
                 }
                 cx.notify();
             }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, _| {
-                // any press arms a pan; at fit the clamps hold the
-                // pan at zero, so only a zoomed image moves
-                if let Some(ql) = this.quicklook.as_mut() {
-                    ql.drag_from = Some((event.position, ql.pan));
-                }
-            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &MouseDownEvent, _, _| {
+                    // any press arms a pan; at fit the clamps hold the
+                    // pan at zero, so only a zoomed image moves
+                    if let Some(ql) = this.quicklook.as_mut() {
+                        ql.drag_from = Some((event.position, ql.pan));
+                    }
+                }),
+            )
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 let Some(ql) = this.quicklook.as_mut() else {
                     return;
@@ -1663,13 +1675,16 @@ impl Browser {
                 ql.pan = (from_pan.0 + dx, from_pan.1 + dy);
                 cx.notify();
             }))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                if let Some(ql) = this.quicklook.as_mut()
-                    && ql.drag_from.take().is_some()
-                {
-                    cx.notify();
-                }
-            }));
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(ql) = this.quicklook.as_mut()
+                        && ql.drag_from.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                }),
+            );
 
         // the video footer: the transport strip under the pane, the
         // players' convention. Elapsed, the full-width bar, total.
@@ -1677,9 +1692,7 @@ impl Browser {
         // The pane is filtered by the entry being painted, so a
         // stale pane mid-flip never shows its strip here.
         let footer = videopane::footer(
-            self.ql_video
-                .as_ref()
-                .filter(|vid| vid.path == entry.path),
+            self.ql_video.as_ref().filter(|vid| vid.path == entry.path),
             cx,
         );
 
@@ -1702,9 +1715,12 @@ impl Browser {
                 .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                     videopane::scrub_move(this, event, cx);
                 }))
-                .on_mouse_up(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    videopane::scrub_up(this, cx);
-                })),
+                .on_mouse_up(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        videopane::scrub_up(this, cx);
+                    }),
+                ),
         )
     }
 }
@@ -1715,10 +1731,7 @@ mod tests {
 
     #[test]
     fn csv_alignment_caps_columns() {
-        let lines = csv_lines(&[
-            "name,role,city".to_string(),
-            "ada,pilot,berlin".to_string(),
-        ]);
+        let lines = csv_lines(&["name,role,city".to_string(), "ada,pilot,berlin".to_string()]);
         assert_eq!(lines.len(), 2);
         assert_eq!(lines[0], "name  role   city");
         assert_eq!(lines[1], "ada   pilot  berlin");
@@ -1750,10 +1763,12 @@ mod tests {
             // dirs sort first: sub, a.txt, b.txt, c.txt
             browser.jump_cursor(1, cx);
             browser.route_key(&key("space"), cx);
-            assert!(browser
-                .quicklook
-                .as_ref()
-                .is_some_and(|ql| ql.path == lab.dir.join("a.txt")));
+            assert!(
+                browser
+                    .quicklook
+                    .as_ref()
+                    .is_some_and(|ql| ql.path == lab.dir.join("a.txt"))
+            );
             // the text pipeline fed for the entry under the overlay
             assert_eq!(browser.preview_key.as_ref(), Some(&lab.dir.join("a.txt")));
             // space again closes and keeps the cursor
@@ -1785,19 +1800,23 @@ mod tests {
             }
             // down: to b.txt, and the image state resets
             browser.route_key(&key("down"), cx);
-            assert!(browser
-                .quicklook
-                .as_ref()
-                .is_some_and(|ql| ql.path == lab.dir.join("b.txt")));
+            assert!(
+                browser
+                    .quicklook
+                    .as_ref()
+                    .is_some_and(|ql| ql.path == lab.dir.join("b.txt"))
+            );
             assert_eq!(browser.quicklook.as_ref().unwrap().zoom, 1.0);
             assert_eq!(browser.quicklook.as_ref().unwrap().pan, (0.0, 0.0));
             // up onto the dir card, where a further up clamps
             browser.route_key(&key("up"), cx);
             browser.route_key(&key("up"), cx);
-            assert!(browser
-                .quicklook
-                .as_ref()
-                .is_some_and(|ql| ql.path == lab.dir.join("sub")));
+            assert!(
+                browser
+                    .quicklook
+                    .as_ref()
+                    .is_some_and(|ql| ql.path == lab.dir.join("sub"))
+            );
             // the listing's cursor followed, so a later close leaves
             // the browser parked on the same entry
             browser.route_key(&key("space"), cx);
@@ -1820,17 +1839,21 @@ mod tests {
             browser.filter = "b.txt".into();
             browser.snap_cursor_visible();
             browser.route_key(&key("space"), cx);
-            assert!(browser
-                .quicklook
-                .as_ref()
-                .is_some_and(|ql| ql.path == lab.dir.join("b.txt")));
+            assert!(
+                browser
+                    .quicklook
+                    .as_ref()
+                    .is_some_and(|ql| ql.path == lab.dir.join("b.txt"))
+            );
             // the only visible entry: flipping clamps in place
             browser.route_key(&key("down"), cx);
             browser.route_key(&key("down"), cx);
-            assert!(browser
-                .quicklook
-                .as_ref()
-                .is_some_and(|ql| ql.path == lab.dir.join("b.txt")));
+            assert!(
+                browser
+                    .quicklook
+                    .as_ref()
+                    .is_some_and(|ql| ql.path == lab.dir.join("b.txt"))
+            );
         });
         app.run_until_parked();
     }
@@ -2000,8 +2023,7 @@ mod tests {
             window.update(|browser, _, cx| {
                 videopane::pump(browser, cx);
                 let landed_here = browser.ql_video.as_ref().is_some_and(|vid| {
-                    vid.seeking.is_none()
-                        && vid.frame.as_ref().is_some_and(|(_, pts)| *pts > 0.35)
+                    vid.seeking.is_none() && vid.frame.as_ref().is_some_and(|(_, pts)| *pts > 0.35)
                 });
                 if landed_here {
                     // stop the stream the moment the scrub lands: the
@@ -2060,7 +2082,10 @@ mod tests {
             assert!(!browser.keys_modal, "escape closes the modal");
             assert!(browser.quicklook.is_some(), "the pane outlives its modal");
             browser.route_key(&key("escape"), cx);
-            assert!(browser.quicklook.is_none(), "the next escape closes the pane");
+            assert!(
+                browser.quicklook.is_none(),
+                "the next escape closes the pane"
+            );
         });
         app.run_until_parked();
     }
@@ -2193,12 +2218,8 @@ mod tests {
         let mut ended = false;
         for _ in 0..400 {
             window.update(|browser, _, cx| videopane::pump(browser, cx));
-            ended = window.update(|browser, _, _| {
-                browser
-                    .ql_video
-                    .as_ref()
-                    .is_some_and(|vid| vid.ended)
-            });
+            ended = window
+                .update(|browser, _, _| browser.ql_video.as_ref().is_some_and(|vid| vid.ended));
             if ended {
                 break;
             }
@@ -2282,10 +2303,12 @@ mod tests {
         });
         app.run_until_parked(); // the background decode lands
         window.update(|browser, _, cx| {
-            assert!(browser
-                .ql_render
-                .as_ref()
-                .is_some_and(|(p, _, _)| *p == pic));
+            assert!(
+                browser
+                    .ql_render
+                    .as_ref()
+                    .is_some_and(|(p, _, _)| *p == pic)
+            );
             // flip to a text file: the held tile drops (ADR-0016)
             browser.route_key(&key("up"), cx);
             assert!(browser.ql_render.is_none());
@@ -2447,10 +2470,12 @@ mod tests {
             let book = browser.ql_book.as_ref().unwrap();
             assert_eq!(book.title.as_deref(), Some("Neuromancer"));
             assert_eq!(book.author.as_deref(), Some("William Gibson"));
-            assert!(browser
-                .ql_render
-                .as_ref()
-                .is_some_and(|(p, pg, _)| *p == lab.dir.join("zz.epub") && *pg == 0));
+            assert!(
+                browser
+                    .ql_render
+                    .as_ref()
+                    .is_some_and(|(p, pg, _)| *p == lab.dir.join("zz.epub") && *pg == 0)
+            );
         });
         app.run_until_parked();
     }
@@ -2462,7 +2487,11 @@ mod tests {
         let body: String = (0..20_000).map(|i| format!("line {i}\n")).collect();
         fs::write(lab.dir.join("big.txt"), &body).unwrap();
         fs::write(lab.dir.join("blob.bin"), [0u8; 4096]).unwrap();
-        fs::write(lab.dir.join("note.md"), "# Title\n\nhello world\n".repeat(10)).unwrap();
+        fs::write(
+            lab.dir.join("note.md"),
+            "# Title\n\nhello world\n".repeat(10),
+        )
+        .unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
@@ -2638,7 +2667,8 @@ mod tests {
                 .debug_element_bounds("ql-chapter-block")
                 .expect("the epub reading pane never painted a block");
             assert!(block.size.height > px(0.));
-        });window.update(|browser, _, cx| {
+        });
+        window.update(|browser, _, cx| {
             // pagedown: chapter 2
             browser.route_key(&key("pagedown"), cx);
             assert_eq!(browser.ql_book_at, 2);
@@ -2747,10 +2777,7 @@ mod tests {
         app.run_until_parked(); // the failed decode lands
         window.update(|browser, _, _| {
             assert_eq!(
-                browser
-                    .ql_failed
-                    .as_ref()
-                    .map(|(p, _)| p.as_path()),
+                browser.ql_failed.as_ref().map(|(p, _)| p.as_path()),
                 Some(lab.dir.join("clip.mp4").as_path())
             );
             // one ask, no label: nothing respawns per frame

@@ -12,13 +12,13 @@ use kuma_platform::design;
 use std::time::Instant;
 
 use gpui::{
-    AnyElement, Context, Div, Entity, FontWeight, Render, SharedString, WeakEntity, Window, div, prelude::*, px,
-    rgb, rgba,
+    AnyElement, Context, Div, Entity, FontWeight, Render, SharedString, WeakEntity, Window, div,
+    prelude::*, px, rgb, rgba,
 };
 
+use crate::firmware::{DeviceKind, FirmwareUpdate, InstallOutcome};
 use crate::panel::PanelGeometry;
 use crate::panel_kit as kit;
-use crate::firmware::{DeviceKind, FirmwareUpdate, InstallOutcome};
 use crate::updates::{
     ApplyOutcome, Job, Lane, PackageUpdate, ReleaseCheck, ReleaseStatus, UpdatesState,
 };
@@ -63,7 +63,9 @@ impl Render for UpdatesPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let this = cx.weak_entity();
         let state = self.state.read(cx);
-        let checked_ago = state.checked_at.map(|at| crate::relative_time::ago(Instant::now().duration_since(at)));
+        let checked_ago = state
+            .checked_at
+            .map(|at| crate::relative_time::ago(Instant::now().duration_since(at)));
         let subtitle = match (state.checking, &checked_ago) {
             (true, _) => "Checking...".to_string(),
             (false, Some(ago)) => format!("Checked {ago}"),
@@ -75,7 +77,9 @@ impl Render for UpdatesPanelView {
             .justify_between()
             .gap_3()
             .child(kit::pane_header("Kuma Updates"))
-            .when(!subtitle.is_empty(), |el| el.child(line(subtitle).flex_none()));
+            .when(!subtitle.is_empty(), |el| {
+                el.child(line(subtitle).flex_none())
+            });
 
         // an action that is running, or a result that waits for the
         // restart, takes the other section's button away: one password,
@@ -156,7 +160,12 @@ impl UpdatesPanelView {
             return section.child(
                 boxed()
                     .child(title(name))
-                    .child(progress_line(state.progress.clone(), fallback)),
+                    .child(progress_line(state.progress.clone(), fallback))
+                    .children(
+                        state
+                            .applying_overdue
+                            .then(|| self.overdue("release", UpdatesState::check)),
+                    ),
             );
         }
 
@@ -214,7 +223,9 @@ impl UpdatesPanelView {
                 let name = latest
                     .map(|v| format!("kumaOS {v} is out"))
                     .unwrap_or_else(|| "A new kumaOS release is out".to_string());
-                let you = running.map(|v| format!("You have {v}. ")).unwrap_or_default();
+                let you = running
+                    .map(|v| format!("You have {v}. "))
+                    .unwrap_or_default();
                 let how = if built_here {
                     "It's built here with your setup added, and used after you restart."
                 } else {
@@ -229,7 +240,9 @@ impl UpdatesPanelView {
                     .border_1()
                     .border_color(rgba((theme.accent << 8) | 0x40))
                     .child(status(None, name, format!("{you}{how}")))
-                    .when(!busy, |el| el.child(action_row(self.install_button(&label))));
+                    .when(!busy, |el| {
+                        el.child(action_row(self.install_button(&label)))
+                    });
                 vec![card.into_any_element()]
             }
             ReleaseStatus::Unknown => {
@@ -281,10 +294,16 @@ impl UpdatesPanelView {
         }
 
         if state.applying == Some(Job::Fedora) {
-            return section.child(progress_line(
-                state.progress.clone(),
-                "Building the update on this computer. This can take a while.",
-            ));
+            return section
+                .child(progress_line(
+                    state.progress.clone(),
+                    "Building the update on this computer. This can take a while.",
+                ))
+                .children(
+                    state
+                        .applying_overdue
+                        .then(|| self.overdue("fedora", UpdatesState::check)),
+                );
         }
 
         if state.updates.is_empty() {
@@ -457,11 +476,18 @@ impl UpdatesPanelView {
                 .map_or(1, |ix| ix + 1);
             Some(format!("installing {ix} of {}", count.max(1)))
         } else if count > 0 {
-            let mut text = if count == 1 { "1 update".to_string() } else { format!("{count} updates") };
+            let mut text = if count == 1 {
+                "1 update".to_string()
+            } else {
+                format!("{count} updates")
+            };
             if state.firmware_error.is_some()
                 && let Some(at) = state.firmware_checked
             {
-                text = format!("{text}, as of {}", crate::relative_time::ago(Instant::now().duration_since(at)));
+                text = format!(
+                    "{text}, as of {}",
+                    crate::relative_time::ago(Instant::now().duration_since(at))
+                );
             }
             Some(text)
         } else {
@@ -494,7 +520,9 @@ impl UpdatesPanelView {
                             .min_w_0()
                             .text_size(px(design::TEXT_SMALL))
                             .text_color(rgb(crate::theme::URGENT))
-                            .child(SharedString::from(format!("Couldn't check firmware: {err}.{kept}"))),
+                            .child(SharedString::from(format!(
+                                "Couldn't check firmware: {err}.{kept}"
+                            ))),
                     ),
             );
         } else if let Some(stale) = list.and_then(|list| list.stale.clone()) {
@@ -541,12 +569,18 @@ impl UpdatesPanelView {
             }
         } else {
             let failed_check = state.firmware_error.is_some();
-            let mut rows = div().flex().flex_col().gap(px(4.)).when(failed_check, |el| el.opacity(0.6));
+            let mut rows = div()
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .when(failed_check, |el| el.opacity(0.6));
             for (ix, update) in updates.iter().enumerate() {
                 rows = rows.child(self.firmware_row(ix, update, state, failed_check, this));
                 if state.firmware_installing.as_deref() == Some(update.device_id.as_str()) {
                     let progress = match state.firmware_progress {
-                        Some(percent) => format!("Writing to the device · {percent}%. Don't turn the computer off."),
+                        Some(percent) => format!(
+                            "Writing to the device · {percent}%. Don't turn the computer off."
+                        ),
                         None => "Starting the install. Don't turn the computer off.".to_string(),
                     };
                     let fraction = state.firmware_progress.unwrap_or(0) as f32 / 100.;
@@ -571,6 +605,12 @@ impl UpdatesPanelView {
                             )
                             .child(line(progress)),
                     );
+                    if state.firmware_overdue {
+                        rows = rows.child(
+                            self.overdue("firmware", UpdatesState::check_firmware)
+                                .pl(px(42.)),
+                        );
+                    }
                 }
                 if self.confirming_firmware.as_deref() == Some(update.device_id.as_str()) {
                     rows = rows.child(self.firmware_confirm(update, this));
@@ -613,7 +653,9 @@ impl UpdatesPanelView {
                                 .text_size(px(design::TEXT_HEADING))
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(rgb(crate::theme::URGENT))
-                                .child(SharedString::from(format!("{name}'s firmware didn't install"))),
+                                .child(SharedString::from(format!(
+                                    "{name}'s firmware didn't install"
+                                ))),
                         )
                         .child(error_text(err.clone())),
                 );
@@ -622,7 +664,9 @@ impl UpdatesPanelView {
                 section = section.child(line("Cancelled. Nothing was changed."));
             }
             Some((name, InstallOutcome::Installed)) if !waiting.contains(name) => {
-                section = section.child(line(format!("{name}'s new firmware is installed and in use.")));
+                section = section.child(line(format!(
+                    "{name}'s new firmware is installed and in use."
+                )));
             }
             _ => {}
         }
@@ -686,7 +730,12 @@ impl UpdatesPanelView {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(gpui::svg().path(icon).size(px(16.)).text_color(rgb(theme.text_dim))),
+                    .child(
+                        gpui::svg()
+                            .path(icon)
+                            .size(px(16.))
+                            .text_color(rgb(theme.text_dim)),
+                    ),
             )
             .child(
                 div()
@@ -798,6 +847,31 @@ impl UpdatesPanelView {
                 state.update(cx, |state, cx| state.apply(Job::Release, cx));
             },
         )
+    }
+
+    /// Said under an install that has run far past its time. It may
+    /// still finish, so its section keeps its place and its result.
+    fn overdue(
+        &self,
+        id: &'static str,
+        check: fn(&mut UpdatesState, &mut gpui::Context<UpdatesState>),
+    ) -> Div {
+        let state = self.state.clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(line(
+                "This is taking much longer than expected. It may still be running, so don't turn \
+                 the computer off.",
+            ))
+            .child(action_row(kit::button(
+                SharedString::from(format!("{id}-overdue-check")),
+                "Check again",
+                Some("icons/refresh.svg"),
+                kit::ButtonVariant::Ghost,
+                move |_, _, cx| state.update(cx, check),
+            )))
     }
 
     fn restart_button(&self, id: &'static str) -> gpui::Stateful<Div> {

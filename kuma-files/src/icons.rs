@@ -137,7 +137,8 @@ pub(crate) fn is_epub(name: &str) -> bool {
 }
 
 /// PDF files: a page rendered by pdftocairo, falling back to the icon.
-pub(crate) fn is_pdf(name: &str) -> bool {    Path::new(name)
+pub(crate) fn is_pdf(name: &str) -> bool {
+    Path::new(name)
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase() == "pdf")
         .unwrap_or(false)
@@ -162,7 +163,10 @@ pub(crate) fn is_audio(name: &str) -> bool {
         .extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .unwrap_or_default();
-    matches!(ext.as_str(), "mp3" | "wav" | "flac" | "ogg" | "opus" | "m4a")
+    matches!(
+        ext.as_str(),
+        "mp3" | "wav" | "flac" | "ogg" | "opus" | "m4a"
+    )
 }
 
 /// Whether the path is the one image kind the `image` crate cannot
@@ -176,7 +180,11 @@ fn is_avif(path: &Path) -> bool {
 
 /// Decode a file into a BGRA `RenderImage` no larger than the bounds, the
 /// byte order gpui expects. Same contract as kuma-shell's imaging module.
-pub(crate) fn decode_thumbnail(path: &Path, max_width: u32, max_height: u32) -> Option<gpui::RenderImage> {
+pub(crate) fn decode_thumbnail(
+    path: &Path,
+    max_width: u32,
+    max_height: u32,
+) -> Option<gpui::RenderImage> {
     if let Some(rendered) = kuma_platform::imaging::decode_fit(path, max_width, max_height) {
         return Some(rendered);
     }
@@ -194,7 +202,10 @@ pub(crate) fn decode_thumbnail(path: &Path, max_width: u32, max_height: u32) -> 
 /// unswapped: the grid thumb job's intermediate, so the disk cache
 /// can encode PNGs of the pre-swap pixels.
 pub(crate) fn decode_thumbnail_dynamic(path: &Path) -> Option<image::DynamicImage> {
-    if let Some(decoded) = image::ImageReader::open(path).ok().and_then(|r| r.decode().ok()) {
+    if let Some(decoded) = image::ImageReader::open(path)
+        .ok()
+        .and_then(|r| r.decode().ok())
+    {
         return Some(decoded);
     }
     // avif: the image crate has no AV1 decoder, the video path's
@@ -353,11 +364,13 @@ pub(crate) fn decode_svg_bytes_dynamic(bytes: &[u8], max: u32) -> Option<image::
 fn demultiply(pixmap: resvg::tiny_skia::Pixmap) -> Option<image::DynamicImage> {
     let (width, height) = (pixmap.width(), pixmap.height());
     let mut data = pixmap.take();
-    for pixel in data.chunks_exact_mut(4) {
+    for pixel in data.as_chunks_mut::<4>().0 {
         let alpha = pixel[3] as u32;
         if alpha == 255 {
             continue;
         }
+        // alpha 0 is handled first, so the division is safe
+        #[allow(clippy::manual_checked_ops)]
         if alpha == 0 {
             pixel[0] = 0;
             pixel[1] = 0;

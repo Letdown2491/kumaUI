@@ -12,12 +12,12 @@ use kuma_platform::design;
 use log::error;
 use smol::channel::{Receiver, Sender};
 
-use crate::keep_awake::{self, KeepAwake, Length};
-use crate::keys::{Follow, KeyTarget as _};
 use crate::audio_devices::{self, AudioDevice, Direction};
 use crate::bluetooth_panel::BluetoothPanelView;
 use crate::controls;
 use crate::dnd_options::{DndOptions, hours_label, quiet_hours};
+use crate::keep_awake::{self, KeepAwake, Length};
+use crate::keys::{Follow, KeyTarget as _};
 use crate::night_options::NightOptions;
 use crate::notifications::NotificationState;
 use crate::panel::{PanelGeometry, PanelKind};
@@ -46,7 +46,8 @@ struct WifiListShown(bool);
 impl gpui::Global for WifiListShown {}
 
 pub fn wifi_list_shown(cx: &App) -> bool {
-    cx.try_global::<WifiListShown>().is_some_and(|shown| shown.0)
+    cx.try_global::<WifiListShown>()
+        .is_some_and(|shown| shown.0)
 }
 
 #[derive(Clone)]
@@ -229,7 +230,11 @@ impl QuickPanelView {
     fn choose_device(&mut self, id: u32, direction: Direction, cx: &mut Context<Self>) {
         self.choosing += 1;
         self.chosen += 1;
-        for device in self.devices.iter_mut().filter(|device| device.direction == direction) {
+        for device in self
+            .devices
+            .iter_mut()
+            .filter(|device| device.direction == direction)
+        {
             device.current = device.id == id;
         }
         cx.notify();
@@ -251,7 +256,9 @@ impl QuickPanelView {
     }
 
     fn devices(&self, direction: Direction) -> impl Iterator<Item = &AudioDevice> {
-        self.devices.iter().filter(move |device| device.direction == direction)
+        self.devices
+            .iter()
+            .filter(move |device| device.direction == direction)
     }
 
     fn go(&mut self, page: Page, cx: &mut Context<Self>) {
@@ -297,7 +304,11 @@ impl QuickPanelView {
             .path(icon)
             .size(px(18.))
             .flex_none()
-            .text_color(rgb(if is_muted { crate::theme::URGENT } else { theme.text }));
+            .text_color(rgb(if is_muted {
+                crate::theme::URGENT
+            } else {
+                theme.text
+            }));
         let square = div()
             .id(SharedString::from(format!("quick-{name}")))
             .size(px(TARGET))
@@ -454,17 +465,21 @@ impl QuickPanelView {
                     )
             })
             .collect();
-        page().child(kit::back_header(title, Self::back(cx))).child(self.follow.keep(
-            div()
-                .id("sound-devices")
-                .flex()
-                .flex_col()
-                .gap(px(design::SPACE_SM))
-                .max_h(px(400.))
-                .overflow_y_scroll()
-                .when(rows.is_empty(), |el| el.child(kit::card_note("No devices found.")))
-                .children(rows),
-        ))
+        page().child(kit::back_header(title, Self::back(cx))).child(
+            self.follow.keep(
+                div()
+                    .id("sound-devices")
+                    .flex()
+                    .flex_col()
+                    .gap(px(design::SPACE_SM))
+                    .max_h(px(400.))
+                    .overflow_y_scroll()
+                    .when(rows.is_empty(), |el| {
+                        el.child(kit::card_note("No devices found."))
+                    })
+                    .children(rows),
+            ),
+        )
     }
 
     fn tiles(&self, cx: &mut Context<Self>) -> Vec<Div> {
@@ -482,8 +497,7 @@ impl QuickPanelView {
         let dnd = self.notifications.read(cx).dnd_effective();
         let hours = quiet_hours(&settings.notifications)
             .map(|hours| hours_label(hours, settings.clock.twelve_hour));
-        let dnd_status =
-            hours.unwrap_or_else(|| if dnd { "On" } else { "Off" }.to_string());
+        let dnd_status = hours.unwrap_or_else(|| if dnd { "On" } else { "Off" }.to_string());
         let night = (
             settings.night_light.enabled,
             settings.night_light.window_start.is_some()
@@ -546,7 +560,8 @@ impl QuickPanelView {
             dnd_status,
             dnd,
             cx.listener(|this, _, _, cx| {
-                this.notifications.update(cx, |state, cx| state.toggle_dnd(cx));
+                this.notifications
+                    .update(cx, |state, cx| state.toggle_dnd(cx));
             }),
             Some((
                 "Do not disturb options",
@@ -634,9 +649,8 @@ impl QuickPanelView {
                                         .text_color(rgb(theme.accent_text))
                                         .font_weight(FontWeight::SEMIBOLD)
                                 } else {
-                                    el.text_color(rgb(theme.text)).hover(|el| {
-                                        el.bg(rgb(crate::theme::current().surface))
-                                    })
+                                    el.text_color(rgb(theme.text))
+                                        .hover(|el| el.bg(rgb(crate::theme::current().surface)))
                                 }
                             })
                             .child(match profile {
@@ -739,17 +753,16 @@ impl QuickPanelView {
     fn dnd_page(&self, options: Entity<DndOptions>, cx: &mut Context<Self>) -> Div {
         let on = self.notifications.read(cx).dnd_effective();
         page()
-            .child(
-                kit::back_header("Do not disturb", Self::back(cx)).child(
-                    controls::header_switch(
-                        "dnd-toggle",
-                        on,
-                        cx.listener(|this, _, _, cx| {
-                            this.notifications.update(cx, |state, cx| state.toggle_dnd(cx));
-                        }),
-                    ),
+            .child(kit::back_header("Do not disturb", Self::back(cx)).child(
+                controls::header_switch(
+                    "dnd-toggle",
+                    on,
+                    cx.listener(|this, _, _, cx| {
+                        this.notifications
+                            .update(cx, |state, cx| state.toggle_dnd(cx));
+                    }),
                 ),
-            )
+            ))
             .child(options)
     }
 
@@ -783,9 +796,7 @@ impl QuickPanelView {
                         .min_w_0()
                         .child(choice.label())
                         .when(current && choice != Length::UntilTurnedOff, |el| {
-                            el.child(
-                                kit::card_note(&status).font_weight(FontWeight::NORMAL),
-                            )
+                            el.child(kit::card_note(&status).font_weight(FontWeight::NORMAL))
                         }),
                 )
                 .when(current, |el| {
@@ -1081,10 +1092,13 @@ fn tile(
 fn battery_line(battery: Battery) -> Div {
     let theme = crate::theme::current();
     let low = battery.percent <= 15 && !battery.on_ac;
-    let color = if low { crate::theme::URGENT } else { theme.text };
+    let color = if low {
+        crate::theme::URGENT
+    } else {
+        theme.text
+    };
     let status = battery_status(&battery);
-    let icon =
-        crate::bar::battery_icon_svg(battery.percent, battery.charging, battery.on_ac);
+    let icon = crate::bar::battery_icon_svg(battery.percent, battery.charging, battery.on_ac);
     div()
         .flex()
         .items_center()
@@ -1205,8 +1219,16 @@ mod tests {
     #[test]
     fn devices_are_read_again_soon_only_when_the_list_may_be_old() {
         assert_eq!(devices_wait(false, true, true), DEVICES_CHECK);
-        assert_eq!(devices_wait(true, true, true), DEVICES_AGAIN, "just changed");
-        assert_eq!(devices_wait(false, false, true), DEVICES_AGAIN, "failed or ignored");
+        assert_eq!(
+            devices_wait(true, true, true),
+            DEVICES_AGAIN,
+            "just changed"
+        );
+        assert_eq!(
+            devices_wait(false, false, true),
+            DEVICES_AGAIN,
+            "failed or ignored"
+        );
         assert_eq!(devices_wait(false, true, false), DEVICES_AGAIN, "no events");
     }
 

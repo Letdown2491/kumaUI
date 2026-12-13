@@ -8,8 +8,7 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    HighlightStyle, SharedString, StyledText, TextAlign, canvas, div, point, prelude::*, px,
-    rgb,
+    HighlightStyle, SharedString, StyledText, TextAlign, canvas, div, point, prelude::*, px, rgb,
 };
 
 const MAX_WIDTH: f32 = 240.;
@@ -128,11 +127,14 @@ pub fn label(label: Label, pass: Option<(Instant, Pace)>) -> gpui::Stateful<gpui
                         title.color = rgb(title_color).into();
                         let mut artist = style.to_run(text.len() - split);
                         artist.color = rgb(artist_color).into();
-                        let runs: Vec<_> =
-                            [title, artist].into_iter().filter(|run| run.len > 0).collect();
-                        let line = window
-                            .text_system()
-                            .shape_line(text, px(TEXT_SIZE), &runs, None);
+                        let runs: Vec<_> = [title, artist]
+                            .into_iter()
+                            .filter(|run| run.len > 0)
+                            .collect();
+                        let line =
+                            window
+                                .text_system()
+                                .shape_line(text, px(TEXT_SIZE), &runs, None);
                         let overflow = f32::from(line.width() - bounds.size.width);
                         let next = (!cx.reduce_motion())
                             .then(|| step(started.elapsed(), overflow))

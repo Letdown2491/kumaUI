@@ -77,7 +77,9 @@ fn fc_match_monospace() -> Option<String> {
     if !output.status.success() {
         return None;
     }
-    String::from_utf8(output.stdout).ok().map(|family| family.trim().to_string())
+    String::from_utf8(output.stdout)
+        .ok()
+        .map(|family| family.trim().to_string())
 }
 
 #[cfg(test)]
@@ -91,19 +93,28 @@ mod tests {
     #[test]
     fn fontconfig_answer_wins_when_installed() {
         let installed = set(&["Noto Sans Mono", "Noto Sans"]);
-        assert_eq!(pick(None, Some("Noto Sans Mono"), &installed), "Noto Sans Mono");
+        assert_eq!(
+            pick(None, Some("Noto Sans Mono"), &installed),
+            "Noto Sans Mono"
+        );
     }
 
     #[test]
     fn explicit_theme_family_wins_when_installed() {
         let installed = set(&["JetBrains Mono", "Noto Sans Mono"]);
-        assert_eq!(pick(Some("JetBrains Mono"), Some("Noto Sans Mono"), &installed), "JetBrains Mono");
+        assert_eq!(
+            pick(Some("JetBrains Mono"), Some("Noto Sans Mono"), &installed),
+            "JetBrains Mono"
+        );
     }
 
     #[test]
     fn explicit_theme_family_is_dropped_when_not_installed() {
         let installed = set(&["Noto Sans Mono"]);
-        assert_eq!(pick(Some("Fantasy Font"), Some("Noto Sans Mono"), &installed), "Noto Sans Mono");
+        assert_eq!(
+            pick(Some("Fantasy Font"), Some("Noto Sans Mono"), &installed),
+            "Noto Sans Mono"
+        );
     }
 
     #[test]
@@ -111,13 +122,19 @@ mod tests {
         // fc-match echoes garbage for a garbage query, so it must not be
         // trusted blindly
         let installed = set(&["DejaVu Sans Mono"]);
-        assert_eq!(pick(None, Some("Does Not Exist"), &installed), "DejaVu Sans Mono");
+        assert_eq!(
+            pick(None, Some("Does Not Exist"), &installed),
+            "DejaVu Sans Mono"
+        );
     }
 
     #[test]
     fn multi_family_matches_use_the_first_name() {
         let installed = set(&["adwaita mono"]);
-        assert_eq!(pick(None, Some("Adwaita Mono,Adwaita Mono"), &installed), "Adwaita Mono");
+        assert_eq!(
+            pick(None, Some("Adwaita Mono,Adwaita Mono"), &installed),
+            "Adwaita Mono"
+        );
     }
 
     #[test]

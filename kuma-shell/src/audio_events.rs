@@ -47,14 +47,18 @@ static DEVICE_WATCHERS: Mutex<Vec<Sender<()>>> = Mutex::new(Vec::new());
 /// sender is for asking for a look.
 pub fn watch_devices() -> (Sender<()>, Receiver<()>) {
     let (sender, receiver) = smol::channel::bounded(1);
-    let mut watchers = DEVICE_WATCHERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut watchers = DEVICE_WATCHERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     watchers.retain(|watcher| !watcher.is_closed());
     watchers.push(sender.clone());
     (sender, receiver)
 }
 
 fn devices_changed() {
-    let watchers = DEVICE_WATCHERS.lock().unwrap_or_else(PoisonError::into_inner);
+    let watchers = DEVICE_WATCHERS
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     for watcher in watchers.iter() {
         let _ = watcher.try_send(());
     }
@@ -251,14 +255,20 @@ mod tests {
     #[test]
     fn sinks_sources_and_defaults_are_hints() {
         let hint = |packet: Vec<u8>| hint(&packet, protocol::MAX_VERSION);
-        for facility in [SubscriptionEventFacility::Sink, SubscriptionEventFacility::Source] {
+        for facility in [
+            SubscriptionEventFacility::Sink,
+            SubscriptionEventFacility::Source,
+        ] {
             // a volume drag sends many of these, and must not list devices
             assert_eq!(hint(event(facility)), Hint::Levels);
             for change in [SubscriptionEventType::New, SubscriptionEventType::Removed] {
                 assert_eq!(hint(event_of(facility, change)), Hint::Devices);
             }
         }
-        assert_eq!(hint(event(SubscriptionEventFacility::Server)), Hint::Devices);
+        assert_eq!(
+            hint(event(SubscriptionEventFacility::Server)),
+            Hint::Devices
+        );
         assert_eq!(hint(event(SubscriptionEventFacility::Client)), Hint::None);
     }
 
@@ -273,7 +283,11 @@ mod tests {
         assert!(first.try_recv().is_err(), "one hint says it all");
         let _third = watch_devices();
         let watchers = DEVICE_WATCHERS.lock().unwrap();
-        assert!(!watchers.iter().any(|watcher| watcher.same_channel(&dropped)));
+        assert!(
+            !watchers
+                .iter()
+                .any(|watcher| watcher.same_channel(&dropped))
+        );
     }
 
     #[test]

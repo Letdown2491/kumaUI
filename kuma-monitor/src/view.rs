@@ -11,11 +11,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    prelude::*, App, ClickEvent, ClipboardItem, Context, Div, FocusHandle, Focusable, IntoElement,
+    App, ClickEvent, ClipboardItem, Context, Div, FocusHandle, Focusable, IntoElement,
     KeyDownEvent, Keystroke, MouseButton, Render, Rgba, ScrollStrategy, SharedString, Stateful,
-    UniformListScrollHandle, WeakEntity, Window, div, px, uniform_list,
+    UniformListScrollHandle, WeakEntity, Window, div, prelude::*, px, uniform_list,
 };
 
+use crate::detail::{self, Detail};
+use crate::drives::{self, Drive};
+use crate::gpu;
 use crate::niri;
 use crate::sample::{self, AppGroup, GroupHit, ProcRow, Sampler, Snapshot, SortKey};
 use crate::stats::{Stats, Vitals};
@@ -54,9 +57,9 @@ impl BeatState {
             log::debug!("niri join unavailable this beat: {err:#}");
             Vec::new()
         });
-        let niri_tiled = windows.iter().any(|w| {
-            w.pid == Some(std::process::id()) && w.is_floating == Some(false)
-        });
+        let niri_tiled = windows
+            .iter()
+            .any(|w| w.pid == Some(std::process::id()) && w.is_floating == Some(false));
         let snap = self.sampler.beat(&windows);
         let (vitals, cores) = self.stats.beat();
         BeatOut {
@@ -142,6 +145,61 @@ impl Col {
     }
 }
 
+/// The vitals cards that open a drop-down.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum Card {
+    Cores,
+    Gpu,
+    Battery,
+    Mem,
+    Disks,
+    Drives,
+    Nets,
+}
+
+impl Card {
+    const ALL: [Card; 7] = [
+        Card::Cores,
+        Card::Gpu,
+        Card::Battery,
+        Card::Mem,
+        Card::Disks,
+        Card::Drives,
+        Card::Nets,
+    ];
+
+    /// Its name in the state file.
+    fn name(self) -> &'static str {
+        match self {
+            Card::Cores => "cores",
+            Card::Gpu => "gpu",
+            Card::Battery => "battery",
+            Card::Mem => "memory",
+            Card::Disks => "disks",
+            Card::Drives => "drives",
+            Card::Nets => "network",
+        }
+    }
+}
+
+/// What the details panel is about.
+#[derive(Clone, PartialEq, Debug)]
+enum Target {
+    Process(u32),
+    /// An app, by its group key.
+    App(String),
+}
+
+/// The open details panel.
+struct OpenDetail {
+    target: Target,
+    /// The process last read: for an app, its main one. None until the
+    /// first read lands.
+    read: Option<Detail>,
+    /// It ended while the panel was open. What was read stays.
+    ended: bool,
+}
+
 /// One visible line: an app's row (with its fold state), one of its
 /// members when unfolded, or the background summary.
 enum Item {
@@ -174,6 +232,8 @@ pub(crate) struct MonitorView {
     net_hist: Vec<f32>,
     temp_hist: Vec<f32>,
     procs_hist: Vec<f32>,
+    /// How busy the busiest graphics card was, in percent.
+    gpu_hist: Vec<f32>,
     /// Memory usage in percent, the mem card's sparkline: a fixed
     /// 0-100 scale, since memory's moves are too small for
     /// peak-scaling to tell the truth about.
@@ -187,11 +247,8 @@ pub(crate) struct MonitorView {
     power_hist: Vec<f32>,
     power_window: Vec<f32>,
     power_state: Option<kuma_platform::battery::State>,
-    show_cores: bool,
-    show_battery: bool,
-    show_nets: bool,
-    show_disks: bool,
-    show_mem: bool,
+    /// The cards whose drop-downs are open.
+    open_cards: HashSet<Card>,
     swap_used: u64,
     swap_total: u64,
     /// The app groups, persistent across beats: existing groups keep
@@ -207,6 +264,8 @@ pub(crate) struct MonitorView {
     expanded_apps: HashSet<String>,
     show_background: bool,
     sort: SortKey,
+    /// Biggest (or last) first. Clicking the active column flips it.
+    sort_down: bool,
     mem_used: u64,
     mem_total: u64,
     palette_beat: kuma_platform::palette::Beat,
@@ -222,6 +281,14 @@ pub(crate) struct MonitorView {
     /// until the first arrow press or row click, so a window nobody
     /// has steered in wears no highlight.
     cursor: Option<usize>,
+    /// The drives and their health. Empty hides their card.
+    drives: Vec<Drive>,
+    /// The drive whose self-test is waiting for the password.
+    test_asked: Option<String>,
+    /// The drive whose self-test didn't start, and why.
+    test_refused: Option<(String, String)>,
+    /// The details of the row last aimed at, while open.
+    detail: Option<OpenDetail>,
     /// The pid one SIGTERM already went to from the kill key: a
     /// second kill key on the same row means the ask did not land,
     /// and arms the SIGKILL card instead.
@@ -293,12 +360,13 @@ impl MonitorView {
         // launch, not an error; a malformed line dies quietly so a
         // future key cannot break an older reader.
         let state_path = Self::state_path();
-        let (saved_sort, saved_filter) = state_path
+        let saved = state_path
             .as_deref()
             .and_then(|path| std::fs::read_to_string(path).ok())
             .as_deref()
             .map(parse_state)
-            .unwrap_or((None, None));
+            .unwrap_or_default();
+        let sort = saved.sort.unwrap_or(SortKey::Cpu);
         let mut view = Self {
             history: Vec::new(),
             vitals: Vitals::default(),
@@ -306,34 +374,36 @@ impl MonitorView {
             net_hist: Vec::new(),
             temp_hist: Vec::new(),
             procs_hist: Vec::new(),
+            gpu_hist: Vec::new(),
             mem_hist: Vec::new(),
             core_usage: Vec::new(),
             power_hist: Vec::new(),
             power_window: Vec::new(),
             power_state: None,
-            show_cores: false,
-            show_battery: false,
-            show_nets: false,
-            show_disks: false,
-            show_mem: false,
+            open_cards: saved.cards,
             swap_used: 0,
             swap_total: 0,
             groups: Vec::new(),
             group_hists: HashMap::new(),
-            expanded_apps: HashSet::new(),
-            show_background: false,
-            sort: saved_sort.unwrap_or(SortKey::Cpu),
+            expanded_apps: saved.unfolded,
+            show_background: saved.background,
+            sort,
+            sort_down: saved.down.unwrap_or(sort.sorts_down()),
             mem_used: 0,
             mem_total: 0,
             palette_beat: kuma_platform::palette::Beat::new(),
             scroll: UniformListScrollHandle::new(),
-            filter: saved_filter.unwrap_or_default(),
+            filter: saved.filter,
             copied_flash: None,
             cursor: None,
+            drives: Vec::new(),
+            test_asked: None,
+            test_refused: None,
+            detail: None,
             sigterm_pid: None,
             kill_confirm: None,
             signal_flash: None,
-            pending_sort: saved_sort.is_some(),
+            pending_sort: saved.sort.is_some(),
             state_path,
             // the fold's niri half, seeded: a window is not in niri's
             // list until it maps, so until the first beat the best
@@ -364,13 +434,13 @@ impl MonitorView {
             loop {
                 // ownership ping-pongs through the pool: the state
                 // comes back with its deltas intact
-                let (next, out) =
-                    cx.background_executor()
-                        .spawn(async move {
-                            let out = beat.run();
-                            (beat, out)
-                        })
-                        .await;
+                let (next, out) = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let out = beat.run();
+                        (beat, out)
+                    })
+                    .await;
                 beat = next;
                 let alive = this
                     .update(cx, |this, cx| {
@@ -381,6 +451,28 @@ impl MonitorView {
                     break;
                 }
                 cx.background_executor().timer(Duration::from_secs(1)).await;
+            }
+        })
+        .detach();
+
+        // the drives' health moves in hours, so it has a slow beat of
+        // its own, quicker only while a self-test counts down
+        cx.spawn(async move |this, cx| {
+            loop {
+                let read = cx
+                    .background_executor()
+                    .spawn(async { drives::read() })
+                    .await;
+                let Ok(testing) = this.update(cx, |this, cx| this.take_drives(read, cx)) else {
+                    break;
+                };
+                for _ in 0..if testing { 1 } else { 12 } {
+                    cx.background_executor().timer(Duration::from_secs(5)).await;
+                    // one just started: don't sit out the long wait
+                    if this.read_with(cx, |this, _| this.testing()).unwrap_or(true) {
+                        break;
+                    }
+                }
             }
         })
         .detach();
@@ -400,6 +492,12 @@ impl MonitorView {
     fn apply_beat(&mut self, out: BeatOut, cx: &mut Context<Self>) {
         self.sync_palette();
         self.niri_tiled = out.niri_tiled;
+        // an idle process can still change its state or folder, so this
+        // does not wait for a beat that differs; nobody sees it while
+        // the window is hidden
+        if self.painted {
+            self.load_detail(cx);
+        }
         // an equal beat applies nothing: the table, the rings, and
         // the repaint are all skipped, so an idle machine stops
         // repainting once a second. Vitals ride the same gate: a
@@ -439,7 +537,8 @@ impl MonitorView {
                 );
             }
             let live: HashSet<&str> = self.groups.iter().map(|g| g.key.as_str()).collect();
-            self.group_hists.retain(|key, _| live.contains(key.as_str()));
+            self.group_hists
+                .retain(|key, _| live.contains(key.as_str()));
             // unfolded state dies with its group too, like the rings:
             // without this the set gathers the keys of every app ever
             // expanded, forever
@@ -449,7 +548,7 @@ impl MonitorView {
             // user's say-so, like any other launch
             if self.pending_sort {
                 self.pending_sort = false;
-                sample::sort_groups(&mut self.groups, self.sort);
+                sample::sort_groups(&mut self.groups, self.sort, self.sort_down);
             }
         }
 
@@ -472,6 +571,10 @@ impl MonitorView {
             push_hist(&mut self.temp_hist, temp, CARD_HIST);
         }
         push_hist(&mut self.procs_hist, vitals.procs_running as f32, CARD_HIST);
+        if !vitals.gpus.is_empty() {
+            let busy = gpu::busiest(&vitals.gpus).map_or(0., |(_, reading)| reading.busy);
+            push_hist(&mut self.gpu_hist, busy, CARD_HIST);
+        }
         let mem_pct_now = if snap.mem_total > 0 {
             snap.mem_used as f32 / snap.mem_total as f32 * 100.
         } else {
@@ -494,11 +597,26 @@ impl MonitorView {
         self.hists_snap = Arc::new(self.group_hists.clone());
     }
 
+    /// Sort by a column, or flip the one already sorted by.
     fn set_sort(&mut self, key: SortKey, cx: &mut Context<Self>) {
+        self.sort_down = if self.sort == key {
+            !self.sort_down
+        } else {
+            key.sorts_down()
+        };
         self.sort = key;
-        sample::sort_groups(&mut self.groups, key);
+        sample::sort_groups(&mut self.groups, key, self.sort_down);
         self.save_state();
         self.refresh_snapshots();
+        cx.notify();
+    }
+
+    /// Open or close a card's drop-down.
+    fn toggle_card(&mut self, card: Card, cx: &mut Context<Self>) {
+        if !self.open_cards.remove(&card) {
+            self.open_cards.insert(card);
+        }
+        self.save_soon(cx);
         cx.notify();
     }
 
@@ -513,15 +631,36 @@ impl MonitorView {
         kuma_platform::config::state_file("kuma-monitor")
     }
 
-    /// The knobs' text, one line each: the sort key's own name and
-    /// the filter buffer whole (it can hold an equals sign; the
-    /// grammar's split at the first `=` keeps the value's tail). The
-    /// render is the platform's, the keys are this app's.
+    /// The knobs' text, one line each. An unfolded app gets a line of
+    /// its own, since its name may hold any character. The filter goes
+    /// in whole (it can hold an equals sign; the grammar's split at the
+    /// first `=` keeps the value's tail). The render is the platform's,
+    /// the keys are this app's.
     fn state_text(&self) -> String {
-        kuma_platform::config::render([
+        let cards: Vec<&str> = Card::ALL
+            .into_iter()
+            .filter(|card| self.open_cards.contains(card))
+            .map(Card::name)
+            .collect();
+        let cards = cards.join(",");
+        let mut unfolded: Vec<&str> = self.expanded_apps.iter().map(String::as_str).collect();
+        unfolded.sort_unstable();
+        let mut records = vec![
             ("sort", self.sort.name()),
+            ("direction", if self.sort_down { "down" } else { "up" }),
             ("filter", self.filter.as_str()),
-        ])
+            ("cards", cards.as_str()),
+            (
+                "background",
+                if self.show_background {
+                    "open"
+                } else {
+                    "closed"
+                },
+            ),
+        ];
+        records.extend(unfolded.into_iter().map(|key| ("unfolded", key)));
+        kuma_platform::config::render(records)
     }
 
     /// The knobs land through the platform's atomic write: one
@@ -550,6 +689,174 @@ impl MonitorView {
             |this| &mut this.save_pending,
             |this| this.save_state(),
         );
+    }
+
+    // ---------- the drives ----------
+
+    /// Land one read of the drives. Returns whether a self-test runs.
+    fn take_drives(&mut self, read: zbus::Result<Vec<Drive>>, cx: &mut Context<Self>) -> bool {
+        // old health is worse than none, so a failed read clears it
+        let drives = read.unwrap_or_else(|err| {
+            log::info!("the drives' health could not be read: {err}");
+            Vec::new()
+        });
+        if self.drives != drives {
+            self.drives = drives;
+            cx.notify();
+        }
+        self.testing()
+    }
+
+    fn testing(&self) -> bool {
+        self.drives.iter().any(|drive| {
+            drive
+                .report
+                .as_ref()
+                .is_some_and(|report| matches!(report.test, drives::Test::Running { .. }))
+        })
+    }
+
+    /// Start one drive's self-test. udisks2 asks for the password.
+    fn start_test(&mut self, path: String, kind: drives::Kind, cx: &mut Context<Self>) {
+        if self.test_asked.is_some() {
+            return;
+        }
+        self.test_asked = Some(path.clone());
+        self.test_refused = None;
+        cx.notify();
+        cx.spawn(async move |this, cx| {
+            let drive = path.clone();
+            let (started, read) = cx
+                .background_executor()
+                .spawn(async move {
+                    let started = drives::start_test(&drive, kind);
+                    (started, drives::read())
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.test_asked = None;
+                // a password not given is an answer, not a failure
+                if let Err(why) = started {
+                    this.test_refused = Some((path, why));
+                }
+                this.take_drives(read, cx);
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    // ---------- the details panel ----------
+
+    /// Aim the cursor at a row. An open panel follows it.
+    fn aim(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.cursor = Some(ix);
+        if self.detail.is_some() {
+            self.open_detail(cx);
+        }
+        cx.notify();
+    }
+
+    /// What the cursor's row is about. The background summary is about
+    /// no process in particular.
+    fn cursor_target(&self) -> Option<Target> {
+        match self.visible_items().into_iter().nth(self.cursor?)? {
+            Item::Group { key, .. } => Some(Target::App(key)),
+            Item::Member { group, member } => {
+                let row = self.groups.get(group)?.members.get(member)?;
+                Some(Target::Process(row.pid))
+            }
+            Item::BgSummary { .. } => None,
+        }
+    }
+
+    /// Show the cursor row's details. The panel stays as it was on a
+    /// row without any.
+    fn open_detail(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.cursor_target() else {
+            return;
+        };
+        if self
+            .detail
+            .as_ref()
+            .is_some_and(|open| open.target == target)
+        {
+            return;
+        }
+        self.detail = Some(OpenDetail {
+            target,
+            read: None,
+            ended: false,
+        });
+        self.load_detail(cx);
+        cx.notify();
+    }
+
+    /// Enter: open the cursor row's details, or close them.
+    fn toggle_detail(&mut self, cx: &mut Context<Self>) {
+        let target = self.cursor_target();
+        if self.detail.is_some()
+            && (target.is_none()
+                || self.detail.as_ref().map(|open| &open.target) == target.as_ref())
+        {
+            self.detail = None;
+            cx.notify();
+        } else {
+            self.open_detail(cx);
+        }
+    }
+
+    /// The panel takes its room from the table, and grows when its
+    /// first read lands: keep the row it is about in view.
+    fn keep_cursor_in_view(&self) {
+        if let Some(ix) = self.cursor {
+            self.scroll.scroll_to_item(ix, ScrollStrategy::Center);
+        }
+    }
+
+    /// The process behind a target: an app's is the one with the
+    /// window, or its oldest.
+    fn target_pid(&self, target: &Target) -> Option<u32> {
+        match target {
+            Target::Process(pid) => Some(*pid),
+            Target::App(key) => {
+                let group = self.groups.iter().find(|group| &group.key == key)?;
+                group
+                    .members
+                    .iter()
+                    .find(|row| row.window.is_some())
+                    .or(group.members.first())
+                    .map(|row| row.pid)
+            }
+        }
+    }
+
+    /// Read the open target's process, off the UI thread.
+    fn load_detail(&mut self, cx: &mut Context<Self>) {
+        let Some(target) = self.detail.as_ref().map(|open| open.target.clone()) else {
+            return;
+        };
+        let pid = self.target_pid(&target);
+        cx.spawn(async move |this, cx| {
+            let read = cx
+                .background_executor()
+                .spawn(async move { pid.and_then(detail::read) })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                // the panel may have closed or moved on meanwhile
+                let Some(open) = this.detail.as_mut().filter(|open| open.target == target) else {
+                    return;
+                };
+                let first = open.read.is_none() && !open.ended;
+                if land_detail(open, read) {
+                    if first {
+                        this.keep_cursor_in_view();
+                    }
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     // ---------- the kill path ----------
@@ -586,6 +893,9 @@ impl MonitorView {
         });
         self.scroll
             .scroll_to_item(self.cursor.unwrap(), ScrollStrategy::Center);
+        if self.detail.is_some() {
+            self.open_detail(cx);
+        }
         cx.notify();
     }
 
@@ -662,11 +972,23 @@ impl MonitorView {
             .sum();
         let bg_cpu: f32 = background
             .iter()
-            .map(|(index, _)| self.groups[*index].members.iter().map(|row| row.cpu).sum::<f32>())
+            .map(|(index, _)| {
+                self.groups[*index]
+                    .members
+                    .iter()
+                    .map(|row| row.cpu)
+                    .sum::<f32>()
+            })
             .sum();
         let bg_mem: u64 = background
             .iter()
-            .map(|(index, _)| self.groups[*index].members.iter().map(|row| row.mem).sum::<u64>())
+            .map(|(index, _)| {
+                self.groups[*index]
+                    .members
+                    .iter()
+                    .map(|row| row.mem)
+                    .sum::<u64>()
+            })
             .sum();
         // the summary is a table row like any other: with a filter
         // active it shows only when the filter found something in
@@ -682,7 +1004,11 @@ impl MonitorView {
             });
         }
         for (index, hit) in &background {
-            let surfaced = if filtering { hit.is_some() } else { self.show_background };
+            let surfaced = if filtering {
+                hit.is_some()
+            } else {
+                self.show_background
+            };
             if surfaced {
                 push_group_rows(
                     &mut items,
@@ -776,6 +1102,15 @@ impl Render for MonitorView {
                     return;
                 }
                 match event.keystroke.key.as_str() {
+                    "enter" if !event.keystroke.modifiers.modified() => {
+                        this.toggle_detail(cx);
+                        return;
+                    }
+                    "escape" if this.detail.is_some() => {
+                        this.detail = None;
+                        cx.notify();
+                        return;
+                    }
                     "up" | "down" => {
                         this.move_cursor(event.keystroke.key == "down", cx);
                         return;
@@ -856,14 +1191,7 @@ impl Render for MonitorView {
                                     .enumerate()
                                     .map(|(offset, item)| {
                                         let ix = range.start + offset;
-                                        list_item(
-                                            item,
-                                            ix,
-                                            cursor,
-                                            &groups,
-                                            &group_hists,
-                                            &this2,
-                                        )
+                                        list_item(item, ix, cursor, &groups, &group_hists, &this2)
                                     })
                                     .collect()
                             })
@@ -872,6 +1200,7 @@ impl Render for MonitorView {
                         )
                     }),
             )
+            .children(self.detail_panel())
             // the armed SIGKILL, a card above the footer: the row it
             // would kill named whole, the two keys that answer. Any
             // other key unwound the arm already (the listener), so
@@ -927,15 +1256,21 @@ impl MonitorView {
         // single-width card is the same width in every row by
         // construction; flex distribution kept drifting by pixels.
         let battery = kuma_platform::battery::total(&v.batteries);
-        // beside a battery card the cpu card is one column, with the
-        // other cards' window
-        let cpu_hist = match battery {
-            Some(_) => &self.history[self.history.len().saturating_sub(CARD_HIST)..],
-            None => &self.history[..],
+        // the graphics and drives cards add a column, and no height: the
+        // table keeps its room. The wide cards fill what is left over
+        let has_gpu = !v.gpus.is_empty();
+        let has_drives = !self.drives.is_empty();
+        let columns: u16 = if has_gpu || has_drives { 4 } else { 3 };
+        let cpu_span = columns - 1 - u16::from(has_gpu) - u16::from(battery.is_some());
+        let mem_span = columns - 2 - u16::from(has_drives);
+        // one column wide, it shows the other cards' window
+        let cpu_hist = match cpu_span {
+            1 => &self.history[self.history.len().saturating_sub(CARD_HIST)..],
+            _ => &self.history[..],
         };
         let cpu_card = self
             .card_base("CPU")
-            .when(battery.is_none(), |card| card.col_span(2))
+            .col_span(cpu_span)
             .child(
                 div()
                     .text_size(px(14.))
@@ -962,26 +1297,21 @@ impl MonitorView {
             .on_click({
                 let this = this.clone();
                 move |_, _, app| {
-                    let _ = this.update(app, |this, cx| {
-                        this.show_cores = !this.show_cores;
-                        cx.notify();
-                    });
+                    let _ = this.update(app, |this, cx| this.toggle_card(Card::Cores, cx));
                 }
             })
             .debug_selector(|| "card-cpu".into());
 
         let temp_card = self
             .card_base("TEMP")
-            .child(
-                div()
-                    .text_size(px(14.))
-                    .truncate()
-                    .child(match v.cpu_temp {
-                        Some(t) => format!("{t:.1}\u{b0}C"),
-                        None => "\u{2014}".to_string(),
-                    }),
+            .child(div().text_size(px(14.)).truncate().child(match v.cpu_temp {
+                Some(t) => format!("{t:.1}\u{b0}C"),
+                None => "\u{2014}".to_string(),
+            }))
+            .children(
+                (!self.temp_hist.is_empty())
+                    .then(|| spark(&self.temp_hist, Some(100.), CARD_SPARK_H)),
             )
-            .children((!self.temp_hist.is_empty()).then(|| spark(&self.temp_hist, Some(100.), CARD_SPARK_H)))
             .child(
                 div()
                     .text_size(px(9.))
@@ -997,10 +1327,43 @@ impl MonitorView {
             )
             .debug_selector(|| "card-temp".into());
 
+        let gpu_card = has_gpu.then(|| {
+            let (value, note) = gpu_lines(&v.gpus);
+            self.card_base("GPU")
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .truncate()
+                        .debug_selector(|| "val-gpu".into())
+                        .child(value),
+                )
+                .child(spark(&self.gpu_hist, Some(100.), CARD_SPARK_H))
+                .child(
+                    div()
+                        .text_size(px(9.))
+                        .text_color(theme::text_dim())
+                        .truncate()
+                        .child(note),
+                )
+                .id("card-gpu")
+                .on_click({
+                    let this = this.clone();
+                    move |_, _, app| {
+                        let _ = this.update(app, |this, cx| this.toggle_card(Card::Gpu, cx));
+                    }
+                })
+                .debug_selector(|| "card-gpu".into())
+        });
+
         let battery_card = battery.map(|total| {
             let limit = v.batteries.iter().find_map(|battery| battery.limit);
             self.card_base("BATTERY")
-                .child(div().text_size(px(14.)).truncate().child(format!("{}%", total.percent)))
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .truncate()
+                        .child(format!("{}%", total.percent)),
+                )
                 .children(
                     (total.power.is_some() && !self.power_hist.is_empty())
                         .then(|| spark(&self.power_hist, None, CARD_SPARK_H)),
@@ -1016,10 +1379,7 @@ impl MonitorView {
                 .on_click({
                     let this = this.clone();
                     move |_, _, app| {
-                        let _ = this.update(app, |this, cx| {
-                            this.show_battery = !this.show_battery;
-                            cx.notify();
-                        });
+                        let _ = this.update(app, |this, cx| this.toggle_card(Card::Battery, cx));
                     }
                 })
                 .debug_selector(|| "card-battery".into())
@@ -1038,9 +1398,13 @@ impl MonitorView {
             );
         } else {
             psi_card = psi_card.child(
-                div().flex().flex_col().gap_1().justify_center().h_full().children(
-                    PSI_ROWS.map(|(name, slot)| psi_row(name, v.psi[slot])),
-                ),
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .justify_center()
+                    .h_full()
+                    .children(PSI_ROWS.map(|(name, slot)| psi_row(name, v.psi[slot]))),
             );
         }
         let psi_card = psi_card.debug_selector(|| "card-psi".into());
@@ -1052,21 +1416,25 @@ impl MonitorView {
         let load_card = {
             let mut card = self.card_base("LOAD");
             if v.core_count > 0 {
-                card = card.child(
-                    div().flex().flex_col().gap_1().justify_center().h_full().children(
-                        ["1m", "5m", "15m"]
-                            .iter()
-                            .zip(v.load)
-                            .map(|(window, value)| {
-                                meter_row(
-                                    window,
-                                    format!("{value:.2}"),
-                                    (value / cores).clamp(0., 1.),
-                                    value > cores,
-                                )
-                            }),
-                    ),
-                );
+                card =
+                    card.child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .justify_center()
+                            .h_full()
+                            .children(["1m", "5m", "15m"].iter().zip(v.load).map(
+                                |(window, value)| {
+                                    meter_row(
+                                        window,
+                                        format!("{value:.2}"),
+                                        (value / cores).clamp(0., 1.),
+                                        value > cores,
+                                    )
+                                },
+                            )),
+                    );
             }
             card.child(
                 div()
@@ -1155,10 +1523,7 @@ impl MonitorView {
             .on_click({
                 let this = this.clone();
                 move |_, _, app| {
-                    let _ = this.update(app, |this, cx| {
-                        this.show_mem = !this.show_mem;
-                        cx.notify();
-                    });
+                    let _ = this.update(app, |this, cx| this.toggle_card(Card::Mem, cx));
                 }
             })
             .debug_selector(|| "card-mem".into());
@@ -1188,13 +1553,40 @@ impl MonitorView {
             .on_click({
                 let this = this.clone();
                 move |_, _, app| {
-                    let _ = this.update(app, |this, cx| {
-                        this.show_disks = !this.show_disks;
-                        cx.notify();
-                    });
+                    let _ = this.update(app, |this, cx| this.toggle_card(Card::Disks, cx));
                 }
             })
             .debug_selector(|| "card-disk".into());
+
+        let drives_card = has_drives.then(|| {
+            let (value, note, wrong) = drives_lines(&self.drives);
+            self.card_base("DRIVES")
+                .child(
+                    div()
+                        .text_size(px(14.))
+                        .truncate()
+                        .when(wrong, |value| value.text_color(theme::accent()))
+                        .debug_selector(|| "val-drives".into())
+                        .child(value),
+                )
+                // the spark's height, so the notes line up
+                .child(div().h(px(CARD_SPARK_H)))
+                .child(
+                    div()
+                        .text_size(px(9.))
+                        .text_color(theme::text_dim())
+                        .truncate()
+                        .child(note),
+                )
+                .id("card-drives")
+                .on_click({
+                    let this = this.clone();
+                    move |_, _, app| {
+                        let _ = this.update(app, |this, cx| this.toggle_card(Card::Drives, cx));
+                    }
+                })
+                .debug_selector(|| "card-drives".into())
+        });
 
         let net_card = self
             .card_base("NET")
@@ -1221,10 +1613,7 @@ impl MonitorView {
             .on_click({
                 let this = this.clone();
                 move |_, _, app| {
-                    let _ = this.update(app, |this, cx| {
-                        this.show_nets = !this.show_nets;
-                        cx.notify();
-                    });
+                    let _ = this.update(app, |this, cx| this.toggle_card(Card::Nets, cx));
                 }
             })
             .debug_selector(|| "card-net".into());
@@ -1240,50 +1629,74 @@ impl MonitorView {
             .child(
                 div()
                     .grid()
-                    .grid_cols(3)
+                    .grid_cols(columns)
                     .gap_2()
                     .debug_selector(|| "vitals-strip".into())
                     .child(cpu_card)
+                    .children(gpu_card)
                     .child(temp_card)
                     .children(battery_card),
             )
-            .children((self.show_cores && !self.core_usage.is_empty()).then(|| self.cores_row()))
-            .children((self.show_battery && !self.vitals.batteries.is_empty()).then(|| self.battery_detail()))
+            .children(
+                (self.open_cards.contains(&Card::Cores) && !self.core_usage.is_empty())
+                    .then(|| self.cores_row()),
+            )
+            .children((self.open_cards.contains(&Card::Gpu) && has_gpu).then(|| self.gpu_detail()))
+            .children(
+                (self.open_cards.contains(&Card::Battery) && !self.vitals.batteries.is_empty())
+                    .then(|| self.battery_detail()),
+            )
             .child(
                 div()
                     .grid()
-                    .grid_cols(3)
+                    .grid_cols(columns)
                     .gap_2()
                     .debug_selector(|| "vitals-strip-2".into())
-                    .child(psi_card)
+                    .child(psi_card.col_span(columns - 2))
                     .child(load_card)
                     .child(procs_card),
             )
             .child(
                 div()
                     .grid()
-                    .grid_cols(3)
+                    .grid_cols(columns)
                     .gap_2()
                     .debug_selector(|| "vitals-strip-3".into())
-                    .child(mem_card)
+                    .child(mem_card.col_span(mem_span))
                     .child(disk_card)
+                    .children(drives_card)
                     .child(net_card),
             )
-            .children((self.show_mem && self.vitals.mem.total > 0).then(|| self.mem_detail()))
-            .children((self.show_disks && !self.vitals.disks.is_empty()).then(|| {
-                self.devices_card(
-                    "DISKS",
-                    &self.vitals.disks,
-                    self.vitals.io_read + self.vitals.io_write,
-                )
-            }))
-            .children((self.show_nets && !self.vitals.nets.is_empty()).then(|| {
-                self.devices_card(
-                    "INTERFACES",
-                    &self.vitals.nets,
-                    self.vitals.net_rx + self.vitals.net_tx,
-                )
-            }))
+            .children(
+                (self.open_cards.contains(&Card::Mem) && self.vitals.mem.total > 0)
+                    .then(|| self.mem_detail()),
+            )
+            .children(
+                (self.open_cards.contains(&Card::Disks) && !self.vitals.disks.is_empty()).then(
+                    || {
+                        self.devices_card(
+                            "DISKS",
+                            &self.vitals.disks,
+                            self.vitals.io_read + self.vitals.io_write,
+                        )
+                    },
+                ),
+            )
+            .children(
+                (self.open_cards.contains(&Card::Drives) && has_drives)
+                    .then(|| self.drives_detail(this)),
+            )
+            .children(
+                (self.open_cards.contains(&Card::Nets) && !self.vitals.nets.is_empty()).then(
+                    || {
+                        self.devices_card(
+                            "INTERFACES",
+                            &self.vitals.nets,
+                            self.vitals.net_rx + self.vitals.net_tx,
+                        )
+                    },
+                ),
+            )
     }
 
     /// The per-core drop-down: the cards' chrome at full width, one
@@ -1294,36 +1707,31 @@ impl MonitorView {
     fn cores_row(&self) -> Div {
         self.dropdown_base("CORES")
             .h(px(96.))
-            .child(
-                div().flex_1().flex().items_end().children(
-                    self.core_usage.iter().enumerate().map(|(ix, pct)| {
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .justify_end()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .w(px(6.))
-                                    .h(px((pct / 100. * 48.).clamp(1., 48.)))
-                                    .bg(if *pct >= 60. {
-                                        theme::accent()
-                                    } else {
-                                        theme::ghost()
-                                    }),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(8.))
-                                    .text_color(theme::text_dim())
-                                    .child(ix.to_string()),
-                            )
-                    }),
-                ),
-            )
+            .child(div().flex_1().flex().items_end().children(
+                self.core_usage.iter().enumerate().map(|(ix, pct)| {
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .justify_end()
+                        .gap_1()
+                        .child(div().w(px(6.)).h(px((pct / 100. * 48.).clamp(1., 48.))).bg(
+                            if *pct >= 60. {
+                                theme::accent()
+                            } else {
+                                theme::ghost()
+                            },
+                        ))
+                        .child(
+                            div()
+                                .text_size(px(8.))
+                                .text_color(theme::text_dim())
+                                .child(ix.to_string()),
+                        )
+                }),
+            ))
     }
 
     /// A drop-down's frame: the cards' chrome at full width, the
@@ -1331,6 +1739,16 @@ impl MonitorView {
     /// strips' ninety-six rhythm does not bind it; the cores card
     /// pins its own).
     fn dropdown_base(&self, label: &str) -> Div {
+        self.dropdown_frame().child(
+            div()
+                .text_size(px(9.))
+                .text_color(theme::text_dim())
+                .child(label.to_string()),
+        )
+    }
+
+    /// The same frame, without its label.
+    fn dropdown_frame(&self) -> Div {
         div()
             .w_full()
             .min_w(px(0.))
@@ -1344,12 +1762,6 @@ impl MonitorView {
             .border_1()
             .border_color(theme::border())
             .rounded_sm()
-            .child(
-                div()
-                    .text_size(px(9.))
-                    .text_color(theme::text_dim())
-                    .child(label.to_string()),
-            )
     }
 
     /// The memory drop-down's rows: the two sections that answer to
@@ -1364,11 +1776,7 @@ impl MonitorView {
         let mem = &self.vitals.mem;
         let total = self.mem_total as f32;
         let frac = |bytes: u64| {
-            if total > 0. {
-                bytes as f32 / total
-            } else {
-                0.
-            }
+            if total > 0. { bytes as f32 / total } else { 0. }
         };
         let available = self.mem_total.saturating_sub(self.mem_used);
         let other = self
@@ -1396,42 +1804,44 @@ impl MonitorView {
     /// ghost throughout, nothing here is distress.
     fn mem_detail(&self) -> Div {
         self.dropdown_base("MEMORY")
-            .children(self.mem_rows().into_iter().map(
-                |(label, bytes, share, section)| {
-                    let ink = if section {
-                        theme::text()
-                    } else {
-                        theme::text_dim()
-                    };
-                    let fill = if label == "IN USE" {
-                        theme::accent()
-                    } else {
-                        theme::ghost()
-                    };
-                    div()
-                        .h(px(20.))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div()
-                                .w(px(48.))
-                                .text_size(px(9.))
-                                .text_color(ink)
-                                .child(label.to_string()),
-                        )
-                        .child(meter(share, fill, None).flex_1().min_w(px(0.)))
-                        .child(
-                            div()
-                                .flex()
-                                .justify_end()
-                                .text_size(px(9.))
-                                .text_color(ink)
-                                .truncate()
-                                .child(sample::human_mem(bytes)),
-                        )
-                },
-            ))
+            .children(
+                self.mem_rows()
+                    .into_iter()
+                    .map(|(label, bytes, share, section)| {
+                        let ink = if section {
+                            theme::text()
+                        } else {
+                            theme::text_dim()
+                        };
+                        let fill = if label == "IN USE" {
+                            theme::accent()
+                        } else {
+                            theme::ghost()
+                        };
+                        div()
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(48.))
+                                    .text_size(px(9.))
+                                    .text_color(ink)
+                                    .child(label.to_string()),
+                            )
+                            .child(meter(share, fill, None).flex_1().min_w(px(0.)))
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_end()
+                                    .text_size(px(9.))
+                                    .text_color(ink)
+                                    .truncate()
+                                    .child(sample::human_mem(bytes)),
+                            )
+                    }),
+            )
     }
 
     /// The per-device drop-down: the cards' chrome full width, one
@@ -1443,32 +1853,149 @@ impl MonitorView {
     /// clicking the battery card.
     fn battery_detail(&self) -> Div {
         let batteries = &self.vitals.batteries;
-        let label = if batteries.len() > 1 { "BATTERIES" } else { "BATTERY" };
-        self.dropdown_base(label).children(batteries.iter().map(|battery| {
-            div()
-                .h(px(20.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
+        let label = if batteries.len() > 1 {
+            "BATTERIES"
+        } else {
+            "BATTERY"
+        };
+        self.dropdown_base(label)
+            .children(batteries.iter().map(|battery| {
+                div()
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(72.))
+                            .flex_none()
+                            .truncate()
+                            .text_size(px(9.))
+                            .text_color(theme::text_dim())
+                            .child(battery.name.clone()),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.))
+                            .text_size(px(9.))
+                            .text_color(theme::text_dim())
+                            .truncate()
+                            .child(battery_line(battery)),
+                    )
+            }))
+    }
+
+    /// The drives drop-down: each drive's name and facts, what is wrong
+    /// with it, and its self-test.
+    fn drives_detail(&self, this: &WeakEntity<Self>) -> Div {
+        self.dropdown_base("DRIVES")
+            .children(self.drives.iter().map(|drive| {
+                let mut lines: Vec<String> = Vec::new();
+                let mut act: Option<(drives::Kind, &str)> = None;
+                if let Some(report) = &drive.report {
+                    lines.extend(report.problems.iter().cloned());
+                    let running = matches!(report.test, drives::Test::Running { .. });
+                    if self.test_asked.as_deref() == Some(drive.path.as_str()) {
+                        act = Some((report.kind, "Asking\u{2026}"));
+                    } else if !running {
+                        act = Some((report.kind, "Run self-test"));
+                    }
+                }
+                if let Some((path, why)) = &self.test_refused
+                    && *path == drive.path
+                {
+                    lines.push(format!("The self-test didn't start: {why}"));
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .text_size(px(9.))
+                    .child(
+                        div()
+                            .h(px(20.))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.))
+                                    .truncate()
+                                    .child(drive.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_color(theme::text_dim())
+                                    .child(drive_facts(drive)),
+                            )
+                            .children(act.map(|(kind, label)| {
+                                let (this, path) = (this.clone(), drive.path.clone());
+                                div()
+                                    .id(SharedString::from(format!("test/{}", drive.path)))
+                                    .debug_selector(|| "self-test".into())
+                                    .flex_none()
+                                    .px_2()
+                                    .rounded_sm()
+                                    .border_1()
+                                    .border_color(theme::border())
+                                    .hover(|style| style.bg(theme::row_hover()))
+                                    .child(label.to_string())
+                                    .on_click(move |_, _, app| {
+                                        let _ = this.update(app, |this, cx| {
+                                            this.start_test(path.clone(), kind, cx)
+                                        });
+                                    })
+                            })),
+                    )
+                    .children(
+                        lines
+                            .into_iter()
+                            .map(|line| div().text_color(theme::accent()).child(line)),
+                    )
+            }))
+            .debug_selector(|| "drives-detail".into())
+    }
+
+    /// The graphics drop-down: each card's name and sensors, then its
+    /// memory. A laptop's graphics have little memory of their own and
+    /// borrow the rest, so both pools are shown.
+    fn gpu_detail(&self) -> Div {
+        let gpus = &self.vitals.gpus;
+        self.dropdown_base("GRAPHICS")
+            .children(gpus.iter().flat_map(|gpu| {
+                let mut rows = vec![
                     div()
-                        .w(px(72.))
-                        .flex_none()
-                        .truncate()
+                        .h(px(20.))
+                        .flex()
+                        .items_center()
+                        .gap_2()
                         .text_size(px(9.))
-                        .text_color(theme::text_dim())
-                        .child(battery.name.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w(px(0.))
-                        .text_size(px(9.))
-                        .text_color(theme::text_dim())
-                        .truncate()
-                        .child(battery_line(battery)),
-                )
-        }))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .child(gpu.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(theme::text_dim())
+                                .child(gpu_sensors(gpu)),
+                        ),
+                ];
+                if let Some(reading) = gpu.reading() {
+                    let pools = [("OWN MEMORY", reading.vram), ("BORROWED", reading.shared)];
+                    rows.extend(pools.into_iter().filter_map(|(label, pool)| {
+                        let (used, total) = pool?;
+                        Some(pool_row(label, used, total))
+                    }));
+                }
+                rows
+            }))
+            .debug_selector(|| "gpu-detail".into())
     }
 
     /// The power sparkline and the minute behind the time left. A
@@ -1493,39 +2020,151 @@ impl MonitorView {
     }
 
     fn devices_card(&self, label: &str, devs: &[(String, f64, f64)], total: f64) -> Div {
-        self.dropdown_base(label).children(devs.iter().map(|(name, down, up)| {
-            div()
-                .h(px(20.))
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .w(px(72.))
-                        .truncate()
-                        .text_size(px(9.))
-                        .text_color(theme::text_dim())
-                        .child(name.clone()),
-                )
-                .child(
-                    meter(
-                        if total > 0. { ((down + up) / total) as f32 } else { 0. },
-                        theme::ghost(),
-                        None,
+        self.dropdown_base(label)
+            .children(devs.iter().map(|(name, down, up)| {
+                div()
+                    .h(px(20.))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .w(px(72.))
+                            .truncate()
+                            .text_size(px(9.))
+                            .text_color(theme::text_dim())
+                            .child(name.clone()),
                     )
-                    .flex_1()
-                    .min_w(px(0.)),
-                )
+                    .child(
+                        meter(
+                            if total > 0. {
+                                ((down + up) / total) as f32
+                            } else {
+                                0.
+                            },
+                            theme::ghost(),
+                            None,
+                        )
+                        .flex_1()
+                        .min_w(px(0.)),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .text_size(px(9.))
+                            .text_color(theme::text_dim())
+                            .truncate()
+                            .child(format!(
+                                "\u{2193} {} \u{b7} \u{2191} {}",
+                                rate(*down),
+                                rate(*up)
+                            )),
+                    )
+            }))
+    }
+
+    /// The open details: what the table has no column for, under it.
+    fn detail_panel(&self) -> Option<Div> {
+        let open = self.detail.as_ref()?;
+        // few lines, as the table it is about sits right above it
+        let mut rows: Vec<(&str, String)> = Vec::new();
+        let mut facts: Vec<String> = Vec::new();
+        let title = match &open.target {
+            Target::App(key) => {
+                let group = self.groups.iter().find(|group| &group.key == key);
+                if let Some(group) = group.filter(|group| group.members.len() > 1) {
+                    facts.push(format!("{} processes", group.members.len()));
+                    if let Some(line) = busiest_disks(group) {
+                        rows.push(("Disk", line));
+                    }
+                }
+                group.map_or_else(|| key.clone(), |group| group.name.clone())
+            }
+            Target::Process(pid) => {
+                let row = self
+                    .groups
+                    .iter()
+                    .flat_map(|group| &group.members)
+                    .find(|row| row.pid == *pid);
+                if let Some(row) = row.filter(|row| row.disk > 0) {
+                    rows.push(("Disk", rate(row.disk as f64)));
+                }
+                row.map_or_else(|| format!("Process {pid}"), |row| row.name.clone())
+            }
+        };
+        if let Some(read) = &open.read {
+            let unknown = || "not readable".to_string();
+            rows.push(("Command", read.command.clone().unwrap_or_else(unknown)));
+            rows.push(("Folder", read.folder.clone().unwrap_or_else(unknown)));
+            let age = match self.vitals.uptime_secs - read.started {
+                secs if secs < 60. => "less than a minute".to_string(),
+                secs => human_uptime(secs),
+            };
+            rows.push((
+                "Started",
+                match &read.parent {
+                    Some((pid, name)) => format!("{age} ago, by {name} (pid {pid})"),
+                    None => format!("{age} ago"),
+                },
+            ));
+            facts.push(format!("pid {}", read.pid));
+            facts.extend(read.user.as_ref().map(|user| format!("user {user}")));
+            facts.extend(read.threads.map(|threads| match threads {
+                1 => "1 thread".to_string(),
+                threads => format!("{threads} threads"),
+            }));
+            if !open.ended {
+                facts.extend(read.state.map(str::to_string));
+            }
+        }
+        if open.ended {
+            facts.push("has ended".into());
+        }
+        Some(
+            self.dropdown_frame()
+                .w_auto()
+                .mx_3()
+                .mb_2()
+                .debug_selector(|| "details".into())
                 .child(
                     div()
                         .flex()
-                        .justify_end()
-                        .text_size(px(9.))
-                        .text_color(theme::text_dim())
-                        .truncate()
-                        .child(format!("\u{2193} {} \u{b7} \u{2191} {}", rate(*down), rate(*up))),
+                        .gap_2()
+                        .items_baseline()
+                        .child(div().flex_none().max_w(px(320.)).truncate().child(title))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w(px(0.))
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(theme::text_dim())
+                                .child(facts.join(" \u{b7} ")),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(11.))
+                                .text_color(theme::text_dim())
+                                .child("esc closes"),
+                        ),
                 )
-        }))
+                .children(rows.into_iter().map(|(label, value)| {
+                    div()
+                        .flex()
+                        .gap_2()
+                        .text_size(px(11.))
+                        .child(
+                            div()
+                                .w(px(72.))
+                                .flex_none()
+                                .text_color(theme::text_dim())
+                                .child(label.to_string()),
+                        )
+                        .child(div().flex_1().min_w(px(0.)).line_clamp(2).child(value))
+                })),
+        )
     }
 
     /// One vitals card's frame: rounded, hairline border, dim label,
@@ -1574,12 +2213,14 @@ impl MonitorView {
                 this.set_sort(col.key(), cx);
             }))
             .child(if active {
-                // the direction is fixed per key; the arrow just
-                // announces it
                 format!(
                     "{} {}",
                     col.label(),
-                    if col.key().sorts_down() { "\u{25be}" } else { "\u{25b4}" }
+                    if self.sort_down {
+                        "\u{25be}"
+                    } else {
+                        "\u{25b4}"
+                    }
                 )
             } else {
                 col.label().to_string()
@@ -1587,15 +2228,13 @@ impl MonitorView {
         // while a filter is active it lives in the name header:
         // state that must never be invisible, at zero layout cost
         let cell = if col == Col::Name && !self.filter.is_empty() {
-            cell.flex()
-                .items_center()
-                .child(
-                    div()
-                        .flex_1()
-                        .truncate()
-                        .text_color(theme::text_dim())
-                        .child(format!(" \u{b7} \"{}\" (esc clears)", self.filter)),
-                )
+            cell.flex().items_center().child(
+                div()
+                    .flex_1()
+                    .truncate()
+                    .text_color(theme::text_dim())
+                    .child(format!(" \u{b7} \"{}\" (esc clears)", self.filter)),
+            )
         } else {
             cell
         };
@@ -1672,7 +2311,12 @@ fn spark(history: &[f32], ceiling: Option<f32>, height: f32) -> Div {
                 .bg(theme::ghost())
         })
         .collect::<Vec<_>>();
-    div().h(px(height)).w_full().flex().items_end().children(bars)
+    div()
+        .h(px(height))
+        .w_full()
+        .flex()
+        .items_end()
+        .children(bars)
 }
 
 /// The shared cell spec: width, padding, right-setting. The header
@@ -1692,6 +2336,41 @@ fn apply_spec(cell: Div, col: Col) -> Div {
     }
 }
 
+/// Land one read in the open panel. Returns whether it changed. A pid
+/// that now belongs to another process counts as ended, except for an
+/// app, whose main process may change.
+fn land_detail(open: &mut OpenDetail, read: Option<Detail>) -> bool {
+    let same = |new: &Detail| {
+        matches!(open.target, Target::App(_))
+            || open
+                .read
+                .as_ref()
+                .is_none_or(|old| old.started == new.started)
+    };
+    match read.filter(same) {
+        Some(new) if !open.ended || matches!(open.target, Target::App(_)) => {
+            let changed = open.ended || open.read.as_ref() != Some(&new);
+            open.ended = false;
+            open.read = Some(new);
+            changed
+        }
+        _ => !std::mem::replace(&mut open.ended, true),
+    }
+}
+
+/// An app's busiest processes on the disk, three at most. None while
+/// all of them are quiet.
+fn busiest_disks(group: &AppGroup) -> Option<String> {
+    let mut busy: Vec<&ProcRow> = group.members.iter().filter(|row| row.disk > 0).collect();
+    busy.sort_by_key(|row| std::cmp::Reverse(row.disk));
+    let parts: Vec<String> = busy
+        .iter()
+        .take(3)
+        .map(|row| format!("{} ({}) {}", row.name, row.pid, rate(row.disk as f64)))
+        .collect();
+    (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
+}
+
 /// One signal to one pid: the monitor's single act on the machine
 /// it watches. The answer is a footer line covering both outcomes,
 /// the delivery or why nothing was sent ("already gone", the pid's
@@ -1700,7 +2379,11 @@ fn send_signal(pid: u32, sig: i32, name: String) -> String {
     // SAFETY: kill takes a pid and a signal number and nothing else
     let done = unsafe { libc::kill(pid as libc::pid_t, sig) };
     if done == 0 {
-        let kind = if sig == libc::SIGKILL { "SIGKILL" } else { "SIGTERM" };
+        let kind = if sig == libc::SIGKILL {
+            "SIGKILL"
+        } else {
+            "SIGTERM"
+        };
         format!("sent {kind} to {name} (pid {pid})")
     } else {
         let err = std::io::Error::last_os_error();
@@ -1712,21 +2395,49 @@ fn send_signal(pid: u32, sig: i32, name: String) -> String {
     }
 }
 
-/// The state file's parse: sort and filter, nothing else. The grammar
-/// is the platform's (unknown keys and malformed values come through
-/// and die quietly here, so a future key or a hand-edited file cannot
-/// break an older reader; a duplicated line lets the last one win).
-fn parse_state(text: &str) -> (Option<SortKey>, Option<String>) {
-    let mut sort = None;
-    let mut filter = None;
+/// What the state file held.
+#[derive(Debug, Default, PartialEq)]
+struct Saved {
+    sort: Option<SortKey>,
+    down: Option<bool>,
+    filter: String,
+    cards: HashSet<Card>,
+    background: bool,
+    unfolded: HashSet<String>,
+}
+
+/// The state file's parse. The grammar is the platform's (unknown keys
+/// and malformed values come through and die quietly here, so a future
+/// key or a hand-edited file cannot break an older reader; a duplicated
+/// line lets the last one win, except `unfolded`, which has one line
+/// for each app).
+fn parse_state(text: &str) -> Saved {
+    let mut saved = Saved::default();
     for (key, value) in kuma_platform::config::parse(text) {
         match key.as_str() {
-            "sort" => sort = SortKey::from_name(&value),
-            "filter" => filter = Some(value),
+            "sort" => saved.sort = SortKey::from_name(&value),
+            "direction" => {
+                saved.down = match value.as_str() {
+                    "down" => Some(true),
+                    "up" => Some(false),
+                    _ => None,
+                }
+            }
+            "filter" => saved.filter = value,
+            "cards" => {
+                saved.cards = Card::ALL
+                    .into_iter()
+                    .filter(|card| value.split(',').any(|name| name == card.name()))
+                    .collect()
+            }
+            "background" => saved.background = value == "open",
+            "unfolded" => {
+                saved.unfolded.insert(value);
+            }
             _ => {}
         }
     }
-    (sort, filter)
+    saved
 }
 
 fn list_item(
@@ -1794,7 +2505,10 @@ fn push_group_rows(
     });
     if open {
         for member in members {
-            items.push(Item::Member { group: index, member });
+            items.push(Item::Member {
+                group: index,
+                member,
+            });
         }
     }
 }
@@ -1822,13 +2536,20 @@ fn group_row(
     let copy_this = this.clone();
     let copy_key = click_key.clone();
     let aim_ix = ix;
-    let text = if dim { theme::text_dim() } else { theme::text() };
-    let mut name = div().flex().gap_2().truncate()
-        .child(
-            div()
-                .text_color(theme::text_dim())
-                .child(if open { "\u{25be}" } else { "\u{25b8}" }),
-        )
+    let text = if dim {
+        theme::text_dim()
+    } else {
+        theme::text()
+    };
+    let mut name = div()
+        .flex()
+        .gap_2()
+        .truncate()
+        .child(div().text_color(theme::text_dim()).child(if open {
+            "\u{25be}"
+        } else {
+            "\u{25b8}"
+        }))
         .child(div().truncate().text_color(text).child(group.name.clone()));
     if group.members.len() > 1 {
         name = name.child(
@@ -1839,12 +2560,7 @@ fn group_row(
         );
     }
     if let Some(active) = disk_suffix(group.disk) {
-        name = name.child(
-            div()
-                .truncate()
-                .text_color(theme::text_dim())
-                .child(active),
-        );
+        name = name.child(div().truncate().text_color(theme::text_dim()).child(active));
     }
     div()
         // namespaced ids: the group key is user-influenced content (the
@@ -1881,16 +2597,19 @@ fn group_row(
                 cx.notify();
             });
         })
-        .on_click(move |_, _, app| {
+        .on_click(move |event, _, app| {
             let _ = this.update(app, |this, cx| {
                 if !this.expanded_apps.remove(&click_key) {
                     this.expanded_apps.insert(click_key.clone());
                 }
+                this.save_soon(cx);
                 // a click aims too: the cursor lands on the row it
                 // landed on, so the kill keys answer to the mouse
                 // and the arrows alike
-                this.cursor = Some(aim_ix);
-                cx.notify();
+                this.aim(aim_ix, cx);
+                if event.click_count() == 2 {
+                    this.open_detail(cx);
+                }
             });
         })
         .child(apply_spec(name, Col::Name))
@@ -1920,14 +2639,12 @@ fn group_row(
                 .child(div().child(format!("{:.1}", group.cpu)).text_color(text)),
             Col::Cpu,
         ))
-        .child(
-            apply_spec(
-                div()
-                    .child(sample::human_mem(group.mem))
-                    .text_color(theme::text_dim()),
-                Col::Mem,
-            ),
-        )
+        .child(apply_spec(
+            div()
+                .child(sample::human_mem(group.mem))
+                .text_color(theme::text_dim()),
+            Col::Mem,
+        ))
 }
 
 /// The background summary: the session's plumbing, folded. Built on
@@ -1976,6 +2693,7 @@ fn background_row(
         .on_click(move |_, _, app| {
             let _ = this.update(app, |this, cx| {
                 this.show_background = !this.show_background;
+                this.save_soon(cx);
                 cx.notify();
             });
         })
@@ -1991,7 +2709,12 @@ fn background_row(
 /// the keyboard cursor at it (the kill keys read the cursor); the
 /// cursor wears the hover color steady where it sits, under the
 /// focused window's own stronger highlight.
-fn member_row(row: &ProcRow, ix: usize, aimed: bool, this: &WeakEntity<MonitorView>) -> Stateful<Div> {
+fn member_row(
+    row: &ProcRow,
+    ix: usize,
+    aimed: bool,
+    this: &WeakEntity<MonitorView>,
+) -> Stateful<Div> {
     let aim_this = this.clone();
     let copy_this = this.clone();
     let copy_pid = row.pid;
@@ -2016,25 +2739,28 @@ fn member_row(row: &ProcRow, ix: usize, aimed: bool, this: &WeakEntity<MonitorVi
         .when(!focused && !aimed, |member| {
             member.hover(|style| style.bg(theme::row_hover()))
         })
-        .on_mouse_down(MouseButton::Left, move |_, _, app| {
+        .on_mouse_down(MouseButton::Left, move |event, _, app| {
             let _ = aim_this.update(app, |this, cx| {
-                this.cursor = Some(click_ix);
-                cx.notify();
+                this.aim(click_ix, cx);
+                if event.click_count == 2 {
+                    this.open_detail(cx);
+                }
             });
         })
         .on_mouse_down(MouseButton::Right, move |_, _, app| {
-            let _ = copy_this.update(app, |this, cx| {
-                // same shape as the group row: the copy line is the
-                // click's work, not every beat's
-                let Some(row) = this.groups.iter().find_map(|group| {
-                    group.members.iter().find(|member| member.pid == copy_pid)
-                }) else {
-                    return;
-                };
-                cx.write_to_clipboard(ClipboardItem::new_string(member_line(row)));
-                this.copied_flash = Some((member_lead(row), Instant::now()));
-                cx.notify();
-            });
+            let _ =
+                copy_this.update(app, |this, cx| {
+                    // same shape as the group row: the copy line is the
+                    // click's work, not every beat's
+                    let Some(row) = this.groups.iter().find_map(|group| {
+                        group.members.iter().find(|member| member.pid == copy_pid)
+                    }) else {
+                        return;
+                    };
+                    cx.write_to_clipboard(ClipboardItem::new_string(member_line(row)));
+                    this.copied_flash = Some((member_lead(row), Instant::now()));
+                    cx.notify();
+                });
         })
         .child(
             apply_spec(
@@ -2057,21 +2783,19 @@ fn member_row(row: &ProcRow, ix: usize, aimed: bool, this: &WeakEntity<MonitorVi
             )
             .pl(px(24.)),
         )
-        .child(
-            apply_spec(
-                div().child(row.pid.to_string()).text_color(theme::text_dim()),
-                Col::Pid,
-            ),
-        )
+        .child(apply_spec(
+            div()
+                .child(row.pid.to_string())
+                .text_color(theme::text_dim()),
+            Col::Pid,
+        ))
         .child(apply_spec(div().child(format!("{:.1}", row.cpu)), Col::Cpu))
-        .child(
-            apply_spec(
-                div()
-                    .child(sample::human_mem(row.mem))
-                    .text_color(theme::text_dim()),
-                Col::Mem,
-            ),
-        )
+        .child(apply_spec(
+            div()
+                .child(sample::human_mem(row.mem))
+                .text_color(theme::text_dim()),
+            Col::Mem,
+        ))
 }
 
 /// A member's lead: the title when the window has one, the process
@@ -2109,8 +2833,7 @@ fn member_line(row: &ProcRow) -> String {
 /// The identity's activity whisper: what the app is doing to the
 /// disk right now, shown only while it does enough to matter.
 fn disk_suffix(disk: u64) -> Option<String> {
-    (disk >= DISK_SUFFIX_AT)
-        .then(|| format!("\u{b7} {}/s", sample::human_mem(disk)))
+    (disk >= DISK_SUFFIX_AT).then(|| format!("\u{b7} {}/s", sample::human_mem(disk)))
 }
 
 /// Bytes per second at the table's width.
@@ -2139,16 +2862,125 @@ fn meter(frac: f32, fill: Rgba, fill_sel: Option<&str>) -> Div {
         .child(div().h_full().flex_grow(1. - frac).min_w(px(0.)))
 }
 
-/// The per-device drop-down: one slim line per interface or disk
-/// under the strip, opened by clicking the NET or DISK card. Built
-/// in the meter rows' language: dim nine-pixel label, a ghost meter
-/// of the device's share of the beat's total, the down and up
-/// figures closing the line. The meter answers "where is the
-/// traffic" at a glance; the figures carry the split.
+/// The drives card's headline and note, and whether something is wrong.
+fn drives_lines(drives: &[Drive]) -> (String, String, bool) {
+    let reports: Vec<&drives::Report> = drives
+        .iter()
+        .filter_map(|drive| drive.report.as_ref())
+        .collect();
+    if reports.is_empty() {
+        return ("\u{2014}".into(), "health not reported".into(), false);
+    }
+    let wrong = reports
+        .iter()
+        .filter(|report| !report.problems.is_empty())
+        .count();
+    let value = match (wrong, drives.len()) {
+        (0, _) => "Healthy".to_string(),
+        (_, 1) => "Needs attention".to_string(),
+        (1, _) => "1 needs attention".to_string(),
+        (wrong, _) => format!("{wrong} need attention"),
+    };
+    let running = reports
+        .iter()
+        .any(|report| matches!(report.test, drives::Test::Running { .. }));
+    let note = if running {
+        "self-test running".to_string()
+    } else if let [report] = reports[..]
+        && let Some(worn) = report.worn
+    {
+        format!("{worn}% worn \u{b7} click for detail")
+    } else {
+        "click for detail".to_string()
+    };
+    (value, note, wrong > 0)
+}
 
+/// What one drive says about itself, on one line.
+fn drive_facts(drive: &Drive) -> String {
+    let Some(report) = &drive.report else {
+        return "doesn't report its health".into();
+    };
+    let mut parts: Vec<String> = Vec::new();
+    parts.extend(report.temp.map(|temp| format!("{temp:.0}\u{b0}C")));
+    parts.extend(report.worn.map(|worn| format!("{worn}% worn")));
+    parts.extend(report.hours.map(|hours| format!("{hours} hours on")));
+    parts.push(match report.test {
+        drives::Test::Never => "never self-tested".into(),
+        drives::Test::Running { left: Some(left) } => format!("self-test: {left}% left"),
+        drives::Test::Running { left: None } => "self-test running".into(),
+        drives::Test::Passed => "last self-test passed".into(),
+        drives::Test::Failed => "last self-test failed".into(),
+        drives::Test::Unfinished => "last self-test didn't finish".into(),
+    });
+    parts.join(" \u{b7} ")
+}
 
-/// The pressure card's one row: a three-letter label, a meter whose
-/// fill lights when this resource stalls tasks, the avg10 figure.
+/// The graphics card's headline and note.
+fn gpu_lines(gpus: &[gpu::Gpu]) -> (String, String) {
+    if let Some((gpu, reading)) = gpu::busiest(gpus) {
+        let mut note = String::new();
+        if let Some(temp) = reading.temp {
+            note.push_str(&format!("{temp:.0}\u{b0}C \u{b7} "));
+        }
+        note.push_str(&gpu.name);
+        return (format!("{:.0}%", reading.busy), note);
+    }
+    let name = gpus.first().map(|gpu| gpu.name.clone()).unwrap_or_default();
+    if gpus.iter().any(|gpu| gpu.state == gpu::State::Asleep) {
+        return ("asleep".into(), name);
+    }
+    (
+        "\u{2014}".into(),
+        format!("{name} \u{b7} not supported yet"),
+    )
+}
+
+/// What a card's sensors say, on one line.
+fn gpu_sensors(gpu: &gpu::Gpu) -> String {
+    let reading = match &gpu.state {
+        gpu::State::Reading(reading) => reading,
+        gpu::State::Asleep => return "asleep to save power".into(),
+        gpu::State::Unsupported => return "not supported yet".into(),
+    };
+    let mut parts = vec![format!("{:.0}% busy", reading.busy)];
+    parts.extend(reading.temp.map(|temp| format!("{temp:.0}\u{b0}C")));
+    parts.extend(reading.watts.map(|watts| format!("{watts:.1} W")));
+    parts.extend(reading.fan_rpm.map(|rpm| match rpm {
+        0 => "fan off".to_string(),
+        rpm => format!("fan {rpm} rpm"),
+    }));
+    parts.join(" \u{b7} ")
+}
+
+/// A pool of memory: its name, how full it is, and the figures.
+fn pool_row(label: &str, used: u64, total: u64) -> Div {
+    div()
+        .h(px(20.))
+        .flex()
+        .items_center()
+        .gap_2()
+        .text_size(px(9.))
+        .text_color(theme::text_dim())
+        .child(
+            div()
+                .w(px(72.))
+                .flex_none()
+                .truncate()
+                .child(label.to_string()),
+        )
+        .child(
+            meter(used as f32 / total as f32, theme::ghost(), None)
+                .flex_1()
+                .min_w(px(0.)),
+        )
+        .child(div().flex_none().child(format!(
+            "{} / {}",
+            sample::human_mem(used),
+            sample::human_mem(total)
+        )))
+}
+
 /// One labeled meter row: a short label, a track whose fill lights
 /// when the resource is in distress, the figure at the right. The
 /// pressure and load cards share it, so their meters read the same.
@@ -2167,11 +2999,7 @@ fn meter_row(label: &str, value: String, frac: f32, lit: bool) -> Div {
         .child(
             meter(
                 frac,
-                if lit {
-                    theme::accent()
-                } else {
-                    theme::ghost()
-                },
+                if lit { theme::accent() } else { theme::ghost() },
                 None,
             )
             .flex_1()
@@ -2215,7 +3043,11 @@ fn push_hist(buf: &mut Vec<f32>, value: f32, cap: usize) {
 
 /// The battery card's line: what it is doing, the power, and the time
 /// left once the last minute's average can say.
-fn battery_note(total: &kuma_platform::battery::Total, window: &[f32], limit: Option<u8>) -> String {
+fn battery_note(
+    total: &kuma_platform::battery::Total,
+    window: &[f32],
+    limit: Option<u8>,
+) -> String {
     use kuma_platform::battery::State;
     let (doing, towards) = match total.state {
         State::Discharging => ("on battery", "left"),
@@ -2251,15 +3083,28 @@ fn battery_line(battery: &kuma_platform::battery::Battery) -> String {
         .collect::<Vec<_>>()
         .join(" ");
     let parts = [
-        battery.health().map(|health| format!("health {health:.0}%")),
+        battery
+            .health()
+            .map(|health| format!("health {health:.0}%")),
         battery.cycles.map(|cycles| format!("{cycles} cycles")),
         battery.limit.map(|limit| format!("limit {limit}%")),
-        battery.energy_now.zip(battery.energy_full).map(|(now, full)| format!("{now:.1} of {full:.1} Wh")),
+        battery
+            .energy_now
+            .zip(battery.energy_full)
+            .map(|(now, full)| format!("{now:.1} of {full:.1} Wh")),
         (!name.is_empty()).then_some(name),
         battery.technology.clone(),
     ];
-    let line = parts.into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ");
-    if line.is_empty() { "nothing more reported".to_string() } else { line }
+    let line = parts
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" \u{b7} ");
+    if line.is_empty() {
+        "nothing more reported".to_string()
+    } else {
+        line
+    }
 }
 
 /// "3d 4h 12m", "4h 12m", "12m": the machine's age at a glance.
@@ -2354,9 +3199,15 @@ mod tests {
     #[test]
     fn the_disk_suffix_whispers_only_when_busy() {
         assert_eq!(disk_suffix(0), None);
-        assert_eq!(disk_suffix(200 * 1024), Some("\u{b7} 200.0 KiB/s".to_string()));
+        assert_eq!(
+            disk_suffix(200 * 1024),
+            Some("\u{b7} 200.0 KiB/s".to_string())
+        );
         assert_eq!(rate(1.5 * 1024. * 1024.), "1.5 MiB/s".to_string());
-        assert_eq!(human_uptime(3. * 86400. + 4. * 3600. + 12. * 60.), "3d 4h 12m");
+        assert_eq!(
+            human_uptime(3. * 86400. + 4. * 3600. + 12. * 60.),
+            "3d 4h 12m"
+        );
         assert_eq!(human_uptime(4. * 3600. + 12. * 60.), "4h 12m");
         assert_eq!(human_uptime(12. * 60.), "12m");
     }
@@ -2372,20 +3223,105 @@ mod tests {
             power: Some(8.4),
         };
         // not enough of a minute yet to guess the time left
-        assert_eq!(battery_note(&total, &[8.; 10], None), "on battery \u{b7} 8.4 W");
+        assert_eq!(
+            battery_note(&total, &[8.; 10], None),
+            "on battery \u{b7} 8.4 W"
+        );
         // 20 Wh at an average of 8 W
         assert_eq!(
             battery_note(&total, &[8.; POWER_WINDOW], None),
             "on battery \u{b7} 8.4 W \u{b7} 2h 30m left"
         );
         total.state = State::Charging;
-        assert_eq!(battery_note(&total, &[20.; POWER_WINDOW], None), "charging \u{b7} 8.4 W \u{b7} 1h 0m to full");
+        assert_eq!(
+            battery_note(&total, &[20.; POWER_WINDOW], None),
+            "charging \u{b7} 8.4 W \u{b7} 1h 0m to full"
+        );
         // held below full by a charge limit: not a fault
         total.state = State::PluggedIn;
-        assert_eq!(battery_note(&total, &[], Some(80)), "plugged in \u{b7} held at 80%");
+        assert_eq!(
+            battery_note(&total, &[], Some(80)),
+            "plugged in \u{b7} held at 80%"
+        );
         assert_eq!(battery_note(&total, &[], None), "plugged in");
         total.state = State::Full;
         assert_eq!(battery_note(&total, &[], None), "full");
+    }
+
+    fn tdrive(name: &str, test: Option<drives::Test>, problems: &[&str]) -> Drive {
+        Drive {
+            path: format!("/drives/{name}"),
+            name: name.into(),
+            report: test.map(|test| drives::Report {
+                kind: drives::Kind::Nvme,
+                problems: problems.iter().map(|line| line.to_string()).collect(),
+                worn: Some(9),
+                temp: Some(51.85),
+                hours: Some(4574),
+                test,
+            }),
+        }
+    }
+
+    #[test]
+    fn the_drives_card_leads_with_what_is_wrong() {
+        use drives::Test::{Passed, Running};
+        let good = || tdrive("good", Some(Passed), &[]);
+        let silent = || tdrive("stick", None, &[]);
+        let bad = || tdrive("bad", Some(Passed), &["It has 3 bad sectors."]);
+        assert_eq!(
+            drives_lines(&[good(), silent()]),
+            (
+                "Healthy".into(),
+                "9% worn \u{b7} click for detail".into(),
+                false
+            )
+        );
+        // silence is not health
+        assert_eq!(drives_lines(&[silent()]).0, "\u{2014}");
+        assert_eq!(drives_lines(&[bad()]).0, "Needs attention");
+        assert_eq!(drives_lines(&[good(), bad()]).0, "1 needs attention");
+        assert!(drives_lines(&[bad(), bad()]).2);
+        let testing = tdrive("good", Some(Running { left: Some(40) }), &[]);
+        assert_eq!(
+            drives_lines(std::slice::from_ref(&testing)).1,
+            "self-test running"
+        );
+        assert!(drive_facts(&testing).ends_with("self-test: 40% left"));
+        assert_eq!(
+            drive_facts(&good()),
+            "52\u{b0}C \u{b7} 9% worn \u{b7} 4574 hours on \u{b7} last self-test passed"
+        );
+        assert_eq!(drive_facts(&silent()), "doesn't report its health");
+    }
+
+    #[test]
+    fn the_gpu_card_says_why_it_has_no_number() {
+        let gpu = |state| gpu::Gpu {
+            name: "Radeon".into(),
+            state,
+        };
+        let reading = gpu::Reading {
+            busy: 37.4,
+            temp: Some(66.6),
+            fan_rpm: Some(0),
+            watts: Some(19.98),
+            ..gpu::Reading::default()
+        };
+        let working = gpu(gpu::State::Reading(reading));
+        assert_eq!(
+            gpu_lines(&[gpu(gpu::State::Asleep), working.clone()]),
+            ("37%".into(), "67\u{b0}C \u{b7} Radeon".into())
+        );
+        assert_eq!(
+            gpu_sensors(&working),
+            "37% busy \u{b7} 67\u{b0}C \u{b7} 20.0 W \u{b7} fan off"
+        );
+        assert_eq!(gpu_lines(&[gpu(gpu::State::Asleep)]).0, "asleep");
+        assert_eq!(
+            gpu_lines(&[gpu(gpu::State::Unsupported)]).1,
+            "Radeon \u{b7} not supported yet"
+        );
     }
 
     #[test]
@@ -2405,7 +3341,10 @@ mod tests {
             battery_line(&battery),
             "health 88% \u{b7} 184 cycles \u{b7} 29.7 of 39.7 Wh \u{b7} Sunwoda L22D3PE0 \u{b7} Li-poly"
         );
-        assert_eq!(battery_line(&kuma_platform::battery::Battery::default()), "nothing more reported");
+        assert_eq!(
+            battery_line(&kuma_platform::battery::Battery::default()),
+            "nothing more reported"
+        );
     }
 
     #[test]
@@ -2441,7 +3380,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         window.update(|view, _, _| {
             // this machine's shape, at the beat the user audited
@@ -2487,7 +3426,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         let snap_row = |pid: u32, name: &str, cpu: f32| ProcRow {
             pid,
@@ -2520,7 +3459,11 @@ mod tests {
             assert_eq!(ring[0], 5.);
             assert_eq!(ring[CARD_HIST - 1], (CARD_HIST + 4) as f32);
             // the group dies, its ring dies with it
-            view.apply_snapshot(snap(vec![snap_row(8, "other", 1.)]), Vitals::default(), Vec::new());
+            view.apply_snapshot(
+                snap(vec![snap_row(8, "other", 1.)]),
+                Vitals::default(),
+                Vec::new(),
+            );
             assert!(!view.group_hists.contains_key("sparky"));
             assert!(view.group_hists.contains_key("other"));
         });
@@ -2537,29 +3480,33 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         window.update(|view, _, cx| {
-            view.apply_snapshot(Snapshot {
-                cpu_total: 0.,
-                mem_used: 0,
-                mem_total: 0,
-                swap_used: 0,
-                swap_total: 0,
-                rows: vec![ProcRow {
-                    pid: 7,
-                    parent: None,
-                    name: "sparky".into(),
-                    cpu: 40.,
-                    mem: 10,
-                    disk: 0,
-                    window: Some(sample::WindowRef {
-                        app_id: Some("Sparky".into()),
-                        title: "main".into(),
-                        focused: false,
-                    }),
-                }],
-            }, Vitals::default(), Vec::new());
+            view.apply_snapshot(
+                Snapshot {
+                    cpu_total: 0.,
+                    mem_used: 0,
+                    mem_total: 0,
+                    swap_used: 0,
+                    swap_total: 0,
+                    rows: vec![ProcRow {
+                        pid: 7,
+                        parent: None,
+                        name: "sparky".into(),
+                        cpu: 40.,
+                        mem: 10,
+                        disk: 0,
+                        window: Some(sample::WindowRef {
+                            app_id: Some("Sparky".into()),
+                            title: "main".into(),
+                            focused: false,
+                        }),
+                    }],
+                },
+                Vitals::default(),
+                Vec::new(),
+            );
             cx.notify();
         });
         app.run_until_parked();
@@ -2621,7 +3568,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         window.update(|view, _, cx| {
             view.vitals.net_rx = 3.7e9;
@@ -2633,6 +3580,24 @@ mod tests {
             // whatever battery the machine running the test has: none,
             // so the cpu card is two columns
             view.vitals.batteries = Vec::new();
+            // a fourth column, and its drop-down
+            view.vitals.gpus = vec![gpu::Gpu {
+                name: "Radeon 660M / 680M".into(),
+                state: gpu::State::Reading(gpu::Reading {
+                    busy: 100.,
+                    vram: Some((1, 2)),
+                    shared: Some((1, 2)),
+                    ..gpu::Reading::default()
+                }),
+            }];
+            view.open_cards.insert(Card::Gpu);
+            // a drive takes the wide memory card's second column
+            view.drives = vec![tdrive(
+                "bear",
+                Some(drives::Test::Never),
+                &["It is too hot."],
+            )];
+            view.open_cards.insert(Card::Drives);
             view.mem_used = view.mem_total;
             view.swap_used = 8 * 1024 * 1024 * 1024;
             view.swap_total = view.swap_used;
@@ -2658,17 +3623,23 @@ mod tests {
             // (card selector, its row selector, bounds)
             let cards: Vec<(String, String, _)> = [
                 ("card-cpu", "vitals-strip"),
+                ("card-gpu", "vitals-strip"),
                 ("card-temp", "vitals-strip"),
                 ("card-psi", "vitals-strip-2"),
                 ("card-load", "vitals-strip-2"),
                 ("card-procs", "vitals-strip-2"),
                 ("card-mem", "vitals-strip-3"),
                 ("card-disk", "vitals-strip-3"),
+                ("card-drives", "vitals-strip-3"),
                 ("card-net", "vitals-strip-3"),
             ]
             .iter()
             .map(|(card, row)| (card.to_string(), row.to_string(), probe(card)))
             .collect();
+            assert!(probe("gpu-detail").size.height > px(60.));
+            let detail = probe("drives-detail");
+            let button = probe("self-test");
+            assert!(button.right() <= detail.right() && button.bottom() <= detail.bottom());
             let track = probe("mem-track");
             let fill = probe("mem-fill");
             (rows, cards, track, fill)
@@ -2682,8 +3653,7 @@ mod tests {
                 .1;
             assert!(
                 card.origin.x >= row.origin.x - px(0.5)
-                    && card.size.width + card.origin.x
-                        <= row.size.width + row.origin.x + px(0.5)
+                    && card.size.width + card.origin.x <= row.size.width + row.origin.x + px(0.5)
                     && card.size.height <= row.size.height + px(0.5),
                 "{sel} escaped {row_sel}: card {card:?} in row {row:?}"
             );
@@ -2708,20 +3678,30 @@ mod tests {
                 .size
                 .width
         };
-        let unit = width_of("card-mem");
-        for sel in ["card-temp", "card-psi", "card-load", "card-procs", "card-disk", "card-net"] {
+        let unit = width_of("card-load");
+        for sel in [
+            "card-gpu",
+            "card-temp",
+            "card-procs",
+            "card-mem",
+            "card-disk",
+            "card-drives",
+            "card-net",
+        ] {
             let w = width_of(sel);
             assert!(
                 (w - unit).abs() < px(1.),
                 "{sel} is {w:?} wide but the grid unit is {unit:?}"
             );
         }
-        let cpu = width_of("card-cpu");
-        assert!(
-            (cpu - (unit * 2. + px(8.))).abs() < px(2.),
-            "cpu hero is {cpu:?} wide but two units plus a gap is {:?}",
-            unit * 2. + px(8.)
-        );
+        for sel in ["card-cpu", "card-psi"] {
+            let w = width_of(sel);
+            assert!(
+                (w - (unit * 2. + px(8.))).abs() < px(2.),
+                "{sel} is {w:?} wide but two units plus a gap is {:?}",
+                unit * 2. + px(8.)
+            );
+        }
         // a quarter: the fill is a quarter of the track
         app.run_until_parked();
         window.update(|view, _, cx| {
@@ -2760,12 +3740,26 @@ mod tests {
         });
         app.run_until_parked();
         let widths = window.update(|_, window, _| {
-            let width = |sel: &str| window.debug_element_bounds(sel).unwrap_or_else(|| panic!("{sel} never painted")).size.width;
-            (width("card-cpu"), width("card-temp"), width("card-battery"), width("card-mem"))
+            let width = |sel: &str| {
+                window
+                    .debug_element_bounds(sel)
+                    .unwrap_or_else(|| panic!("{sel} never painted"))
+                    .size
+                    .width
+            };
+            (
+                width("card-cpu"),
+                width("card-temp"),
+                width("card-battery"),
+                width("card-load"),
+            )
         });
         let (cpu, temp, battery, unit) = widths;
         for (name, w) in [("cpu", cpu), ("temp", temp), ("battery", battery)] {
-            assert!((w - unit).abs() < px(1.), "{name} is {w:?} wide beside a battery, not the unit {unit:?}");
+            assert!(
+                (w - unit).abs() < px(1.),
+                "{name} is {w:?} wide beside a battery, not the unit {unit:?}"
+            );
         }
     }
 
@@ -2780,7 +3774,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         // in the test container there are no windows and no windowed
         // ancestors: unfold the background roster so the table surely
@@ -2889,7 +3883,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         window.update(|view, _, _| {
             // the knobs must not leak into the owner's real state
@@ -2921,11 +3915,15 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         window.update(|view, _, _| {
             view.groups = vec![
-                fgroup("Firefox", false, vec![prow(1, "firefox"), prow(2, "Web Content")]),
+                fgroup(
+                    "Firefox",
+                    false,
+                    vec![prow(1, "firefox"), prow(2, "Web Content")],
+                ),
                 fgroup("zen", false, vec![prow(3, "zen")]),
                 fgroup("pipewire", true, vec![prow(4, "pipewire")]),
             ];
@@ -2961,7 +3959,9 @@ mod tests {
             let items = view.visible_items();
             assert_eq!(items.len(), 2);
             match &items[1] {
-                Item::Group { index, dim, open, .. } => {
+                Item::Group {
+                    index, dim, open, ..
+                } => {
                     assert_eq!(*index, 2);
                     assert!(*dim);
                     assert!(!*open);
@@ -2987,7 +3987,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(kuma_platform::titlebar::Assets),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         // one fresh frame so the bar's paint records its bounds
         window.update(|_, _, cx| cx.notify());
@@ -3002,7 +4002,10 @@ mod tests {
         // the bar's hairline is inset of its 34px, so the children
         // stop one pixel short
         assert_eq!(close.bottom(), px(kuma_platform::titlebar::BAR_HEIGHT - 1.));
-        assert!(drag.right() < close.origin.x, "drag zone left of the buttons");
+        assert!(
+            drag.right() < close.origin.x,
+            "drag zone left of the buttons"
+        );
     }
 
     /// The titlebar's glyphs must rasterize to actual ink: a path the
@@ -3041,22 +4044,31 @@ mod tests {
 
     #[test]
     fn the_state_parse_round_trips_the_knobs_and_forgives_the_rest() {
-        let text = "sort=mem\nfilter=zen\n";
+        let saved = parse_state(
+            "sort=mem\ndirection=up\nfilter=zen\ncards=memory,network\nbackground=open\n\
+             unfolded=zen\nunfolded=a,b=c\n",
+        );
         assert_eq!(
-            parse_state(text),
-            (Some(SortKey::Mem), Some("zen".to_string()))
+            saved,
+            Saved {
+                sort: Some(SortKey::Mem),
+                down: Some(false),
+                filter: "zen".into(),
+                cards: HashSet::from([Card::Mem, Card::Nets]),
+                background: true,
+                unfolded: HashSet::from(["zen".into(), "a,b=c".into()]),
+            }
         );
         // a filter can carry an equals sign: split_once keeps the tail
-        let text = "filter=a=b\nsort=name\n";
+        assert_eq!(parse_state("filter=a=b\nsort=name\n").filter, "a=b");
+        // a file from before 0.17.0 has no direction: the column's own
+        assert_eq!(parse_state("sort=mem\nfilter=\n").down, None);
+        // unknown keys, malformed lines, a bad word: all die quietly, a
+        // future key or a hand edit must not break a read
         assert_eq!(
-            parse_state(text),
-            (Some(SortKey::Name), Some("a=b".to_string()))
+            parse_state("future=1\nnope\nsort=zzz\ndirection=left\ncards=zzz,\nbackground=1\n"),
+            Saved::default()
         );
-        // an empty filter value is a cleared buffer, not a missing line
-        assert_eq!(parse_state("filter=\n"), (None, Some(String::new())));
-        // unknown keys, malformed lines, a bad sort word: all die
-        // quietly, a future key or a hand edit must not break a read
-        assert_eq!(parse_state("future=1\nnope\nsort=zzz\n"), (None, None));
         // every key speaks its own name and only its own
         for key in [SortKey::Cpu, SortKey::Mem, SortKey::Name, SortKey::Pid] {
             assert_eq!(SortKey::from_name(key.name()), Some(key));
@@ -3071,20 +4083,35 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         let state = std::env::temp_dir().join(format!("kuma-monitor-state-{}", std::process::id()));
         let _ = std::fs::remove_file(&state);
         window.update(|view, _, cx| {
             view.state_path = Some(state.clone());
             view.filter.push_str("zen");
-            view.save_state();
+            view.expanded_apps = HashSet::from(["zen".into()]);
+            view.show_background = true;
+            view.toggle_card(Card::Nets, cx);
+            view.toggle_card(Card::Mem, cx);
+            view.toggle_card(Card::Nets, cx);
+            // a first click sorts the column's own way, a second flips it
             view.set_sort(SortKey::Mem, cx);
+            assert!(view.sort_down);
+            view.set_sort(SortKey::Mem, cx);
+            assert!(!view.sort_down);
         });
         let text = std::fs::read_to_string(&state).unwrap();
         assert_eq!(
             parse_state(&text),
-            (Some(SortKey::Mem), Some("zen".to_string()))
+            Saved {
+                sort: Some(SortKey::Mem),
+                down: Some(false),
+                filter: "zen".into(),
+                cards: HashSet::from([Card::Mem]),
+                background: true,
+                unfolded: HashSet::from(["zen".into()]),
+            }
         );
         std::fs::remove_file(&state).ok();
     }
@@ -3097,7 +4124,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         let snap_row = |pid: u32, name: &str, cpu: f32| ProcRow {
             pid,
@@ -3119,6 +4146,7 @@ mod tests {
         window.update(|view, _, _| {
             view.pending_sort = true;
             view.sort = SortKey::Name;
+            view.sort_down = false;
             view.apply_snapshot(
                 snap(vec![snap_row(2, "zeta", 90.), snap_row(1, "alpha", 1.)]),
                 Vitals::default(),
@@ -3150,7 +4178,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         window.update(|view, _, cx| {
             view.groups = vec![
@@ -3175,6 +4203,87 @@ mod tests {
     }
 
     #[test]
+    fn the_details_open_on_enter_follow_the_cursor_and_say_when_it_ended() {
+        use std::sync::Arc;
+
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(MonitorView::new);
+        app.run_until_parked();
+        window.update(|view, _, cx| {
+            view.state_path = None;
+            let mut groups = vec![fgroup(
+                "zen",
+                false,
+                vec![prow(4_000_001, "zen"), prow(4_000_002, "helper")],
+            )];
+            groups[0].members[1].disk = 2048;
+            view.groups = groups;
+            view.expanded_apps.insert("zen".into());
+            // nothing aimed at: nothing opens
+            view.toggle_detail(cx);
+            assert!(view.detail.is_none());
+            view.move_cursor(true, cx);
+            view.toggle_detail(cx);
+            let target = |view: &MonitorView| view.detail.as_ref().map(|open| open.target.clone());
+            assert_eq!(target(view), Some(Target::App("zen".into())));
+            assert_eq!(view.target_pid(&Target::App("zen".into())), Some(4_000_001));
+            assert!(
+                busiest_disks(&view.groups[0])
+                    .unwrap()
+                    .starts_with("helper (4000002)")
+            );
+            // the arrows take the open panel along
+            view.move_cursor(true, cx);
+            view.move_cursor(true, cx);
+            assert_eq!(target(view), Some(Target::Process(4_000_002)));
+            view.refresh_snapshots();
+            cx.notify();
+        });
+        app.run_until_parked();
+        let panel = window.update(|_, window, _| window.debug_element_bounds("details"));
+        assert!(panel.is_some_and(|bounds| bounds.size.height > gpui::px(20.)));
+        window.update(|view, _, cx| {
+            // no such process: the read said so
+            assert!(view.detail.as_ref().unwrap().ended);
+            view.toggle_detail(cx);
+            assert!(view.detail.is_none(), "enter on the same row closes it");
+        });
+    }
+
+    #[test]
+    fn a_reused_pid_is_not_the_process_that_was_open() {
+        let read = |started: f64| {
+            Some(Detail {
+                pid: 7,
+                started,
+                ..Detail::default()
+            })
+        };
+        let open = |target: Target| OpenDetail {
+            target,
+            read: None,
+            ended: false,
+        };
+        let mut process = open(Target::Process(7));
+        assert!(land_detail(&mut process, read(1.)));
+        assert!(!land_detail(&mut process, read(1.)), "nothing new");
+        assert!(land_detail(&mut process, read(2.)));
+        assert!(process.ended);
+        assert_eq!(process.read.as_ref().unwrap().started, 1.);
+        assert!(!land_detail(&mut process, read(1.)), "it stays ended");
+        // an app goes on in another process
+        let mut app = open(Target::App("zen".into()));
+        land_detail(&mut app, read(1.));
+        land_detail(&mut app, None);
+        assert!(app.ended);
+        assert!(land_detail(&mut app, read(2.)));
+        assert!(!app.ended);
+    }
+
+    #[test]
     fn the_kill_key_asks_with_sigterm_then_arms_the_sigkill_card() {
         use std::sync::Arc;
 
@@ -3182,7 +4291,7 @@ mod tests {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
-        let mut window = app.open_window(|window, cx| MonitorView::new(window, cx));
+        let mut window = app.open_window(MonitorView::new);
         app.run_until_parked();
         // a real child to aim at: sleep answers SIGTERM by exiting,
         // which is the whole point of the polite ask

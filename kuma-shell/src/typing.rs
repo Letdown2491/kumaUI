@@ -13,7 +13,8 @@ use gpui::{App, Div, Keystroke, SharedString, div, prelude::*, px, rgb};
 /// than Ctrl+A itself. False for any other key, such as Enter, which
 /// is the field's own business.
 pub fn edit(text: &mut String, selected: &mut bool, keystroke: &Keystroke, cx: &App) -> bool {
-    let paste = |text: &mut String| crate::paste::pasted_text(cx).map(|pasted| text.push_str(&pasted));
+    let paste =
+        |text: &mut String| crate::paste::pasted_text(cx).map(|pasted| text.push_str(&pasted));
     apply(text, selected, keystroke, paste)
 }
 
@@ -133,7 +134,11 @@ mod tests {
     #[test]
     fn select_all_then_typing_replaces() {
         let (mut text, mut selected) = ("firefox".to_string(), false);
-        let keys = [key("ctrl-a", Some("a")), key("k", Some("k")), key("u", Some("u"))];
+        let keys = [
+            key("ctrl-a", Some("a")),
+            key("k", Some("k")),
+            key("u", Some("u")),
+        ];
         press(&mut text, &mut selected, &keys, None);
         assert_eq!(text, "ku");
         assert!(!selected);
@@ -162,7 +167,12 @@ mod tests {
             if other == "enter" {
                 keystroke.key_char = Some("\n".into());
             }
-            assert!(!apply(&mut text, &mut selected, &keystroke, |_: &mut String| None));
+            assert!(!apply(
+                &mut text,
+                &mut selected,
+                &keystroke,
+                |_: &mut String| None
+            ));
             assert_eq!(text, "kuma", "{other}");
             assert!(!selected, "{other}");
             // and Backspace afterwards takes one character, as before

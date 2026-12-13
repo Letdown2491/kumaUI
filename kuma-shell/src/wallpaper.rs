@@ -1,7 +1,10 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use gpui::{App, AppContext, Context, Entity, ObjectFit, Render, RenderImage, Window, div, img, prelude::*, rgb};
+use gpui::{
+    App, AppContext, Context, Entity, ObjectFit, Render, RenderImage, Window, div, img, prelude::*,
+    rgb,
+};
 
 use crate::settings::{Settings, background_images, next_background};
 use std::time::{Duration, Instant};
@@ -46,7 +49,9 @@ pub fn run(settings: &Entity<Settings>, cx: &mut App) {
         // the shell does: the first change waits a full interval
         let mut armed_since: Option<Instant> = None;
         loop {
-            cx.background_executor().timer(Duration::from_secs(30)).await;
+            cx.background_executor()
+                .timer(Duration::from_secs(30))
+                .await;
             let minutes = cx.update(|cx| settings.read(cx).background.rotate_minutes);
             let Some(minutes) = u64::from(minutes).checked_sub(1) else {
                 // off: the clock disarms, the next on starts it fresh

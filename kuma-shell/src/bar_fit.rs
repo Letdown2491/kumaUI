@@ -51,7 +51,11 @@ impl Room {
             // counts of what is waiting, and what is nothing but text
             _ => return mode,
         };
-        if self.step >= step && !alert { short } else { mode }
+        if self.step >= step && !alert {
+            short
+        } else {
+            mode
+        }
     }
 }
 
@@ -69,11 +73,11 @@ pub struct Fit {
     build: Box<dyn Fn(Room, &mut Window, &mut App) -> AnyElement>,
 }
 
-pub fn fit(
-    side: Side,
-    build: impl Fn(Room, &mut Window, &mut App) -> AnyElement + 'static,
-) -> Fit {
-    Fit { side, build: Box::new(build) }
+pub fn fit(side: Side, build: impl Fn(Room, &mut Window, &mut App) -> AnyElement + 'static) -> Fit {
+    Fit {
+        side,
+        build: Box::new(build),
+    }
 }
 
 impl Element for Fit {
@@ -110,8 +114,14 @@ impl Element for Fit {
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
-        let Bounds { origin, size: space } = bounds;
-        let natural = size(AvailableSpace::MaxContent, AvailableSpace::Definite(space.height));
+        let Bounds {
+            origin,
+            size: space,
+        } = bounds;
+        let natural = size(
+            AvailableSpace::MaxContent,
+            AvailableSpace::Definite(space.height),
+        );
         // widths are rounded to whole pixels
         let fits = |width: Pixels| width <= space.width + px(0.5);
 
@@ -130,11 +140,25 @@ impl Element for Fit {
 
         let step = (0..STEPS)
             .find(|&step| {
-                let mut row = (self.build)(Room { step, measuring: true }, window, cx);
+                let mut row = (self.build)(
+                    Room {
+                        step,
+                        measuring: true,
+                    },
+                    window,
+                    cx,
+                );
                 fits(row.layout_as_root(natural, window, cx).width)
             })
             .unwrap_or(STEPS);
-        let row = (self.build)(Room { step, measuring: false }, window, cx);
+        let row = (self.build)(
+            Room {
+                step,
+                measuring: false,
+            },
+            window,
+            cx,
+        );
         let mut row = div()
             .w(space.width)
             .h(space.height)
@@ -172,7 +196,10 @@ mod tests {
     #[test]
     fn the_least_important_text_goes_first_and_warnings_stay() {
         use WidgetMode::*;
-        let at = |step| Room { step, measuring: false };
+        let at = |step| Room {
+            step,
+            measuring: false,
+        };
         let cases = [
             (WidgetKind::System, IconText, 1, Icon),
             (WidgetKind::Volume, IconText, 2, Icon),
@@ -185,7 +212,10 @@ mod tests {
             assert_eq!(at(STEPS).mode(kind, full, true), full, "{kind:?}");
         }
         // a count of what is waiting, and text with no icon
-        assert_eq!(at(STEPS).mode(WidgetKind::Notifications, IconText, false), IconText);
+        assert_eq!(
+            at(STEPS).mode(WidgetKind::Notifications, IconText, false),
+            IconText
+        );
         assert_eq!(at(STEPS).mode(WidgetKind::Cpu, Text, false), Text);
         assert_eq!(at(STEPS).mode(WidgetKind::Clock, Date, false), Date);
     }

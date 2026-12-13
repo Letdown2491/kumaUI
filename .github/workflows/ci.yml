@@ -95,6 +95,12 @@ jobs:
       - name: Build
         run: ./scripts/build.sh build --release --locked
 
+      - name: Check the formatting
+        run: ./scripts/build.sh fmt --check
+
+      - name: Check for lint warnings
+        run: ./scripts/build.sh clippy --release --locked --all-targets -- -D warnings
+
       - name: Test
         run: ./scripts/build.sh test --release --locked
 

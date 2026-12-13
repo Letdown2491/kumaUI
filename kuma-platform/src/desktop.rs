@@ -143,26 +143,28 @@ pub fn parse_entry(text: &str, desktop: Option<&str>) -> Option<Entry> {
     let mut action_ids: Vec<String> = Vec::new();
     let mut only_show_in: Option<Vec<String>> = None;
     let mut not_show_in: Option<Vec<String>> = None;
-    for_each_entry_line(text, |key, value| {
-        match key {
-            "Name" => entry.name = value.to_string(),
-            "GenericName" => entry.generic = value.to_string(),
-            "Keywords" => entry.keywords = value.to_string(),
-            "Exec" => entry.exec = value.to_string(),
-            "Icon" => entry.icon = value.to_string(),
-            "StartupWMClass" => entry.wm_class = value.to_string(),
-            "Actions" => action_ids = show_in_list(value),
-            "Comment" => entry.comment = Some(value.to_string()),
-            "Terminal" => entry.terminal = value == "true",
-            "Type" => entry.application = value == "Application",
-            "MimeType" => {
-                entry.mimes = value.split(';').filter(|m| !m.is_empty()).map(str::to_string).collect()
-            }
-            "NoDisplay" | "Hidden" => hidden = value == "true",
-            "OnlyShowIn" => only_show_in = Some(show_in_list(value)),
-            "NotShowIn" => not_show_in = Some(show_in_list(value)),
-            _ => {}
+    for_each_entry_line(text, |key, value| match key {
+        "Name" => entry.name = value.to_string(),
+        "GenericName" => entry.generic = value.to_string(),
+        "Keywords" => entry.keywords = value.to_string(),
+        "Exec" => entry.exec = value.to_string(),
+        "Icon" => entry.icon = value.to_string(),
+        "StartupWMClass" => entry.wm_class = value.to_string(),
+        "Actions" => action_ids = show_in_list(value),
+        "Comment" => entry.comment = Some(value.to_string()),
+        "Terminal" => entry.terminal = value == "true",
+        "Type" => entry.application = value == "Application",
+        "MimeType" => {
+            entry.mimes = value
+                .split(';')
+                .filter(|m| !m.is_empty())
+                .map(str::to_string)
+                .collect()
         }
+        "NoDisplay" | "Hidden" => hidden = value == "true",
+        "OnlyShowIn" => only_show_in = Some(show_in_list(value)),
+        "NotShowIn" => not_show_in = Some(show_in_list(value)),
+        _ => {}
     });
     if hidden || !shows_in(only_show_in.as_deref(), not_show_in.as_deref(), desktop) {
         return None;
@@ -172,11 +174,15 @@ pub fn parse_entry(text: &str, desktop: Option<&str>) -> Option<Entry> {
     }
     for id in action_ids {
         let mut action = Action::default();
-        for_each_section_line(text, &format!("[Desktop Action {id}]"), |key, value| match key {
-            "Name" => action.name = value.to_string(),
-            "Exec" => action.exec = value.to_string(),
-            _ => {}
-        });
+        for_each_section_line(
+            text,
+            &format!("[Desktop Action {id}]"),
+            |key, value| match key {
+                "Name" => action.name = value.to_string(),
+                "Exec" => action.exec = value.to_string(),
+                _ => {}
+            },
+        );
         // one without a name or a command has nothing to offer
         if !action.name.is_empty() && !action.exec.is_empty() {
             entry.actions.push(action);
@@ -194,7 +200,11 @@ pub fn application_dirs() -> Vec<PathBuf> {
         .ok()
         .filter(|value| !value.is_empty())
         .map(PathBuf::from)
-        .or_else(|| std::env::var("HOME").ok().map(|home| PathBuf::from(home).join(".local/share")));
+        .or_else(|| {
+            std::env::var("HOME")
+                .ok()
+                .map(|home| PathBuf::from(home).join(".local/share"))
+        });
     if let Some(dir) = data_home {
         dirs.push(dir.join("applications"));
     }
@@ -328,13 +338,11 @@ fn parse_session(path: &Path) -> Option<Session> {
     let mut name = None;
     let mut exec = None;
     let mut hidden = false;
-    for_each_entry_line(&raw, |key, value| {
-        match key {
-            "Name" => name = Some(value.to_string()),
-            "Exec" => exec = Some(value.to_string()),
-            "NoDisplay" | "Hidden" if value == "true" => hidden = true,
-            _ => {}
-        }
+    for_each_entry_line(&raw, |key, value| match key {
+        "Name" => name = Some(value.to_string()),
+        "Exec" => exec = Some(value.to_string()),
+        "NoDisplay" | "Hidden" if value == "true" => hidden = true,
+        _ => {}
     });
     if hidden {
         return None;
@@ -362,7 +370,10 @@ mod tests {
         )
         .unwrap();
         // the sections never overwrite the entry's own keys
-        assert_eq!((entry.name.as_str(), entry.exec.as_str()), ("Web", "web %u"));
+        assert_eq!(
+            (entry.name.as_str(), entry.exec.as_str()),
+            ("Web", "web %u")
+        );
         assert_eq!(entry.wm_class, "Web-App");
         let names: Vec<&str> = entry.actions.iter().map(|a| a.name.as_str()).collect();
         assert_eq!(names, ["New Private Window", "New Window"]);
@@ -399,11 +410,13 @@ mod tests {
     #[test]
     fn desktop_entry_hides_hidden() {
         // Hidden=true means the user deleted the entry; same arm as NoDisplay
-        assert!(parse_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nHidden=true\nOnlyShowIn=niri\n",
-            Some("niri"),
-        )
-        .is_none());
+        assert!(
+            parse_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nHidden=true\nOnlyShowIn=niri\n",
+                Some("niri"),
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -411,33 +424,41 @@ mod tests {
         // the live find: blueman-adapters gates itself to XFCE;MATE
         let text = "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=XFCE;MATE;\n";
         assert!(parse_entry(text, Some("niri")).is_none());
-        assert!(parse_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=niri\n",
-            Some("niri"),
-        )
-        .is_some());
+        assert!(
+            parse_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=niri\n",
+                Some("niri"),
+            )
+            .is_some()
+        );
         // no gating keys at all: the common case, shown on any desktop
         assert!(parse_entry("[Desktop Entry]\nName=X\nExec=x\n", Some("niri")).is_some());
         // case-sensitive, like g_str_equal: no folding
-        assert!(parse_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=NIRI\n",
-            Some("niri"),
-        )
-        .is_none());
+        assert!(
+            parse_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=NIRI\n",
+                Some("niri"),
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn desktop_entry_not_show_in_hides() {
-        assert!(parse_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nNotShowIn=niri\n",
-            Some("niri"),
-        )
-        .is_none());
-        assert!(parse_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nNotShowIn=GNOME\n",
-            Some("niri"),
-        )
-        .is_some());
+        assert!(
+            parse_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nNotShowIn=niri\n",
+                Some("niri"),
+            )
+            .is_none()
+        );
+        assert!(
+            parse_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nNotShowIn=GNOME\n",
+                Some("niri"),
+            )
+            .is_some()
+        );
     }
 
     #[test]
@@ -445,31 +466,39 @@ mod tests {
         // glib consults OnlyShowIn before NotShowIn per stacked value, so a
         // value both keys share shows the entry; pinned because we claim
         // exact glib behavior
-        assert!(parse_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=niri\nNotShowIn=niri\n",
-            Some("niri"),
-        )
-        .is_some());
+        assert!(
+            parse_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=niri\nNotShowIn=niri\n",
+                Some("niri"),
+            )
+            .is_some()
+        );
         // stacked values: any OnlyShowIn match shows, any NotShowIn match hides
-        assert!(parse_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=niri\n",
-            Some("xfce:niri"),
-        )
-        .is_some());
-        assert!(parse_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nNotShowIn=xfce\n",
-            Some("xfce:niri"),
-        )
-        .is_none());
+        assert!(
+            parse_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nOnlyShowIn=niri\n",
+                Some("xfce:niri"),
+            )
+            .is_some()
+        );
+        assert!(
+            parse_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nNotShowIn=xfce\n",
+                Some("xfce:niri"),
+            )
+            .is_none()
+        );
     }
 
     #[test]
     fn desktop_entry_no_display_wins_over_show_in() {
-        assert!(parse_entry(
-            "[Desktop Entry]\nName=X\nExec=x\nNoDisplay=true\nOnlyShowIn=niri\n",
-            Some("niri"),
-        )
-        .is_none());
+        assert!(
+            parse_entry(
+                "[Desktop Entry]\nName=X\nExec=x\nNoDisplay=true\nOnlyShowIn=niri\n",
+                Some("niri"),
+            )
+            .is_none()
+        );
     }
 
     #[test]
@@ -531,7 +560,10 @@ mod tests {
             vec!["app", "tail", "/tmp/a b.txt"]
         );
         // %c becomes the app's name; the path appends (no file code)
-        assert_eq!(exec_argv("app %c", path, "Editor"), vec!["app", "Editor", "/tmp/a b.txt"]);
+        assert_eq!(
+            exec_argv("app %c", path, "Editor"),
+            vec!["app", "Editor", "/tmp/a b.txt"]
+        );
     }
 
     #[test]
@@ -589,7 +621,11 @@ mod tests {
         names.dedup();
         assert_eq!(names.len(), dirs.len(), "dirs repeat: {dirs:?}");
         for dir in &dirs {
-            assert!(dir.ends_with("applications"), "{} is not an applications dir", dir.display());
+            assert!(
+                dir.ends_with("applications"),
+                "{} is not an applications dir",
+                dir.display()
+            );
         }
     }
 }

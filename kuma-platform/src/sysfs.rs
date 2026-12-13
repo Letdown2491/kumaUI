@@ -33,7 +33,9 @@ pub fn cpu_sample(stat: &str) -> Option<CpuSample> {
         return None;
     }
     let cores = lines
-        .filter(|line| line.starts_with("cpu") && line.as_bytes().get(3).is_some_and(u8::is_ascii_digit))
+        .filter(|line| {
+            line.starts_with("cpu") && line.as_bytes().get(3).is_some_and(u8::is_ascii_digit)
+        })
         .filter_map(|line| {
             let fields: Vec<u64> = line
                 .split_whitespace()
@@ -216,10 +218,11 @@ fn collect_temp_inputs(dir: &Path, into: &mut Vec<(u32, PathBuf)>) {
     };
     for zone in zones.flatten() {
         let file = zone.file_name().to_string_lossy().to_string();
-        if file.starts_with("temp") && file.ends_with("_input") {
-            if let Some(temp) = read_temp_input(&zone.path()) {
-                into.push((temp, zone.path()));
-            }
+        if file.starts_with("temp")
+            && file.ends_with("_input")
+            && let Some(temp) = read_temp_input(&zone.path())
+        {
+            into.push((temp, zone.path()));
         }
     }
 }
@@ -264,7 +267,7 @@ fn statvfs_raw(mount: &Path) -> Option<RawStatvfs> {
         return None;
     }
     Some(RawStatvfs {
-        frsize: u64::try_from(stat.f_frsize).ok()?,
+        frsize: stat.f_frsize,
         blocks: stat.f_blocks,
         bfree: stat.f_bfree,
         bavail: stat.f_bavail,
@@ -276,12 +279,7 @@ fn statvfs_raw(mount: &Path) -> Option<RawStatvfs> {
 /// this is the raw read.
 pub fn statvfs_disk(mount: &Path) -> Option<DiskUsage> {
     let stat = statvfs_raw(mount)?;
-    parse_statvfs(
-        stat.frsize,
-        stat.blocks,
-        stat.bfree,
-        stat.bavail,
-    )
+    parse_statvfs(stat.frsize, stat.blocks, stat.bfree, stat.bavail)
 }
 
 /// The user's free bytes (bavail * frsize) on the volume holding
@@ -320,10 +318,7 @@ mod tests {
     fn cpu_stat_line_parses() {
         let sample = cpu_sample("cpu  99106 646 27178 5737528 25604 0 9318 0 0 0\n").unwrap();
         assert_eq!(sample.idle, 5737528 + 25604);
-        assert_eq!(
-            sample.total,
-            99106 + 646 + 27178 + 5737528 + 25604 + 0 + 9318 + 0 + 0 + 0
-        );
+        assert_eq!(sample.total, 99106 + 646 + 27178 + 5737528 + 25604 + 9318);
         assert!(cpu_sample("garbage").is_none());
     }
 

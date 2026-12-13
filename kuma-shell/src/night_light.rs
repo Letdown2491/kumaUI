@@ -59,9 +59,10 @@ pub fn run(settings: &Entity<Settings>, cx: &mut App) {
                 }
                 *known = config;
             }
-            shared
-                .version
-                .store(shared.version.load(Ordering::Relaxed) + 1, Ordering::Relaxed);
+            shared.version.store(
+                shared.version.load(Ordering::Relaxed) + 1,
+                Ordering::Relaxed,
+            );
             // a full socket already has a wake waiting, and a closed
             // one means the thread stopped for good
             let _ = (&waker).write(&[1]);
@@ -239,10 +240,10 @@ fn local_offset_minutes(_secs: u64) -> i32 {
         std::sync::OnceLock::new();
     let cache = OFFSET.get_or_init(|| std::sync::Mutex::new(None));
     let mut cached = cache.lock().unwrap();
-    if let Some((offset, at)) = *cached {
-        if at.elapsed() < std::time::Duration::from_secs(600) {
-            return offset;
-        }
+    if let Some((offset, at)) = *cached
+        && at.elapsed() < std::time::Duration::from_secs(600)
+    {
+        return offset;
     }
     // re-sample through the shared bounded read: `date` is tiny, but
     // every subprocess read in the shell goes through the same ceiling
@@ -353,9 +354,7 @@ fn memfd(bytes: &[u8]) -> anyhow::Result<std::fs::File> {
         anyhow::bail!("memfd_create failed");
     }
     use std::io::Seek;
-    let mut file = std::fs::File::from(unsafe {
-        std::os::fd::OwnedFd::from_raw_fd(fd)
-    });
+    let mut file = std::fs::File::from(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) });
     file.write_all(bytes)?;
     file.seek(std::io::SeekFrom::Start(0))?;
     Ok(file)
@@ -435,9 +434,7 @@ impl Dispatch<ZwlrGammaControlV1, ()> for NightApp {
                 // failure starts the ramp over at one second instead
                 // of inheriting the minute a long-ago permanent
                 // failure had backed off to
-                if let Some((output, _, _)) =
-                    state.controls.iter().find(|(_, c, _)| c == control)
-                {
+                if let Some((output, _, _)) = state.controls.iter().find(|(_, c, _)| c == control) {
                     let output = output.clone();
                     state.rebind_at.retain(|(known, _, _)| known != &output);
                 }
@@ -454,7 +451,7 @@ impl Dispatch<ZwlrGammaControlV1, ()> for NightApp {
                     .find(|(_, c, _)| c == control)
                     .map(|(o, _, _)| o.clone());
                 state.controls.retain(|(_, c, _)| c != control);
-                let _ = control.destroy();
+                control.destroy();
                 if let Some(output) = owner {
                     match state
                         .rebind_at

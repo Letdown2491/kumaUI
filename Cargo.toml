@@ -10,6 +10,14 @@ gpui = { path = "vendor/zed/crates/gpui" }
 gpui_platform = { path = "vendor/zed/crates/gpui_platform", features = ["wayland"] }
 gpui_wgpu = { path = "vendor/zed/crates/gpui_wgpu" }
 
+# CI fails on any other clippy warning (#214). These are matters of taste
+# here, and say nothing about mistakes.
+[workspace.lints.clippy]
+too_many_arguments = "allow"
+type_complexity = "allow"
+field_reassign_with_default = "allow"
+missing_transmute_annotations = "allow"
+
 # Smaller apps that use less memory, in exchange for builds that take about
 # twice as long and crash reports that name fewer functions (#178). Thin
 # LTO was not worth it. kumaOS builds with these settings too.

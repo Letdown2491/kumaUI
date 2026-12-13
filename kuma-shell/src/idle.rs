@@ -66,7 +66,10 @@ impl Timeouts {
         if awake {
             return Self::default();
         }
-        Self { lock: idle.lock_timeout, screen_off: idle.screen_off_timeout }
+        Self {
+            lock: idle.lock_timeout,
+            screen_off: idle.screen_off_timeout,
+        }
     }
 }
 
@@ -125,8 +128,10 @@ pub fn run(
     };
     update(cx);
     let on_settings = update.clone();
-    cx.observe(settings, move |_, cx: &mut App| on_settings(cx)).detach();
-    cx.observe(awake, move |_, cx: &mut App| update(cx)).detach();
+    cx.observe(settings, move |_, cx: &mut App| on_settings(cx))
+        .detach();
+    cx.observe(awake, move |_, cx: &mut App| update(cx))
+        .detach();
 
     let lock = lock.clone();
     cx.spawn(async move |cx| {
@@ -328,7 +333,10 @@ mod tests {
     use super::*;
 
     fn idle(lock_timeout: u64) -> IdleSettings {
-        IdleSettings { lock_timeout, ..IdleSettings::default() }
+        IdleSettings {
+            lock_timeout,
+            ..IdleSettings::default()
+        }
     }
 
     #[test]
@@ -337,7 +345,11 @@ mod tests {
         let first = clocks.change(Timeouts::new(idle(900), false)).unwrap();
         assert!(clocks.is_current(first));
 
-        assert_eq!(clocks.change(Timeouts::new(idle(900), true)), None, "nothing to watch");
+        assert_eq!(
+            clocks.change(Timeouts::new(idle(900), true)),
+            None,
+            "nothing to watch"
+        );
         assert!(!clocks.is_current(first));
 
         let second = clocks.change(Timeouts::new(idle(900), false)).unwrap();

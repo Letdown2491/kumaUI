@@ -28,7 +28,12 @@ pub enum Metric {
 }
 
 impl Metric {
-    pub const ALL: [Metric; 4] = [Metric::Temperature, Metric::Memory, Metric::Disk, Metric::Cpu];
+    pub const ALL: [Metric; 4] = [
+        Metric::Temperature,
+        Metric::Memory,
+        Metric::Disk,
+        Metric::Cpu,
+    ];
 }
 
 /// One metric over its limit, and its latest reading.
@@ -61,7 +66,11 @@ pub fn bar_text(
     numbers: bool,
 ) -> Vec<(String, bool)> {
     if !numbers {
-        return alerts.iter().take(1).map(|alert| (alert.text(), true)).collect();
+        return alerts
+            .iter()
+            .take(1)
+            .map(|alert| (alert.text(), true))
+            .collect();
     }
     let warns = |metric| alerts.iter().any(|alert| alert.metric == metric);
     let mut parts: Vec<_> = alerts
@@ -154,7 +163,9 @@ mod tests {
             .enumerate()
             .map(|(i, &value)| {
                 let now = start + Duration::from_secs(2 * i as u64);
-                !alerts.feed([None, Some((value, 90)), None, None], now).is_empty()
+                !alerts
+                    .feed([None, Some((value, 90)), None, None], now)
+                    .is_empty()
             })
             .collect()
     }
@@ -183,7 +194,12 @@ mod tests {
     fn several_warnings_come_in_order() {
         let start = Instant::now();
         let mut alerts = Alerts::default();
-        let readings = [Some((96, 90)), Some((93, 90)), Some((40, 90)), Some((99, 90))];
+        let readings = [
+            Some((96, 90)),
+            Some((93, 90)),
+            Some((40, 90)),
+            Some((99, 90)),
+        ];
         assert!(alerts.feed(readings, start).is_empty());
         alerts.feed(readings, start + Duration::from_secs(5));
         let shown = alerts.feed(readings, start + HOLD);
@@ -215,9 +231,7 @@ mod tests {
     #[test]
     fn numbers_stay_when_something_warns() {
         let alert = |metric, value| Alert { metric, value };
-        let text = |alerts: &[Alert], numbers| {
-            bar_text(alerts, Some(12), Some(93), numbers)
-        };
+        let text = |alerts: &[Alert], numbers| bar_text(alerts, Some(12), Some(93), numbers);
         // quiet: nothing, or the one that matters most
         assert!(text(&[], false).is_empty());
         let both = [alert(Metric::Memory, 93), alert(Metric::Disk, 95)];

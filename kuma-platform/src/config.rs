@@ -83,7 +83,11 @@ mod tests {
 
     #[test]
     fn render_drops_a_tearing_value_rather_than_saving_it_wrong() {
-        let text = render([("tab0", "/home/martin/docs"), ("tab1", "/odd\nname"), ("tab2", "/ok")]);
+        let text = render([
+            ("tab0", "/home/martin/docs"),
+            ("tab1", "/odd\nname"),
+            ("tab2", "/ok"),
+        ]);
         assert_eq!(text, "tab0=/home/martin/docs\ntab2=/ok\n");
     }
 }

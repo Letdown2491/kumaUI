@@ -39,9 +39,12 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// The release check reads one manifest (kuma bounds that read at 60
 /// seconds); the rest is local.
 const RELEASE_TIMEOUT: Duration = Duration::from_secs(3 * 60);
-/// An action pulls, and for Fedora updates also builds: generous by
-/// design.
-const APPLY_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+/// An action pulls, and for Fedora updates also builds. Past this the
+/// panel says it is taking too long. Nothing is stopped: once pkexec has
+/// the password the action runs as root, so the shell could not stop it
+/// (`timeout` can't either), and stopping an install partway would be
+/// worse than waiting (#213).
+const APPLY_EXPECTED: Duration = Duration::from_secs(60 * 60);
 /// How much of an action's stdout is kept for its closing document.
 const STDOUT_CAP: usize = 1 << 20;
 
@@ -164,6 +167,8 @@ pub struct UpdatesState {
     pub checking: bool,
     /// The action that is running, if any. Only one runs at a time.
     pub applying: Option<Job>,
+    /// It has run longer than [`APPLY_EXPECTED`].
+    pub applying_overdue: bool,
     /// The action's live position: the newest step line it printed, a
     /// poll behind the pipe.
     pub progress: Option<String>,
@@ -187,6 +192,8 @@ pub struct UpdatesState {
     /// The device whose firmware is installing, and fwupd's percentage.
     pub firmware_installing: Option<String>,
     pub firmware_progress: Option<u32>,
+    /// It has run longer than [`crate::firmware::INSTALL_EXPECTED`].
+    pub firmware_overdue: bool,
     /// The last install's device name and how it ended.
     pub firmware_outcome: Option<(String, InstallOutcome)>,
     /// Devices installed this session whose firmware waits for the
@@ -207,6 +214,7 @@ impl Default for UpdatesState {
             checked_at: None,
             checking: false,
             applying: None,
+            applying_overdue: false,
             progress: None,
             reboot_refused: false,
             available: false,
@@ -217,6 +225,7 @@ impl Default for UpdatesState {
             firmware_checked: None,
             firmware_installing: None,
             firmware_progress: None,
+            firmware_overdue: false,
             firmware_outcome: None,
             firmware_restart: Vec::new(),
         }
@@ -277,7 +286,9 @@ impl UpdatesState {
     /// Ask fwupd again, alone: after an install, and from Check again.
     pub fn check_firmware(&mut self, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let answer = cx.background_spawn(async { crate::firmware::check() }).await;
+            let answer = cx
+                .background_spawn(async { crate::firmware::check() })
+                .await;
             let _ = this.update(cx, |state, cx| {
                 state.take_firmware(answer);
                 cx.notify();
@@ -294,8 +305,10 @@ impl UpdatesState {
         }
         self.firmware_installing = Some(update.device_id.clone());
         self.firmware_progress = None;
+        self.firmware_overdue = false;
         self.firmware_outcome = None;
         cx.notify();
+        let started = Instant::now();
         let done = Arc::new(AtomicBool::new(false));
         let flag = done.clone();
         let id = update.device_id.clone();
@@ -306,14 +319,24 @@ impl UpdatesState {
                 outcome
             });
             loop {
-                cx.background_executor().timer(Duration::from_millis(700)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(700))
+                    .await;
                 if done.load(Ordering::Relaxed) {
                     break;
                 }
-                let percent = cx.background_spawn(async { crate::firmware::percentage() }).await;
+                let percent = cx
+                    .background_spawn(async { crate::firmware::percentage() })
+                    .await;
                 let _ = this.update(cx, |state, cx| {
                     if percent.is_some() && state.firmware_progress != percent {
                         state.firmware_progress = percent;
+                        cx.notify();
+                    }
+                    let overdue = started.elapsed() >= crate::firmware::INSTALL_EXPECTED;
+                    if overdue && !state.firmware_overdue {
+                        warn!("a firmware install is taking longer than expected");
+                        state.firmware_overdue = true;
                         cx.notify();
                     }
                 });
@@ -322,6 +345,7 @@ impl UpdatesState {
             let _ = this.update(cx, |state, cx| {
                 state.firmware_installing = None;
                 state.firmware_progress = None;
+                state.firmware_overdue = false;
                 if outcome == InstallOutcome::Installed
                     && update.needs_restart
                     && !state.firmware_restart.contains(&update.name)
@@ -361,7 +385,7 @@ impl UpdatesState {
 
     /// Both checks, one after the other, off the foreground: each
     /// bounded, each keeping its last answer when it fails.
-    fn check(&mut self, cx: &mut Context<Self>) {
+    pub fn check(&mut self, cx: &mut Context<Self>) {
         if self.checking || !self.available {
             return;
         }
@@ -432,10 +456,12 @@ impl UpdatesState {
             return;
         }
         self.applying = Some(job);
+        self.applying_overdue = false;
         self.outcome = None;
         self.progress = None;
         self.reboot_refused = false;
         cx.notify();
+        let started = Instant::now();
         let lines: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
         let watch = lines.clone();
         let done = Arc::new(AtomicBool::new(false));
@@ -446,7 +472,9 @@ impl UpdatesState {
             // entity only moves on the foreground executor, and a
             // seven-tenths cadence is cheap next to a build
             loop {
-                cx.background_executor().timer(Duration::from_millis(700)).await;
+                cx.background_executor()
+                    .timer(Duration::from_millis(700))
+                    .await;
                 if done.load(Ordering::Relaxed) {
                     break;
                 }
@@ -456,11 +484,17 @@ impl UpdatesState {
                         state.progress = latest;
                         cx.notify();
                     }
+                    if started.elapsed() >= APPLY_EXPECTED && !state.applying_overdue {
+                        warn!("kuma {} is taking longer than expected", job.name());
+                        state.applying_overdue = true;
+                        cx.notify();
+                    }
                 });
             }
             let result = handle.await;
             let _ = this.update(cx, |state, cx| {
                 state.applying = None;
+                state.applying_overdue = false;
                 state.progress = None;
                 match result {
                     ApplyOutcome::Staged { version } => {
@@ -538,9 +572,12 @@ fn never_asks() -> Result<std::ffi::OsString, String> {
         .get_or_init(|| {
             let runtime = std::env::var_os("XDG_RUNTIME_DIR")
                 .filter(|dir| !dir.is_empty())
-                .ok_or_else(|| "XDG_RUNTIME_DIR is not set, so kuma could not be checked safely".to_string())?;
+                .ok_or_else(|| {
+                    "XDG_RUNTIME_DIR is not set, so kuma could not be checked safely".to_string()
+                })?;
             let dir = PathBuf::from(runtime).join("kuma-shell").join("never-asks");
-            write_stand_in(&dir, SUDO).map_err(|err| format!("could not prepare the check: {err}"))?;
+            write_stand_in(&dir, SUDO)
+                .map_err(|err| format!("could not prepare the check: {err}"))?;
             Ok(dir)
         })
         .clone()?;
@@ -554,12 +591,17 @@ fn never_asks() -> Result<std::ffi::OsString, String> {
 
 /// The stand-in `sudo`: the real one, told never to ask.
 fn stand_in(real: &str) -> String {
-    format!("#!/bin/sh\n# kuma-shell's checks must never ask for a password\nexec {real} -n \"$@\"\n")
+    format!(
+        "#!/bin/sh\n# kuma-shell's checks must never ask for a password\nexec {real} -n \"$@\"\n"
+    )
 }
 
 fn write_stand_in(dir: &std::path::Path, real: &str) -> std::io::Result<()> {
     use std::os::unix::fs::{DirBuilderExt as _, PermissionsExt as _};
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
     let file = dir.join("sudo");
     kuma_platform::files::write_atomic(&file, stand_in(real).as_bytes())?;
     std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700))
@@ -668,7 +710,8 @@ fn parse_check(doc: &serde_json::Value) -> Result<CheckResult, String> {
         severity: Option<String>,
     }
 
-    let json = CheckJson::deserialize(doc).map_err(|err| format!("kuma's answer did not parse: {err}"))?;
+    let json =
+        CheckJson::deserialize(doc).map_err(|err| format!("kuma's answer did not parse: {err}"))?;
     let updates = json
         .updates
         .ok_or_else(|| "kuma's answer had no updates in it".to_string())?;
@@ -717,12 +760,16 @@ fn parse_release(doc: &serde_json::Value) -> Result<ReleaseCheck, String> {
         version: Option<String>,
     }
 
-    let json =
-        ReleaseJson::deserialize(doc).map_err(|err| format!("kuma's answer did not parse: {err}"))?;
+    let json = ReleaseJson::deserialize(doc)
+        .map_err(|err| format!("kuma's answer did not parse: {err}"))?;
     let lane = match json.lane.as_str() {
         "fetch" => Lane::Fetch,
         "delta" => Lane::Delta,
-        other => return Err(format!("kuma named a lane this shell does not know: {other}")),
+        other => {
+            return Err(format!(
+                "kuma named a lane this shell does not know: {other}"
+            ));
+        }
     };
     let status = match json.status.as_str() {
         "current" => ReleaseStatus::Current,
@@ -730,12 +777,17 @@ fn parse_release(doc: &serde_json::Value) -> Result<ReleaseCheck, String> {
         // kuma says "unknown" when it can't compare images, as on a
         // computer built here, even while it names both versions; the
         // versions then decide, and anything else claims nothing
-        _ => match (json.running.version.as_deref(), json.release.version.as_deref()) {
-            (Some(running), Some(latest)) => match (version_parts(running), version_parts(latest)) {
-                (Some(running), Some(latest)) if latest > running => ReleaseStatus::Behind,
-                (Some(running), Some(latest)) if latest == running => ReleaseStatus::Current,
-                _ => ReleaseStatus::Unknown,
-            },
+        _ => match (
+            json.running.version.as_deref(),
+            json.release.version.as_deref(),
+        ) {
+            (Some(running), Some(latest)) => {
+                match (version_parts(running), version_parts(latest)) {
+                    (Some(running), Some(latest)) if latest > running => ReleaseStatus::Behind,
+                    (Some(running), Some(latest)) if latest == running => ReleaseStatus::Current,
+                    _ => ReleaseStatus::Unknown,
+                }
+            }
             _ => ReleaseStatus::Unknown,
         },
     };
@@ -761,15 +813,13 @@ fn version_parts(version: &str) -> Option<Vec<u64>> {
     Some(parts)
 }
 
-/// Run one action under `pkexec` and the generous timeout. Its step
+/// Run one action under `pkexec`, for as long as it takes. Its step
 /// lines are sipped off stderr by a reader thread (podman numbers its
 /// steps, `COMMIT` closes the build, bootc says what it fetches, and
 /// kuma writes its own notes; see `step_text`); stdout carries the closing
 /// document that says whether anything was staged.
 fn run_action(job: Job, watch: Arc<Mutex<Option<String>>>, done: Arc<AtomicBool>) -> ApplyOutcome {
-    let mut child = match Command::new("timeout")
-        .arg(APPLY_TIMEOUT.as_secs().to_string())
-        .arg("pkexec")
+    let mut child = match Command::new("pkexec")
         .args(job.args())
         .arg("--json")
         .stdin(Stdio::null())
@@ -809,10 +859,10 @@ fn run_action(job: Job, watch: Arc<Mutex<Option<String>>>, done: Arc<AtomicBool>
                 // a progress note is kept as its words, not its JSON, in
                 // case it ends up as the reason for a failure
                 let capped = progress_note(&capped).unwrap_or(capped);
-                if let Some(step) = step_text(line) {
-                    if let Ok(mut guard) = watch.lock() {
-                        *guard = Some(step.chars().take(160).collect());
-                    }
+                if let Some(step) = step_text(line)
+                    && let Ok(mut guard) = watch.lock()
+                {
+                    *guard = Some(step.chars().take(160).collect());
                 }
                 if let Ok(mut guard) = last_err.lock() {
                     *guard = Some(capped);
@@ -827,11 +877,17 @@ fn run_action(job: Job, watch: Arc<Mutex<Option<String>>>, done: Arc<AtomicBool>
             return ApplyOutcome::Failed(format!("could not wait for kuma: {err}"));
         }
     };
-    let stdout = stdout.and_then(|reader| reader.join().ok()).unwrap_or_default();
+    let stdout = stdout
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
     if let Some(reader) = stderr {
         let _ = reader.join();
     }
-    let last_err = last_err.lock().ok().and_then(|guard| guard.clone()).unwrap_or_default();
+    let last_err = last_err
+        .lock()
+        .ok()
+        .and_then(|guard| guard.clone())
+        .unwrap_or_default();
     done.store(true, Ordering::Relaxed);
     action_outcome(code, &stdout, &last_err)
 }
@@ -992,7 +1048,7 @@ fn persist_staged(staged: &Staged) {
     persist_staged_at(&state_path(), &boot_id(), staged)
 }
 
-fn persist_staged_at(path: &PathBuf, boot: &str, staged: &Staged) {
+fn persist_staged_at(path: &std::path::Path, boot: &str, staged: &Staged) {
     #[derive(serde::Serialize)]
     struct StagedState<'a> {
         staged: bool,
@@ -1025,10 +1081,10 @@ fn clear_staged() {
 }
 
 fn clear_staged_at(path: &PathBuf) {
-    if let Err(err) = std::fs::remove_file(path) {
-        if err.kind() != std::io::ErrorKind::NotFound {
-            warn!("updates: could not clear the staged flag: {err}");
-        }
+    if let Err(err) = std::fs::remove_file(path)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        warn!("updates: could not clear the staged flag: {err}");
     }
 }
 
@@ -1145,10 +1201,20 @@ mod tests {
             parse_check(&doc(json)).unwrap_err(),
             "Curl error (6): Couldn't resolve host name"
         );
-        let long = format!(r#"{{"ok":true,"updates":{{"checked":false,"error":"{}"}}}}"#, "x".repeat(2000));
-        assert!(parse_check(&doc(&long)).unwrap_err().ends_with("..."), "a long error is clipped");
+        let long = format!(
+            r#"{{"ok":true,"updates":{{"checked":false,"error":"{}"}}}}"#,
+            "x".repeat(2000)
+        );
+        assert!(
+            parse_check(&doc(&long)).unwrap_err().ends_with("..."),
+            "a long error is clipped"
+        );
         let bare = r#"{"ok":true,"updates":{"checked":false}}"#;
-        assert!(parse_check(&doc(bare)).unwrap_err().contains("could not check"));
+        assert!(
+            parse_check(&doc(bare))
+                .unwrap_err()
+                .contains("could not check")
+        );
         // older kuma said nothing about checked on success
         let older = r#"{"ok":true,"updates":{"moved":[],"security":0}}"#;
         assert!(parse_check(&doc(older)).unwrap().updates.is_empty());
@@ -1159,14 +1225,22 @@ mod tests {
         // an empty list means "nothing moved"; a failed check means
         // nothing, and conflating them would hide a real batch
         assert!(parse_check(&doc(r#"{"ok":true}"#)).is_err());
-        assert!(document(Some(1), r#"{"ok":false,"updates":{"moved":[],"security":0}}"#, "").is_err());
+        assert!(
+            document(
+                Some(1),
+                r#"{"ok":false,"updates":{"moved":[],"security":0}}"#,
+                ""
+            )
+            .is_err()
+        );
         assert!(document(Some(0), "not json", "").is_err());
     }
 
     #[test]
     fn a_failure_carries_kumas_own_words() {
         // the document's error wins over the exit code
-        let out = r#"{"ok":false,"error":"podman pull quay.io/fedora/fedora-bootc:45: no such host"}"#;
+        let out =
+            r#"{"ok":false,"error":"podman pull quay.io/fedora/fedora-bootc:45: no such host"}"#;
         assert_eq!(
             document(Some(1), out, "Error: something").unwrap_err(),
             "podman pull quay.io/fedora/fedora-bootc:45: no such host"
@@ -1218,7 +1292,10 @@ mod tests {
             }
         }
         let out = out.unwrap();
-        assert_eq!(String::from_utf8_lossy(&out.stdout), "[-n][bootc][status][--format][json][a b]");
+        assert_eq!(
+            String::from_utf8_lossy(&out.stdout),
+            "[-n][bootc][status][--format][json][a b]"
+        );
         // written again on the next start, over the old one
         write_stand_in(&stand_in_dir, real).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
@@ -1246,9 +1323,13 @@ mod tests {
             "release":{"digest":"sha256:1","version":"45.10.0"},
             "running":{"digest":"sha256:2","version":"45.9.0"},"status":"behind"}"#;
         let fetch = parse_release(&doc(fetch)).unwrap();
-        assert_eq!((fetch.lane, fetch.status), (Lane::Fetch, ReleaseStatus::Behind));
+        assert_eq!(
+            (fetch.lane, fetch.status),
+            (Lane::Fetch, ReleaseStatus::Behind)
+        );
         assert_eq!(fetch.latest.as_deref(), Some("45.10.0"));
-        let unknown = r#"{"lane":"delta","status":"unknown","release":{"version":null},"running":{}}"#;
+        let unknown =
+            r#"{"lane":"delta","status":"unknown","release":{"version":null},"running":{}}"#;
         let unknown = parse_release(&doc(unknown)).unwrap();
         assert_eq!(unknown.status, ReleaseStatus::Unknown);
         assert_eq!(unknown.latest, None);
@@ -1267,17 +1348,32 @@ mod tests {
             "current":false,"lane":"delta","ok":true,"origin":"ghcr.io/letdown2491/kuma:niri",
             "release":{"digest":"sha256:bea8","version":"45.12.0"},
             "running":{"digest":"sha256:1925","version":"45.11.0"},"status":"unknown"}"#;
-        assert_eq!(parse_release(&doc(named)).unwrap().status, ReleaseStatus::Behind);
+        assert_eq!(
+            parse_release(&doc(named)).unwrap().status,
+            ReleaseStatus::Behind
+        );
         let same = named.replace("45.11.0", "45.12.0");
-        assert_eq!(parse_release(&doc(&same)).unwrap().status, ReleaseStatus::Current);
+        assert_eq!(
+            parse_release(&doc(&same)).unwrap().status,
+            ReleaseStatus::Current
+        );
         // 45.9.0 is older than 45.10.0, by number, not by text
         let older = named.replace("45.11.0", "45.9.0");
-        assert_eq!(parse_release(&doc(&older)).unwrap().status, ReleaseStatus::Behind);
+        assert_eq!(
+            parse_release(&doc(&older)).unwrap().status,
+            ReleaseStatus::Behind
+        );
         let odd = named.replace("45.11.0", "45.11.0-dev");
-        assert_eq!(parse_release(&doc(&odd)).unwrap().status, ReleaseStatus::Unknown);
+        assert_eq!(
+            parse_release(&doc(&odd)).unwrap().status,
+            ReleaseStatus::Unknown
+        );
         // a verdict this shell does not know claims nothing
         let newer = r#"{"lane":"fetch","status":"sideways"}"#;
-        assert_eq!(parse_release(&doc(newer)).unwrap().status, ReleaseStatus::Unknown);
+        assert_eq!(
+            parse_release(&doc(newer)).unwrap().status,
+            ReleaseStatus::Unknown
+        );
         assert!(parse_release(&doc(r#"{"lane":"teleport","status":"current"}"#)).is_err());
     }
 
@@ -1287,7 +1383,9 @@ mod tests {
         let err = "a headless machine has no release to upgrade to: no published image tier \
                    exists for it. `kuma update` rebuilds from the declaration.";
         assert!(no_release_for_this_computer(err));
-        assert!(!no_release_for_this_computer("skopeo inspect exited with 1: timeout"));
+        assert!(!no_release_for_this_computer(
+            "skopeo inspect exited with 1: timeout"
+        ));
     }
 
     #[test]
@@ -1329,17 +1427,23 @@ mod tests {
     #[test]
     fn an_action_says_whether_a_restart_would_do_anything() {
         // `kuma upgrade --yes --json` with something staged
-        let staged = r#"{"ok":true,"staged":true,"version":"45.10.0","digest":"sha256:1","actions":[]}"#;
+        let staged =
+            r#"{"ok":true,"staged":true,"version":"45.10.0","digest":"sha256:1","actions":[]}"#;
         assert_eq!(
             action_outcome(Some(0), staged, ""),
-            ApplyOutcome::Staged { version: Some("45.10.0".into()) }
+            ApplyOutcome::Staged {
+                version: Some("45.10.0".into())
+            }
         );
         // `kuma update --yes --json` that built the same image
         let same = r#"{"ok":true,"staged":false,"up_to_date":true,"tag":"latest","actions":[]}"#;
         assert_eq!(action_outcome(Some(0), same, ""), ApplyOutcome::NothingNew);
         // `kuma upgrade --yes --json` with nothing newer
         let current = r#"{"ok":true,"staged":false,"current":true,"origin":"x","actions":[]}"#;
-        assert_eq!(action_outcome(Some(0), current, ""), ApplyOutcome::NothingNew);
+        assert_eq!(
+            action_outcome(Some(0), current, ""),
+            ApplyOutcome::NothingNew
+        );
         // a dismissed password card never ran anything
         assert_eq!(action_outcome(Some(126), "", ""), ApplyOutcome::Cancelled);
         assert_eq!(action_outcome(Some(127), "", ""), ApplyOutcome::Cancelled);
@@ -1388,7 +1492,10 @@ mod tests {
 
         // a staged result survives a shell restart on the same boot
         persist_staged_at(&path, "boot-a", &release);
-        assert_eq!(restore_decision(read_staged_at(&path), "boot-a"), Some(release.clone()));
+        assert_eq!(
+            restore_decision(read_staged_at(&path), "boot-a"),
+            Some(release.clone())
+        );
 
         // a restart is the event that retires it
         assert_eq!(restore_decision(read_staged_at(&path), "boot-b"), None);
@@ -1424,7 +1531,10 @@ mod tests {
             job: Job::Fedora,
             version: None,
         };
-        assert_eq!(restore_decision(Some((String::new(), staged.clone())), ""), None);
+        assert_eq!(
+            restore_decision(Some((String::new(), staged.clone())), ""),
+            None
+        );
         assert_eq!(restore_decision(Some(("boot-a".into(), staged)), ""), None);
     }
 }

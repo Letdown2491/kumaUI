@@ -35,9 +35,15 @@ mod tests {
     #[test]
     fn paste_is_one_line_with_interior_whitespace_kept() {
         // ordinary text passes whole
-        assert_eq!(sanitize_paste("hello world").as_deref(), Some("hello world"));
+        assert_eq!(
+            sanitize_paste("hello world").as_deref(),
+            Some("hello world")
+        );
         // interior whitespace is content
-        assert_eq!(sanitize_paste("two  spaces").as_deref(), Some("two  spaces"));
+        assert_eq!(
+            sanitize_paste("two  spaces").as_deref(),
+            Some("two  spaces")
+        );
         // a stray trailing newline from the copying app is edge, not
         // content
         assert_eq!(sanitize_paste("password\n").as_deref(), Some("password"));

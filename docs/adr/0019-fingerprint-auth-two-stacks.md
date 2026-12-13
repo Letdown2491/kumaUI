@@ -149,6 +149,15 @@ Rule 4 above was not enough (#184). Tested in kumaOS 45.9.0's image with `with-f
 
 Run through the real `polkit-1` helper in a container of that image, the password typed after a timeout, three bad touches or a reader error counted 0, and so did a good touch. Before, the last two counted 1. Typing over a touch still cuts it off, and that exchange may count one when PAM reaches the password, as rule 4 said. That was not tested.
 
+## Correction: each lock screen check in its own process (2026-12-12)
+
+pam_fprintd 1.94.5 never closes the signalfd it opens for a check, so the shell, which ran the checks itself, kept one more open file after each (#216). After two days it had 685, of a limit of 1,024, and every app it started inherited them.
+
+1. **Each lock screen touch attempt runs in a helper**: the shell's own program, started through `/proc/self/exe` with a private argument (`touch_check.rs`). It relays PAM's messages and its verdict as JSON lines. A touch unlocks only if the last line says it was verified and the helper exits with 0.
+2. **Unlocking ends the attempt.** The helper exits when the shell closes its stdin, or dies, so a typed password no longer leaves the old check with the reader for up to 30 s. `ReaderUse` still counts the attempt until the helper is gone. Polkit's attempts are unchanged.
+3. **Typed passwords still run in the shell.** `password-auth` has no pam_fprintd. A system without it, whose `system-auth` uses the reader, still leaks one file for each typed password.
+4. **Apps the shell starts get only stdin, stdout and stderr** (`standard_handles_only`), whatever a library leaves open.
+
 ## Consequences
 
 - Enrolled machines unlock by touch at all three surfaces; machines

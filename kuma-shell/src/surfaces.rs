@@ -32,9 +32,9 @@ use gpui::{
 
 use crate::bar::ShellBar;
 use crate::lock;
-use crate::session::{OutputsChanged, SessionState};
 use crate::nostr::NostrState;
 use crate::notifications::NotificationState;
+use crate::session::{OutputsChanged, SessionState};
 use crate::settings::{BarConfig, BarPosition, Settings};
 use crate::sysmon::SysMon;
 use crate::tray::TrayState;
@@ -157,7 +157,9 @@ pub fn init(deps: SurfaceDeps, started: std::time::Instant, cx: &mut App) {
                 return;
             }
             host.bar_position = None;
-            std::mem::take(&mut host.bar).into_values().collect::<Vec<_>>()
+            std::mem::take(&mut host.bar)
+                .into_values()
+                .collect::<Vec<_>>()
         };
         for bar in bars {
             if let Err(err) = bar.update(cx, |_, window, _| window.remove_window()) {
@@ -199,7 +201,10 @@ pub fn ensure(cx: &mut App) {
     // drops out of the map and its handle, if still probed alive, is
     // closed for good measure. The maps are cloned out first so the
     // liveness probes run without the global borrow held.
-    let (walls, bars): (HashMap<String, AnyWindowHandle>, HashMap<String, AnyWindowHandle>) = {
+    let (walls, bars): (
+        HashMap<String, AnyWindowHandle>,
+        HashMap<String, AnyWindowHandle>,
+    ) = {
         let host = cx.global_mut::<SurfaceHost>();
         (host.wallpaper.clone(), host.bar.clone())
     };
@@ -277,7 +282,15 @@ pub fn ensure(cx: &mut App) {
             cx.new(|cx| {
                 ShellBar::new(
                     name.clone(),
-                    niri, sysmon, settings, notifications, tray, nostr, weather, widgets, updates,
+                    niri,
+                    sysmon,
+                    settings,
+                    notifications,
+                    tray,
+                    nostr,
+                    weather,
+                    widgets,
+                    updates,
                     cx,
                 )
             })

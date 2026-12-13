@@ -46,18 +46,18 @@ fn main() {
     application()
         .with_assets(kuma_platform::titlebar::Assets)
         .run(move |cx: &mut App| {
-        // the display name is Higuma, the black bear of the family
-        // (the binary and app id keep kuma-term)
-        let _ = kuma_platform::app::main_window(
-            cx,
-            "kuma-term",
-            "Higuma",
-            920.,
-            620.,
-            move |window, cx| view::TerminalView::new(command, window, cx),
-        );
-        cx.activate(true);
-    });
+            // the display name is Higuma, the black bear of the family
+            // (the binary and app id keep kuma-term)
+            let _ = kuma_platform::app::main_window(
+                cx,
+                "kuma-term",
+                "Higuma",
+                920.,
+                620.,
+                move |window, cx| view::TerminalView::new(command, window, cx),
+            );
+            cx.activate(true);
+        });
 }
 
 /// The `-e` convention: everything after it is the command, and

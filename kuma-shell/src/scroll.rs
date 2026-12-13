@@ -42,20 +42,19 @@ pub struct ScrollSteps<K = WidgetKind> {
 
 impl<K> Default for ScrollSteps<K> {
     fn default() -> Self {
-        Self { source: None, last: None, travel: 0., stepped: false }
+        Self {
+            source: None,
+            last: None,
+            travel: 0.,
+            stepped: false,
+        }
     }
 }
 
 impl<K: PartialEq> ScrollSteps<K> {
     /// The steps this event completes: positive is up, zero is most
     /// of a swipe. Sideways movement never steps.
-    pub fn take(
-        &mut self,
-        over: K,
-        delta: ScrollDelta,
-        swipe: Swipe,
-        now: Instant,
-    ) -> i32 {
+    pub fn take(&mut self, over: K, delta: ScrollDelta, swipe: Swipe, now: Instant) -> i32 {
         let (x, y, touchpad) = match delta {
             ScrollDelta::Pixels(delta) => (
                 f32::from(delta.x) / SWIPE_STEP,
@@ -129,7 +128,14 @@ mod tests {
             self.steps.take(widget, delta, Swipe::Once, self.now)
         }
 
-        fn swipe(&mut self, widget: WidgetKind, swipe: Swipe, events: usize, x: f32, y: f32) -> i32 {
+        fn swipe(
+            &mut self,
+            widget: WidgetKind,
+            swipe: Swipe,
+            events: usize,
+            x: f32,
+            y: f32,
+        ) -> i32 {
             (0..events)
                 .map(|_| {
                     self.now += Duration::from_millis(10);
@@ -156,7 +162,9 @@ mod tests {
             let mut hand = Hand::new();
             let part = 1. / parts as f32;
             let mut notch = |sign: f32| -> Vec<i32> {
-                (0..parts).map(|_| hand.wheel(VOLUME, sign * part)).collect()
+                (0..parts)
+                    .map(|_| hand.wheel(VOLUME, sign * part))
+                    .collect()
             };
             for sign in [1., 1., -1.] {
                 let steps = notch(sign);

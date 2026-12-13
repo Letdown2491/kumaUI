@@ -6,11 +6,7 @@
 //! each app keeps its own theme application, because the slots each
 //! app derives from these ten colors are its own.
 
-use std::{
-    fs,
-    path::PathBuf,
-    time::SystemTime,
-};
+use std::{fs, path::PathBuf, time::SystemTime};
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -172,7 +168,10 @@ pub fn parse(text: &str) -> Palette {
 /// A color out of "#rrggbb", "rrggbb", "0xrrggbb", or the 8-digit
 /// alpha-carrying form the shell publishes for panel colors.
 pub fn parse_hex_color(value: &str) -> Option<u32> {
-    let text = value.trim().trim_start_matches('#').trim_start_matches("0x");
+    let text = value
+        .trim()
+        .trim_start_matches('#')
+        .trim_start_matches("0x");
     if text.len() != 6 && text.len() != 8 {
         return None;
     }

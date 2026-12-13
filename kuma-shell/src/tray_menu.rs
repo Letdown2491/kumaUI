@@ -6,11 +6,11 @@
 //! a toggle (checkmark/radio), which stays open to show its new state.
 
 use crate::keys::KeyTarget as _;
-use kuma_platform::design;
 use gpui::{
-    div, img, px, rgb, svg, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, SharedString, StatefulInteractiveElement as _, Styled, Window,
+    Context, Entity, InteractiveElement, IntoElement, ParentElement, Render, SharedString,
+    StatefulInteractiveElement as _, Styled, Window, div, img, px, rgb, svg,
 };
+use kuma_platform::design;
 
 use crate::panel_kit as kit;
 
@@ -54,12 +54,8 @@ impl TrayMenuView {
         }
         let entries: Vec<crate::tray::MenuItem> = state.menu_entries().to_vec();
         if entries.is_empty() {
-            return kit::empty_state(
-                "icons/bar.svg",
-                "No menu",
-                "The item's menu did not answer",
-            )
-            .into_any_element();
+            return kit::empty_state("icons/bar.svg", "No menu", "The item's menu did not answer")
+                .into_any_element();
         }
         let depth = state.menu_depth();
         let mut rows: Vec<gpui::AnyElement> = Vec::new();
@@ -118,7 +114,10 @@ impl TrayMenuView {
                 .py_1p5()
                 .rounded(px(design::RADIUS_CONTROL));
             if clickable || submenu {
-                row = row.key_stop().cursor_pointer().hover(|el| el.bg(rgb(theme.surface)));
+                row = row
+                    .key_stop()
+                    .cursor_pointer()
+                    .hover(|el| el.bg(rgb(theme.surface)));
             }
             if submenu {
                 let tray = tray.clone();
@@ -141,16 +140,18 @@ impl TrayMenuView {
             }
             row = row
                 .text_size(px(design::TEXT_BODY))
-                .text_color(rgb(if entry.enabled { theme.text } else { theme.text_dim }))
+                .text_color(rgb(if entry.enabled {
+                    theme.text
+                } else {
+                    theme.text_dim
+                }))
                 .child(row_icon(&entry.icon_name))
                 // the label: an empty one still gives the row its height
-                .child(
-                    div().flex_1().truncate().child(if entry.label.is_empty() {
-                        " ".to_string()
-                    } else {
-                        entry.label.clone()
-                    }),
-                )
+                .child(div().flex_1().truncate().child(if entry.label.is_empty() {
+                    " ".to_string()
+                } else {
+                    entry.label.clone()
+                }))
                 .child(toggle_mark(toggle));
             rows.push(row.into_any_element());
         }
@@ -191,7 +192,9 @@ fn row_icon(icon_name: &str) -> gpui::AnyElement {
 
 /// The right-side toggle slot: the mark when the state is on, the
 /// glyph dimmed when unknown, nothing when off.
-fn toggle_mark(toggle: Option<(crate::tray::ToggleType, crate::tray::ToggleState)>) -> gpui::AnyElement {
+fn toggle_mark(
+    toggle: Option<(crate::tray::ToggleType, crate::tray::ToggleState)>,
+) -> gpui::AnyElement {
     let theme = crate::theme::current();
     let (glyph, color) = match toggle {
         Some((_, crate::tray::ToggleState::On)) => (
@@ -204,7 +207,12 @@ fn toggle_mark(toggle: Option<(crate::tray::ToggleType, crate::tray::ToggleState
         Some((_, crate::tray::ToggleState::Unknown)) => ("✓", rgb(theme.text_dim)),
         _ => ("", rgb(theme.text_dim)),
     };
-    div().w(px(14.)).text_size(px(design::TEXT_SMALL)).text_color(color).child(glyph).into_any_element()
+    div()
+        .w(px(14.))
+        .text_size(px(design::TEXT_SMALL))
+        .text_color(color)
+        .child(glyph)
+        .into_any_element()
 }
 
 impl Render for TrayMenuView {

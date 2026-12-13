@@ -6,6 +6,23 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Added
+
+- **Kamuy:** a graphics card tile, with how busy the card is, its temperature, and its memory. Click it for more. Only AMD cards are supported so far, and others say so.
+- **Kamuy:** a drives tile that says whether your drives are healthy. Click it for their temperature, wear, and hours of use, and to run a self-test, which asks for your password. Drives that don't report their health say so.
+- **Kamuy:** double-click an app or process, or press Enter on it, to see its full command, folder, parent, user, state, threads, and how long it has run.
+- **Kamuy:** click a column again to reverse its order.
+- **Kamuy:** it now remembers which cards and apps you had open, as well as your sorting and filter.
+- The launcher finds settings as well as apps. Type "night light" or "dock size", and Enter opens the place to change it. To search only apps, turn off "Find settings in the launcher" on the Bar page of Settings.
+
+### Fixed
+
+- The lock screen no longer leaves a file open after every fingerprint check. After many hours locked, the shell could run out of open files, and unlocking might then have failed. Restart the shell after updating to clear the ones already open.
+- Unlocking with a password now ends the fingerprint check at once, instead of leaving the reader busy for up to 30 seconds.
+- Apps opened from the shell no longer inherit files it has open.
+- An update or firmware install that hangs no longer says Installing forever. After an hour (45 minutes for firmware), the Updates panel says it's taking much longer than expected, and offers to check again. The install is never stopped, as that could do more harm.
+- A firmware service that stops answering no longer leaves the Updates panel checking forever.
+
 ## v0.16.1 (2026-12-09)
 
 kuma-shell 0.16.1

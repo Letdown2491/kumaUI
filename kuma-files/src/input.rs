@@ -3,7 +3,7 @@
 //! paste-over, and the caret rendering behave the same in the connect
 //! dialog, the compress dialog, in-place rename, and the path bar.
 
-use gpui::{prelude::*, AnyElement, Keystroke, div, px};
+use gpui::{AnyElement, Keystroke, div, prelude::*, px};
 
 use crate::theme;
 
@@ -36,7 +36,12 @@ impl Field {
     pub fn new(buf: impl Into<String>) -> Self {
         let buf = buf.into();
         let cursor = buf.len();
-        Self { buf, cursor, sel: None, ghost: None }
+        Self {
+            buf,
+            cursor,
+            sel: None,
+            ghost: None,
+        }
     }
 
     pub fn text(&self) -> &str {
@@ -352,7 +357,10 @@ mod tests {
     fn empty_unfocused_field_leaves_room_for_the_placeholder() {
         let field = Field::default();
         let (before, selected, after) = spans(&field, false);
-        assert_eq!((before, selected, after), ("".to_string(), None, "".to_string()));
+        assert_eq!(
+            (before, selected, after),
+            ("".to_string(), None, "".to_string())
+        );
         let children = field_children(&field, false, false, "hint");
         assert_eq!(children.len(), 1);
     }

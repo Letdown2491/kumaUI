@@ -6,10 +6,10 @@
 //! state touched; the gpui front end (phase two) hangs off these
 //! functions. Protocol reference: greetd-ipc(7) on this image.
 
-use std::io::{BufReader, Read, Write};
-use std::os::unix::net::UnixStream;
 use anyhow::Context;
 use serde::{Deserialize, Serialize};
+use std::io::{BufReader, Read, Write};
+use std::os::unix::net::UnixStream;
 
 // ---------- wire types ----------
 
@@ -17,9 +17,16 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum Request<'a> {
-    CreateSession { username: &'a str },
-    PostAuthMessageResponse { response: Option<&'a str> },
-    StartSession { cmd: Vec<&'a str>, env: Vec<&'a str> },
+    CreateSession {
+        username: &'a str,
+    },
+    PostAuthMessageResponse {
+        response: Option<&'a str>,
+    },
+    StartSession {
+        cmd: Vec<&'a str>,
+        env: Vec<&'a str>,
+    },
     CancelSession,
 }
 
@@ -70,8 +77,8 @@ impl GreetdClient {
     }
 
     pub fn connect_to(path: &str) -> anyhow::Result<Self> {
-        let stream = UnixStream::connect(path)
-            .with_context(|| format!("connecting to greetd at {path}"))?;
+        let stream =
+            UnixStream::connect(path).with_context(|| format!("connecting to greetd at {path}"))?;
         // greetd is a trusted, root-owned peer, but a wedged one must not
         // pin the greeter's auth thread forever ("signing in..." with no
         // exit); a dead one already recovers, the socket closes and every
@@ -207,7 +214,8 @@ pub fn login(
                     AuthMessageType::Info | AuthMessageType::Error => None,
                     _ => Some(""),
                 };
-                response = client.request(&Request::PostAuthMessageResponse { response: answer })?;
+                response =
+                    client.request(&Request::PostAuthMessageResponse { response: answer })?;
             }
         }
     }
@@ -288,8 +296,17 @@ mod tests {
                 }
             });
             let reader = BufReader::new(mine.try_clone().unwrap());
-            let fake = FakeGreetd { requests: rx, _stream: mine.try_clone().unwrap() };
-            (GreetdClient { stream: mine, reader }, fake)
+            let fake = FakeGreetd {
+                requests: rx,
+                _stream: mine.try_clone().unwrap(),
+            };
+            (
+                GreetdClient {
+                    stream: mine,
+                    reader,
+                },
+                fake,
+            )
         }
 
         fn sent(&self, index: usize) -> serde_json::Value {
@@ -324,7 +341,14 @@ mod tests {
         ];
         let (mut client, fake) = FakeGreetd::spawn(&script);
 
-        let outcome = login(&mut client, "martin", "hunter2", &["niri-session"], &drop_channel()).unwrap();
+        let outcome = login(
+            &mut client,
+            "martin",
+            "hunter2",
+            &["niri-session"],
+            &drop_channel(),
+        )
+        .unwrap();
         assert_eq!(outcome, LoginOutcome::Started);
 
         let create = fake.sent(0);
@@ -348,7 +372,14 @@ mod tests {
         ];
         let (mut client, _fake) = FakeGreetd::spawn(&script);
 
-        let outcome = login(&mut client, "martin", "nope", &["niri-session"], &drop_channel()).unwrap();
+        let outcome = login(
+            &mut client,
+            "martin",
+            "nope",
+            &["niri-session"],
+            &drop_channel(),
+        )
+        .unwrap();
         assert_eq!(
             outcome,
             LoginOutcome::AuthFailed("Authentication failure".into())
@@ -372,7 +403,14 @@ mod tests {
         let (mut client, fake) = FakeGreetd::spawn(&script);
         let (note_tx, note_rx) = smol::channel::unbounded::<String>();
 
-        let outcome = login(&mut client, "martin", "hunter2", &["niri-session"], &note_tx).unwrap();
+        let outcome = login(
+            &mut client,
+            "martin",
+            "hunter2",
+            &["niri-session"],
+            &note_tx,
+        )
+        .unwrap();
         assert_eq!(outcome, LoginOutcome::Started);
 
         let requests: Vec<serde_json::Value> = (0..4).map(|i| fake.sent(i)).collect();
@@ -400,7 +438,11 @@ mod tests {
         };
         let success = serde_json::json!({ "type": "success" });
         // no password typed
-        let script = [auth_message("secret", finger), success.clone(), success.clone()];
+        let script = [
+            auth_message("secret", finger),
+            success.clone(),
+            success.clone(),
+        ];
         assert_eq!(note_for(&script, ""), finger);
         // a stack that asks for the password first has already used it
         let script = [
@@ -432,10 +474,21 @@ mod tests {
         assert_eq!(requests[2]["response"], "");
         assert_eq!(note_rx.try_recv().unwrap(), finger);
         // a typed password is used at once, and nothing mentions a wait
-        let script = [auth_message("secret", "Password: "), success.clone(), success];
+        let script = [
+            auth_message("secret", "Password: "),
+            success.clone(),
+            success,
+        ];
         let (mut client, fake) = FakeGreetd::spawn(&script);
         let (note_tx, note_rx) = smol::channel::unbounded::<String>();
-        login(&mut client, "martin", "hunter2", &["niri-session"], &note_tx).unwrap();
+        login(
+            &mut client,
+            "martin",
+            "hunter2",
+            &["niri-session"],
+            &note_tx,
+        )
+        .unwrap();
         let requests: Vec<serde_json::Value> = (0..3).map(|i| fake.sent(i)).collect();
         assert_eq!(requests[1]["response"], "hunter2");
         assert!(note_rx.try_recv().is_err());
@@ -457,7 +510,14 @@ mod tests {
         ];
         let (mut client, fake) = FakeGreetd::spawn(&script);
 
-        let outcome = login(&mut client, "martin", "hunter2", &["niri-session"], &drop_channel()).unwrap();
+        let outcome = login(
+            &mut client,
+            "martin",
+            "hunter2",
+            &["niri-session"],
+            &drop_channel(),
+        )
+        .unwrap();
         assert_eq!(outcome, LoginOutcome::Started);
 
         let create = fake.sent(0);
@@ -480,7 +540,14 @@ mod tests {
         ];
         let (mut client, fake) = FakeGreetd::spawn(&script);
 
-        let outcome = login(&mut client, "martin", "hunter2", &["niri-session"], &drop_channel()).unwrap();
+        let outcome = login(
+            &mut client,
+            "martin",
+            "hunter2",
+            &["niri-session"],
+            &drop_channel(),
+        )
+        .unwrap();
         assert_eq!(outcome, LoginOutcome::Started);
 
         let requests: Vec<serde_json::Value> = (0..4).map(|i| fake.sent(i)).collect();
@@ -503,7 +570,14 @@ mod tests {
         ];
         let (mut client, fake) = FakeGreetd::spawn(&script);
 
-        let outcome = login(&mut client, "martin", "hunter2", &["niri-session"], &drop_channel()).unwrap();
+        let outcome = login(
+            &mut client,
+            "martin",
+            "hunter2",
+            &["niri-session"],
+            &drop_channel(),
+        )
+        .unwrap();
         assert!(matches!(outcome, LoginOutcome::AuthFailed(_)));
         // the password went to the question, the error statement got
         // an acknowledgement with no password in it

@@ -61,10 +61,10 @@ fn top_function_key(c: char, k: &Keystroke) -> Vec<u8> {
 /// program asked for disambiguation, ambiguous chords shift into the
 /// CSI-u form before the legacy encoder ever sees them.
 pub fn encode(k: &Keystroke, app_cursor: bool, kitty_flags: u16) -> Option<Vec<u8>> {
-    if kitty_flags & DISAMBIGUATE != 0 {
-        if let Some(bytes) = encode_kitty(k) {
-            return Some(bytes);
-        }
+    if kitty_flags & DISAMBIGUATE != 0
+        && let Some(bytes) = encode_kitty(k)
+    {
+        return Some(bytes);
     }
     encode_legacy(k, app_cursor)
 }
@@ -94,7 +94,7 @@ fn encode_kitty(k: &Keystroke) -> Option<Vec<u8>> {
             // the unicode key code is the key without modifiers: the
             // lowercase letter, the unshifted symbol
             name.chars().next().map(|c| c.to_ascii_lowercase() as u32)
-        },
+        }
         _ => None,
     };
 
@@ -116,9 +116,27 @@ fn encode_kitty(k: &Keystroke) -> Option<Vec<u8>> {
     // (ctrl+c as bare \x03 loses both ctrl and c) goes CSI-u
     let legacy_shaped = matches!(
         k.key.as_str(),
-        "up" | "down" | "left" | "right"
-            | "home" | "end" | "pageup" | "pagedown" | "insert" | "delete"
-            | "f1" | "f2" | "f3" | "f4" | "f5" | "f6" | "f7" | "f8" | "f9" | "f10" | "f11" | "f12"
+        "up" | "down"
+            | "left"
+            | "right"
+            | "home"
+            | "end"
+            | "pageup"
+            | "pagedown"
+            | "insert"
+            | "delete"
+            | "f1"
+            | "f2"
+            | "f3"
+            | "f4"
+            | "f5"
+            | "f6"
+            | "f7"
+            | "f8"
+            | "f9"
+            | "f10"
+            | "f11"
+            | "f12"
     );
     if legacy_shaped {
         // these honor app cursor mode too, so the legacy encoder answers
@@ -172,7 +190,12 @@ fn encode_legacy(k: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
     if let Some(mut bytes) = named {
         // alt prefixes everything except keys that already encoded it in
         // their modifier parameter
-        if alt && !matches!(k.key.as_str(), "up" | "down" | "left" | "right" | "home" | "end" | "f1" | "f2" | "f3" | "f4") {
+        if alt
+            && !matches!(
+                k.key.as_str(),
+                "up" | "down" | "left" | "right" | "home" | "end" | "f1" | "f2" | "f3" | "f4"
+            )
+        {
             bytes.insert(0, 0x1b);
         }
         return Some(bytes);
@@ -191,14 +214,14 @@ fn encode_legacy(k: &Keystroke, app_cursor: bool) -> Option<Vec<u8>> {
         return None;
     }
 
-    if let Some(text) = &k.key_char {
-        if !text.is_empty() {
-            let mut bytes = text.as_bytes().to_vec();
-            if alt {
-                bytes.insert(0, 0x1b);
-            }
-            return Some(bytes);
+    if let Some(text) = &k.key_char
+        && !text.is_empty()
+    {
+        let mut bytes = text.as_bytes().to_vec();
+        if alt {
+            bytes.insert(0, 0x1b);
         }
+        return Some(bytes);
     }
 
     None
@@ -274,7 +297,10 @@ mod tests {
         assert_eq!(encode(&ks("ctrl-space"), false, 0).unwrap(), vec![0x00]);
         assert_eq!(encode(&ks("ctrl-["), false, 0).unwrap(), vec![0x1b]);
         // alt wraps the C0 byte in an escape
-        assert_eq!(encode(&ks("alt-ctrl-a"), false, 0).unwrap(), vec![0x1b, 0x01]);
+        assert_eq!(
+            encode(&ks("alt-ctrl-a"), false, 0).unwrap(),
+            vec![0x1b, 0x01]
+        );
     }
 
     #[test]
@@ -315,7 +341,10 @@ mod tests {
         assert_eq!(encode(&ks("ctrl-tab"), false, d).unwrap(), b"\x1b[9;5u");
         // chords legacy would flatten into bare C0 bytes
         assert_eq!(encode(&ks("ctrl-c"), false, d).unwrap(), b"\x1b[99;5u");
-        assert_eq!(encode(&ks("ctrl-shift-a"), false, d).unwrap(), b"\x1b[97;6u");
+        assert_eq!(
+            encode(&ks("ctrl-shift-a"), false, d).unwrap(),
+            b"\x1b[97;6u"
+        );
         let mut k = ks("alt-x");
         k.key_char = Some("x".to_string());
         assert_eq!(encode(&k, false, d).unwrap(), b"\x1b[120;3u");
@@ -323,7 +352,10 @@ mod tests {
         // codepoints
         assert_eq!(encode(&ks("ctrl-escape"), false, d).unwrap(), b"\x1b[27;5u");
         assert_eq!(encode(&ks("ctrl-space"), false, d).unwrap(), b"\x1b[32;5u");
-        assert_eq!(encode(&ks("ctrl-backspace"), false, d).unwrap(), b"\x1b[127;5u");
+        assert_eq!(
+            encode(&ks("ctrl-backspace"), false, d).unwrap(),
+            b"\x1b[127;5u"
+        );
     }
 
     #[test]

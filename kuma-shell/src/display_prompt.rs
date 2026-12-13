@@ -28,7 +28,11 @@ enum Stage {
     Idle,
     /// Changing something, or going back.
     Working,
-    Asking { trial: Pending, turned_off: bool, until: Instant },
+    Asking {
+        trial: Pending,
+        turned_off: bool,
+        until: Instant,
+    },
 }
 
 /// What waits for an answer: one change, or a display's Reset.
@@ -136,7 +140,9 @@ pub fn begin_reset(state: &Entity<DisplayPrompt>, output: String, cx: &mut App) 
     let state = state.clone();
     cx.spawn(async move |cx| {
         let name = output.clone();
-        let started = cx.background_spawn(async move { reset::start(&Niri, &name) }).await;
+        let started = cx
+            .background_spawn(async move { reset::start(&Niri, &name) })
+            .await;
         cx.update(|cx| match started {
             Ok(reset::Started::Trial(trial)) => ask(&state, Pending::Reset(trial), false, cx),
             Ok(reset::Started::Saved | reset::Started::Nothing) => settled(&state, None, cx),
@@ -163,10 +169,17 @@ fn claim(state: &Entity<DisplayPrompt>, cx: &mut App) -> bool {
 }
 
 fn ask(state: &Entity<DisplayPrompt>, trial: Pending, turned_off: bool, cx: &mut App) {
-    log::info!("display change on {}: waiting for an answer", trial.output());
+    log::info!(
+        "display change on {}: waiting for an answer",
+        trial.output()
+    );
     let until = Instant::now() + TIME_TO_ANSWER;
     let locked = state.update(cx, |this, cx| {
-        this.stage = Stage::Asking { trial, turned_off, until };
+        this.stage = Stage::Asking {
+            trial,
+            turned_off,
+            until,
+        };
         cx.notify();
         this.lock.read(cx).is_locked()
     });
@@ -177,7 +190,9 @@ fn ask(state: &Entity<DisplayPrompt>, trial: Pending, turned_off: bool, cx: &mut
     let state = state.clone();
     cx.spawn(async move |cx| {
         loop {
-            cx.background_executor().timer(Duration::from_millis(500)).await;
+            cx.background_executor()
+                .timer(Duration::from_millis(500))
+                .await;
             // only one change waits at a time, and each has its own end
             let more = cx.update(|cx| {
                 let asking = match &state.read(cx).stage {
@@ -210,7 +225,10 @@ fn show(state: &Entity<DisplayPrompt>, cx: &mut App) {
     {
         return;
     }
-    let Stage::Asking { trial, turned_off, .. } = &state.read(cx).stage else {
+    let Stage::Asking {
+        trial, turned_off, ..
+    } = &state.read(cx).stage
+    else {
         return;
     };
     let displays = cx.displays();
@@ -279,16 +297,18 @@ fn ended_message(output: &str, keep: bool, ended: anyhow::Result<Ended>) -> Opti
         Ok(Ended::WentBack) => {
             keep.then(|| "The change was no longer the same, so it was undone.".to_string())
         }
-        Ok(Ended::NotSaved(err)) => {
-            Some(format!("Your change is in use, but could not be saved: {err}"))
-        }
+        Ok(Ended::NotSaved(err)) => Some(format!(
+            "Your change is in use, but could not be saved: {err}"
+        )),
         Ok(Ended::Replaced) => {
             Some("The display settings changed again, so your change was not saved.".to_string())
         }
         Ok(Ended::Disconnected) => Some(format!(
             "{output} is not in use right now. Your change was undone and not saved."
         )),
-        Err(err) => Some(format!("Could not go back to the old display settings: {err:#}")),
+        Err(err) => Some(format!(
+            "Could not go back to the old display settings: {err:#}"
+        )),
     }
 }
 
@@ -396,7 +416,13 @@ impl Render for PromptView {
                     div()
                         .flex()
                         .gap(px(SPACE_SM))
-                        .child(button("display-keep", "Keep", theme.surface, theme.text, true))
+                        .child(button(
+                            "display-keep",
+                            "Keep",
+                            theme.surface,
+                            theme.text,
+                            true,
+                        ))
                         .child(
                             button(
                                 "display-go-back",
@@ -438,7 +464,11 @@ mod tests {
         let names = ["A".to_string(), "B".to_string()];
         assert_eq!(place(&names, "B", false), Some(1));
         assert_eq!(place(&names, "A", true), Some(1));
-        assert_eq!(place(&names[..1], "A", true), None, "wait for another display");
+        assert_eq!(
+            place(&names[..1], "A", true),
+            None,
+            "wait for another display"
+        );
         assert_eq!(place(&names, "gone", false), Some(0));
         assert_eq!(place(&[], "A", false), None);
     }
@@ -456,10 +486,25 @@ mod tests {
         let said = |keep, ended| ended_message("DP-1", keep, ended);
         assert_eq!(said(true, Ok(Ended::Saved)), None);
         assert_eq!(said(false, Ok(Ended::WentBack)), None);
-        assert!(said(true, Ok(Ended::WentBack)).is_some(), "Keep did not keep it");
-        assert!(said(true, Ok(Ended::NotSaved("disk full".into()))).unwrap().contains("disk full"));
-        assert!(said(false, Err(anyhow::anyhow!("refused"))).unwrap().contains("refused"));
-        assert!(said(false, Ok(Ended::Disconnected)).unwrap().contains("DP-1"));
+        assert!(
+            said(true, Ok(Ended::WentBack)).is_some(),
+            "Keep did not keep it"
+        );
+        assert!(
+            said(true, Ok(Ended::NotSaved("disk full".into())))
+                .unwrap()
+                .contains("disk full")
+        );
+        assert!(
+            said(false, Err(anyhow::anyhow!("refused")))
+                .unwrap()
+                .contains("refused")
+        );
+        assert!(
+            said(false, Ok(Ended::Disconnected))
+                .unwrap()
+                .contains("DP-1")
+        );
         assert!(said(false, Ok(Ended::Replaced)).is_some());
     }
 }

@@ -115,7 +115,10 @@ impl WeatherState {
         if self.location == location {
             return false;
         }
-        *self = Self { location, ..Self::default() };
+        *self = Self {
+            location,
+            ..Self::default()
+        };
         true
     }
 
@@ -268,7 +271,11 @@ impl NominatimMatch {
             .join(", ");
         Place {
             detail,
-            location: ResolvedLocation { label, lat: self.lat, lon: self.lon },
+            location: ResolvedLocation {
+                label,
+                lat: self.lat,
+                lon: self.lon,
+            },
         }
     }
 }
@@ -281,15 +288,20 @@ fn parse_places(json: &[u8]) -> anyhow::Result<Vec<Place>> {
         matches.sort_by(|a, b| b.importance.total_cmp(&a.importance));
         Ok(matches)
     };
-    let same = |a: &Place, b: &Place| {
-        a.location.label == b.location.label && a.detail == b.detail
-    };
-    let short: Vec<Place> = read()?.into_iter().map(|found| found.place(false)).collect();
+    let same = |a: &Place, b: &Place| a.location.label == b.location.label && a.detail == b.detail;
+    let short: Vec<Place> = read()?
+        .into_iter()
+        .map(|found| found.place(false))
+        .collect();
     let mut places: Vec<Place> = Vec::new();
     for (found, plain) in read()?.into_iter().zip(&short) {
         // two of one name in one region differ by their county
         let shared = short.iter().filter(|other| same(other, plain)).count() > 1;
-        let place = if shared { found.place(true) } else { plain.clone() };
+        let place = if shared {
+            found.place(true)
+        } else {
+            plain.clone()
+        };
         if !places.iter().any(|seen| same(seen, &place)) {
             places.push(place);
         }
@@ -477,8 +489,14 @@ mod tests {
             WeatherState::condition(63),
             ("Rain", "icons/cloud-rain.svg")
         );
-        assert_eq!(WeatherState::condition(80), ("Rain", "icons/cloud-rain.svg"));
-        assert_eq!(WeatherState::condition(75), ("Snow", "icons/cloud-snow.svg"));
+        assert_eq!(
+            WeatherState::condition(80),
+            ("Rain", "icons/cloud-rain.svg")
+        );
+        assert_eq!(
+            WeatherState::condition(75),
+            ("Snow", "icons/cloud-snow.svg")
+        );
         assert_eq!(
             WeatherState::condition(95),
             ("Storm", "icons/cloud-lightning.svg")
@@ -501,12 +519,22 @@ mod tests {
     }
 
     fn spot(label: &str) -> ResolvedLocation {
-        ResolvedLocation { label: label.into(), lat: "1".into(), lon: "2".into() }
+        ResolvedLocation {
+            label: label.into(),
+            lat: "1".into(),
+            lon: "2".into(),
+        }
     }
 
     fn answer(temp_c: f32) -> anyhow::Result<(Current, Vec<ForecastDay>)> {
-        let current =
-            Current { temp_c, feels_c: 0., hi_c: 0., lo_c: 0., code: 0, wind_kph: 0. };
+        let current = Current {
+            temp_c,
+            feels_c: 0.,
+            hi_c: 0.,
+            lo_c: 0.,
+            code: 0,
+            wind_kph: 0.,
+        };
         Ok((current, Vec::new()))
     }
 
@@ -564,7 +592,10 @@ mod tests {
             ("Singapore", ""),
             ("Hillsboro", "Oregon, United States"),
         ];
-        assert_eq!(found, expected.map(|(name, at)| (name.to_owned(), at.to_owned())));
+        assert_eq!(
+            found,
+            expected.map(|(name, at)| (name.to_owned(), at.to_owned()))
+        );
         assert!(parse_places(b"[]").unwrap().is_empty());
         assert!(parse_places(b"<html>").is_err());
     }
@@ -579,8 +610,11 @@ mod tests {
           {"display_name":"c","name":"Salem","lat":"3","lon":"3","addresstype":"town",
            "address":{"county":"Lake County","state":"Ohio","country":"US"}}
         ]"#;
-        let found: Vec<_> =
-            parse_places(json).unwrap().into_iter().map(|place| place.detail).collect();
+        let found: Vec<_> = parse_places(json)
+            .unwrap()
+            .into_iter()
+            .map(|place| place.detail)
+            .collect();
         // nothing tells the last two apart, so one is enough
         assert_eq!(found, ["Kent County, Ohio, US", "Lake County, Ohio, US"]);
     }

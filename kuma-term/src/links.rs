@@ -83,7 +83,10 @@ pub fn open(target: &Target) {
                 let _ = child.wait();
             });
         }
-        Err(err) => log::warn!("kuma-term: cannot start {program} for {}: {err}", path.display()),
+        Err(err) => log::warn!(
+            "kuma-term: cannot start {program} for {}: {err}",
+            path.display()
+        ),
     }
 }
 
@@ -97,7 +100,8 @@ mod tests {
     }
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("kuma-term-links-{}-{name}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("kuma-term-links-{}-{name}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir
@@ -112,8 +116,14 @@ mod tests {
         let dir = scratch("open");
         let file = dir.join("notes with space.txt");
         std::fs::write(&file, "hello").unwrap();
-        assert_eq!(resolve(&link(&dir), local), Ok(Target::Folder(dir.canonicalize().unwrap())));
-        assert_eq!(resolve(&link(&file), local), Ok(Target::File(file.canonicalize().unwrap())));
+        assert_eq!(
+            resolve(&link(&dir), local),
+            Ok(Target::Folder(dir.canonicalize().unwrap()))
+        );
+        assert_eq!(
+            resolve(&link(&file), local),
+            Ok(Target::File(file.canonicalize().unwrap()))
+        );
         // this computer's own name works too
         let named = format!("file://here{}", file.display()).replace(' ', "%20");
         assert!(resolve(&named, local).is_ok());
@@ -123,14 +133,23 @@ mod tests {
     fn another_computers_file_is_refused() {
         let dir = scratch("host");
         let uri = format!("file://build-server{}", dir.display());
-        assert_eq!(resolve(&uri, local), Err(Refused::OtherHost("build-server".into())));
+        assert_eq!(
+            resolve(&uri, local),
+            Err(Refused::OtherHost("build-server".into()))
+        );
     }
 
     #[test]
     fn a_missing_path_or_another_scheme_does_nothing() {
         let dir = scratch("missing");
-        assert_eq!(resolve(&link(&dir.join("gone")), local), Err(Refused::Missing));
-        assert_eq!(resolve("https://example.com", local), Err(Refused::NotAFileLink));
+        assert_eq!(
+            resolve(&link(&dir.join("gone")), local),
+            Err(Refused::Missing)
+        );
+        assert_eq!(
+            resolve("https://example.com", local),
+            Err(Refused::NotAFileLink)
+        );
         assert_eq!(resolve("file:relative", local), Err(Refused::NotAFileLink));
     }
 

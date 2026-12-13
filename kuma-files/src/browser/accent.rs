@@ -124,10 +124,13 @@ impl Browser {
                 .justify_center()
                 .bg(rgba(0x00000066))
                 // a click outside the card closes it
-                .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| {
-                    this.accent_picker = false;
-                    cx.notify();
-                }))
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.accent_picker = false;
+                        cx.notify();
+                    }),
+                )
                 .child(
                     div()
                         .w(px(300.))
@@ -148,9 +151,7 @@ impl Browser {
                                 .text_color(theme::text())
                                 .child("Accent"),
                         )
-                        .child(
-                            div().flex().flex_wrap().gap_2().children(swatches),
-                        )
+                        .child(div().flex().flex_wrap().gap_2().children(swatches))
                         .child(
                             div()
                                 .id("accent-follow-wallpaper")

@@ -33,11 +33,9 @@ impl Render for Browser {
             // playing: the loop feeds itself. A scrub while paused
             // also arms: its landing frame arrives asynchronously
             // and must pump without a resume
-            if self
-                .ql_video
-                .as_ref()
-                .is_some_and(|vid| (!vid.playing && vid.seeking.is_some()) || (vid.playing && !vid.ended))
-            {
+            if self.ql_video.as_ref().is_some_and(|vid| {
+                (!vid.playing && vid.seeking.is_some()) || (vid.playing && !vid.ended)
+            }) {
                 window.request_animation_frame();
             }
         } else if self.ql_fullscreen {
@@ -71,14 +69,9 @@ impl Render for Browser {
                         let entry = self.tab().entries.iter().find(|e| e.key == key).cloned();
                         if let Some(entry) = entry.filter(|e| e.item.is_none()) {
                             if !entry.is_dir
-                                && (icons::is_thumbable(&entry.name)
-                                    || icons::is_epub(&entry.name))
+                                && (icons::is_thumbable(&entry.name) || icons::is_epub(&entry.name))
                             {
-                                self.request_thumb(
-                                    entry.path.clone(),
-                                    entry_stamp(&entry),
-                                    cx,
-                                );
+                                self.request_thumb(entry.path.clone(), entry_stamp(&entry), cx);
                             } else if !entry.is_dir {
                                 self.request_text_preview(entry.path.clone(), cx);
                             }
@@ -165,8 +158,8 @@ impl Render for Browser {
                 let first = ((top_content - pad) / pitch).floor();
                 let first = if first < 0. { 0. } else { first };
                 let first = (first as usize).saturating_sub(1);
-                let last = (((top_content + view_h - pad) / pitch).ceil() as usize + 1)
-                    .min(total_rows);
+                let last =
+                    (((top_content + view_h - pad) / pitch).ceil() as usize + 1).min(total_rows);
                 // the cursor is always a real element: opening the
                 // inspector narrows the grid after the scroll landed,
                 // and the jumped-to row must survive the re-shape
@@ -177,7 +170,10 @@ impl Render for Browser {
                 let (first, last) = match cursor_pos {
                     Some(pos) => {
                         let row = pos / per_line;
-                        (first.min(row.saturating_sub(1)), last.max(row + 2).min(total_rows))
+                        (
+                            first.min(row.saturating_sub(1)),
+                            last.max(row + 2).min(total_rows),
+                        )
                     }
                     None => (first, last),
                 };
@@ -433,10 +429,13 @@ impl Render for Browser {
             .cursor
             .and_then(|ix| self.tab().entries.get(ix))
             .map(|entry| {
-                let size = entry
-                    .size
-                    .map(human_size)
-                    .unwrap_or_else(|| if entry.is_dir { "folder".into() } else { String::new() });
+                let size = entry.size.map(human_size).unwrap_or_else(|| {
+                    if entry.is_dir {
+                        "folder".into()
+                    } else {
+                        String::new()
+                    }
+                });
                 let age = entry
                     .modified
                     .map(|secs| relative_time(secs, now_secs()))
@@ -453,7 +452,12 @@ impl Render for Browser {
             .filter(|entry| self.tab().selection.contains(&entry.key))
             .filter_map(|entry| entry.size)
             .sum();
-        let deep = self.tab().entries.iter().filter(|e| e.rel.is_some()).count();
+        let deep = self
+            .tab()
+            .entries
+            .iter()
+            .filter(|e| e.rel.is_some())
+            .count();
         let deep_note = if deep > 0 {
             format!(" (+{deep} in subfolders)")
         } else {
@@ -482,20 +486,22 @@ impl Render for Browser {
             // a CSD hint only); other compositors answer through the
             // states where they send them
             .children(
-                (!(kuma_platform::titlebar::window_is_tiled(window) || self.niri_tiled)).then(|| {
-                    kuma_platform::titlebar::bar(
-                        "Koguma".into(),
-                        window.window_controls(),
-                        kuma_platform::titlebar::TitlebarIcons::default(),
-                        kuma_platform::titlebar::TitlebarColors {
-                            background: theme::sidebar(),
-                            border: theme::border(),
-                            title: theme::text_dim(),
-                            ink: theme::text_dim(),
-                            hover: theme::row_hover(),
-                        },
-                    )
-                }),
+                (!(kuma_platform::titlebar::window_is_tiled(window) || self.niri_tiled)).then(
+                    || {
+                        kuma_platform::titlebar::bar(
+                            "Koguma".into(),
+                            window.window_controls(),
+                            kuma_platform::titlebar::TitlebarIcons::default(),
+                            kuma_platform::titlebar::TitlebarColors {
+                                background: theme::sidebar(),
+                                border: theme::border(),
+                                title: theme::text_dim(),
+                                ink: theme::text_dim(),
+                                hover: theme::row_hover(),
+                            },
+                        )
+                    },
+                ),
             )
             .child(
                 div()
@@ -503,487 +509,501 @@ impl Render for Browser {
                     .min_h_0()
                     .flex()
                     .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
-                let keystroke = &event.keystroke;
-                // Shift+F10 / the Menu key: context menu at the
-                // keyboard cursor
-                if (keystroke.key == "f10" && keystroke.modifiers.shift)
-                    || keystroke.key == "menu"
-                {
-                    this.open_cursor_menu(window, cx);
-                    return;
-                }
-                // Ctrl+Q closes the window; everything else flows into
-                // the keymap
-                if keystroke.key == "q" && keystroke.modifiers.control {
-                    window.remove_window();
-                    return;
-                }
-                // F11 fullscreens the window for a video's Quick Look
-                // (the viewers' key); escape unwinds the fullscreen
-                // before it reaches the pane, which would close it
-                if keystroke.key == "f11" && this.ql_video.is_some() {
-                    this.quicklook_video_fullscreen(window, cx);
-                    return;
-                }
-                if keystroke.key == "escape" && this.ql_fullscreen {
-                    this.quicklook_video_fullscreen(window, cx);
-                    return;
-                }
-                this.handle_key(event, cx);
-            }))
-            .bg(theme::bg())
-            .text_color(theme::text())
-            .child(
-                div()
-                    .w(px(190.))
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .p_3()
-                    .bg(theme::sidebar())
-                    .border_r_1()
-                    .border_color(theme::border())
-                    .overflow_hidden()
-                    .children(sidebar)
-                    .child(
-                        // push the keys section to the bottom edge
-                        div().flex_grow_1(),
-                    )
-                    .child(self.keys_section(cx))
-                    .child(
-                        // the version tag: dim, static, the sidebar's
-                        // last word
-                        div()
-                            .px_3()
-                            .pt_1()
-                            .text_size(px(11.))
-                            .text_color(theme::text_dim())
-                            .child(crate::version_tag()),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .h_full()
-                    .flex()
-                    .flex_col()
-                    .overflow_hidden()
+                    .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                        let keystroke = &event.keystroke;
+                        // Shift+F10 / the Menu key: context menu at the
+                        // keyboard cursor
+                        if (keystroke.key == "f10" && keystroke.modifiers.shift)
+                            || keystroke.key == "menu"
+                        {
+                            this.open_cursor_menu(window, cx);
+                            return;
+                        }
+                        // Ctrl+Q closes the window; everything else flows into
+                        // the keymap
+                        if keystroke.key == "q" && keystroke.modifiers.control {
+                            window.remove_window();
+                            return;
+                        }
+                        // F11 fullscreens the window for a video's Quick Look
+                        // (the viewers' key); escape unwinds the fullscreen
+                        // before it reaches the pane, which would close it
+                        if keystroke.key == "f11" && this.ql_video.is_some() {
+                            this.quicklook_video_fullscreen(window, cx);
+                            return;
+                        }
+                        if keystroke.key == "escape" && this.ql_fullscreen {
+                            this.quicklook_video_fullscreen(window, cx);
+                            return;
+                        }
+                        this.handle_key(event, cx);
+                    }))
+                    .bg(theme::bg())
+                    .text_color(theme::text())
                     .child(
                         div()
+                            .w(px(190.))
+                            .h_full()
                             .flex()
-                            .items_center()
+                            .flex_col()
                             .gap_1()
-                            .px_2()
-                            .border_b_1()
+                            .p_3()
+                            .bg(theme::sidebar())
+                            .border_r_1()
                             .border_color(theme::border())
-                            .children(tabs)
+                            .overflow_hidden()
+                            .children(sidebar)
                             .child(
-                                div()
-                                    .id("tab-new")
-                                    .px_2()
-                                    .cursor_pointer()
-                                    .text_size(px(13.))
-                                    .text_color(theme::text_dim())
-                                    .hover(|this| this.text_color(theme::text()))
-                                    .on_click(cx.listener(|this, _, _, cx| this.new_tab(cx)))
-                                    .child("+"),
+                                // push the keys section to the bottom edge
+                                div().flex_grow_1(),
                             )
+                            .child(self.keys_section(cx))
                             .child(
-                                // double-click anywhere right of the tabs
-                                // opens a new one; a sibling spacer, never a
-                                // handler on this row (parent-first dispatch
-                                // would eat the tabs' own clicks)
+                                // the version tag: dim, static, the sidebar's
+                                // last word
                                 div()
-                                    .id("tab-bar-empty")
-                                    .flex_grow_1()
-                                    .min_h(px(8.))
-                                    .on_click(cx.listener(
-                                        |this, event: &ClickEvent, _, cx| {
-                                            if event.click_count() >= 2 {
-                                                this.new_tab(cx);
-                                            }
-                                        },
-                                    )),
-                            )
-                            .child(
-                                // the window control: tabs close, the
-                                // window itself closes here (or Ctrl+Q)
-                                div()
-                                    .id("window-close")
-                                    .px_2()
-                                    .h_full()
-                                    .flex()
-                                    .items_center()
-                                    .cursor_pointer()
-                                    .text_size(px(13.))
+                                    .px_3()
+                                    .pt_1()
+                                    .text_size(px(11.))
                                     .text_color(theme::text_dim())
-                                    .hover(|this| {
-                                        this.text_color(theme::error()).bg(theme::row_hover())
-                                    })
-                                    .on_click(cx.listener(|_this, _, window, _| {
-                                        window.remove_window();
-                                    }))
-                                    .child("×"),
+                                    .child(crate::version_tag()),
                             ),
                     )
                     .child(
                         div()
+                            .flex_1()
+                            .h_full()
                             .flex()
-                            .items_center()
-                            .gap_3()
-                            .px_3()
-                            .py_2()
-                            .border_b_1()
-                            .border_color(theme::border())
-                            .text_size(px(13.))
-                            .text_color(theme::text_dim())
+                            .flex_col()
+                            .overflow_hidden()
                             .child(
                                 div()
-                                    .id("back")
-                                    .cursor_pointer()
-                                    .hover(|this| this.text_color(theme::text()))
-                                    .on_click(cx.listener(|this, _, _, cx| this.go_back(cx)))
-                                    .child(
-                                        svg()
-                                            .path("icons/arrow_left.svg")
-                                            .size(px(16.))
-                                            .text_color(theme::text_dim()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("forward")
-                                    .cursor_pointer()
-                                    .hover(|this| this.text_color(theme::text()))
-                                    .on_click(cx.listener(|this, _, _, cx| this.go_forward(cx)))
-                                    .child(
-                                        svg()
-                                            .path("icons/arrow_right.svg")
-                                            .size(px(16.))
-                                            .text_color(theme::text_dim()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("up")
-                                    .cursor_pointer()
-                                    .hover(|this| this.text_color(theme::text()))
-                                    .on_click(cx.listener(|this, _, _, cx| this.go_up(cx)))
-                                    .child(
-                                        svg()
-                                            .path("icons/arrow_up.svg")
-                                            .size(px(16.))
-                                            .text_color(theme::text_dim()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("new-folder")
-                                    .cursor_pointer()
-                                    .hover(|this| this.text_color(theme::text()))
-                                    .on_click(cx.listener(|this, _, _, cx| this.new_folder(cx)))
-                                    .child(
-                                        svg()
-                                            .path("icons/folder_add.svg")
-                                            .size(px(16.))
-                                            .text_color(theme::text_dim()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("new-file")
-                                    .cursor_pointer()
-                                    .hover(|this| this.text_color(theme::text()))
-                                    .on_click(cx.listener(|this, _, _, cx| this.new_file(cx)))
-                                    .child(
-                                        svg()
-                                            .path("icons/square_plus.svg")
-                                            .size(px(16.))
-                                            .text_color(theme::text_dim()),
-                                    ),
-                            )
-                            .children(self.snapshot_toolbar_button(cx))
-                            .child(if self.path_editing {
-                                div()
-                                    .id("path-edit")
-                                    .flex_1()
-                                    .min_w_0()
                                     .flex()
                                     .items_center()
-                                    .border_1()
-                                    .border_color(theme::accent())
-                                    .rounded_sm()
-                                    .px_1()
-                                    .text_color(theme::text())
-                                    .children(input::field_children(
-                                        &self.path_field,
-                                        false,
-                                        true,
-                                        "path",
-                                    ))
-                            } else {
-                                self.path_crumbs(cx)
-                            })
-                            .child(self.filter_button(cx))
+                                    .gap_1()
+                                    .px_2()
+                                    .border_b_1()
+                                    .border_color(theme::border())
+                                    .children(tabs)
+                                    .child(
+                                        div()
+                                            .id("tab-new")
+                                            .px_2()
+                                            .cursor_pointer()
+                                            .text_size(px(13.))
+                                            .text_color(theme::text_dim())
+                                            .hover(|this| this.text_color(theme::text()))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.new_tab(cx)),
+                                            )
+                                            .child("+"),
+                                    )
+                                    .child(
+                                        // double-click anywhere right of the tabs
+                                        // opens a new one; a sibling spacer, never a
+                                        // handler on this row (parent-first dispatch
+                                        // would eat the tabs' own clicks)
+                                        div()
+                                            .id("tab-bar-empty")
+                                            .flex_grow_1()
+                                            .min_h(px(8.))
+                                            .on_click(cx.listener(
+                                                |this, event: &ClickEvent, _, cx| {
+                                                    if event.click_count() >= 2 {
+                                                        this.new_tab(cx);
+                                                    }
+                                                },
+                                            )),
+                                    )
+                                    .child(
+                                        // the window control: tabs close, the
+                                        // window itself closes here (or Ctrl+Q)
+                                        div()
+                                            .id("window-close")
+                                            .px_2()
+                                            .h_full()
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .text_size(px(13.))
+                                            .text_color(theme::text_dim())
+                                            .hover(|this| {
+                                                this.text_color(theme::error())
+                                                    .bg(theme::row_hover())
+                                            })
+                                            .on_click(cx.listener(|_this, _, window, _| {
+                                                window.remove_window();
+                                            }))
+                                            .child("×"),
+                                    ),
+                            )
                             .child(
                                 div()
-                                    .id("view-list")
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .text_size(px(12.))
-                                    .text_color(if self.tab().view_mode == ViewMode::List {
-                                        theme::accent()
-                                    } else {
-                                        theme::text_dim()
-                                    })
-                                    .bg(if self.tab().view_mode == ViewMode::List {
-                                        theme::row()
-                                    } else {
-                                        theme::clear()
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_view_mode(ViewMode::List, cx)
-                                    }))
+                                    .flex()
+                                    .items_center()
+                                    .gap_3()
+                                    .px_3()
+                                    .py_2()
+                                    .border_b_1()
+                                    .border_color(theme::border())
+                                    .text_size(px(13.))
+                                    .text_color(theme::text_dim())
                                     .child(
-                                        svg()
-                                            .path("icons/list.svg")
-                                            .size(px(14.))
+                                        div()
+                                            .id("back")
+                                            .cursor_pointer()
+                                            .hover(|this| this.text_color(theme::text()))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.go_back(cx)),
+                                            )
+                                            .child(
+                                                svg()
+                                                    .path("icons/arrow_left.svg")
+                                                    .size(px(16.))
+                                                    .text_color(theme::text_dim()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("forward")
+                                            .cursor_pointer()
+                                            .hover(|this| this.text_color(theme::text()))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.go_forward(cx)),
+                                            )
+                                            .child(
+                                                svg()
+                                                    .path("icons/arrow_right.svg")
+                                                    .size(px(16.))
+                                                    .text_color(theme::text_dim()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("up")
+                                            .cursor_pointer()
+                                            .hover(|this| this.text_color(theme::text()))
+                                            .on_click(cx.listener(|this, _, _, cx| this.go_up(cx)))
+                                            .child(
+                                                svg()
+                                                    .path("icons/arrow_up.svg")
+                                                    .size(px(16.))
+                                                    .text_color(theme::text_dim()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("new-folder")
+                                            .cursor_pointer()
+                                            .hover(|this| this.text_color(theme::text()))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.new_folder(cx)),
+                                            )
+                                            .child(
+                                                svg()
+                                                    .path("icons/folder_add.svg")
+                                                    .size(px(16.))
+                                                    .text_color(theme::text_dim()),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("new-file")
+                                            .cursor_pointer()
+                                            .hover(|this| this.text_color(theme::text()))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| this.new_file(cx)),
+                                            )
+                                            .child(
+                                                svg()
+                                                    .path("icons/square_plus.svg")
+                                                    .size(px(16.))
+                                                    .text_color(theme::text_dim()),
+                                            ),
+                                    )
+                                    .children(self.snapshot_toolbar_button(cx))
+                                    .child(if self.path_editing {
+                                        div()
+                                            .id("path-edit")
+                                            .flex_1()
+                                            .min_w_0()
+                                            .flex()
+                                            .items_center()
+                                            .border_1()
+                                            .border_color(theme::accent())
+                                            .rounded_sm()
+                                            .px_1()
+                                            .text_color(theme::text())
+                                            .children(input::field_children(
+                                                &self.path_field,
+                                                false,
+                                                true,
+                                                "path",
+                                            ))
+                                    } else {
+                                        self.path_crumbs(cx)
+                                    })
+                                    .child(self.filter_button(cx))
+                                    .child(
+                                        div()
+                                            .id("view-list")
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .text_size(px(12.))
                                             .text_color(if self.tab().view_mode == ViewMode::List {
                                                 theme::accent()
                                             } else {
                                                 theme::text_dim()
-                                            }),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .id("view-icons")
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .text_size(px(12.))
-                                    .text_color(if self.tab().view_mode == ViewMode::Icons {
-                                        theme::accent()
-                                    } else {
-                                        theme::text_dim()
-                                    })
-                                    .bg(if self.tab().view_mode == ViewMode::Icons {
-                                        theme::row()
-                                    } else {
-                                        theme::clear()
-                                    })
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.set_view_mode(ViewMode::Icons, cx)
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path("icons/grid.svg")
-                                            .size(px(14.))
-                                            .text_color(if self.tab().view_mode == ViewMode::Icons {
-                                                theme::accent()
-                                            } else {
-                                                theme::text_dim()
-                                            }),
-                                    ),
-                            )
-                            .children(in_trash.then(|| {
-                                let armed = self
-                                    .empty_armed
-                                    .is_some_and(|armed| armed.elapsed() <= PURGE_ARM);
-                                div()
-                                    .id("empty-trash")
-                                    .px_2()
-                                    .py_0p5()
-                                    .rounded_sm()
-                                    .cursor_pointer()
-                                    .text_size(px(12.))
-                                    .text_color(if armed {
-                                        theme::error()
-                                    } else {
-                                        theme::text_dim()
-                                    })
-                                    .bg(if armed {
-                                        theme::row()
-                                    } else {
-                                        theme::clear()
-                                    })
-                                    // greyed out with nothing to empty (#200)
-                                    .when(self.trash_full, |this| {
-                                        this.hover(|this| this.text_color(theme::text()))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.run_menu_action(MenuAction::EmptyTrash, cx)
-                                            }))
-                                    })
-                                    .when(!self.trash_full, |this| {
-                                        this.cursor_default().opacity(0.5)
-                                    })
-                                    .child(if armed {
-                                        "Are you sure?"
-                                    } else {
-                                        "Empty Trash"
-                                    })
-                            }))
-                            .child(
-                                div()
-                                    .id("toggle-hidden")
-                                    .cursor_pointer()
-                                    .hover(|this| this.text_color(theme::text()))
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.toggle_hidden(cx)
-                                    }))
-                                    .child(
-                                        svg()
-                                            .path(if self.show_hidden {
-                                                "icons/eye.svg"
-                                            } else {
-                                                "icons/eye_off.svg"
                                             })
-                                            .size(px(16.))
-                                            .text_color(if self.show_hidden {
+                                            .bg(if self.tab().view_mode == ViewMode::List {
+                                                theme::row()
+                                            } else {
+                                                theme::clear()
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.set_view_mode(ViewMode::List, cx)
+                                            }))
+                                            .child(
+                                                svg()
+                                                    .path("icons/list.svg")
+                                                    .size(px(14.))
+                                                    .text_color(
+                                                        if self.tab().view_mode == ViewMode::List {
+                                                            theme::accent()
+                                                        } else {
+                                                            theme::text_dim()
+                                                        },
+                                                    ),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .id("view-icons")
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .text_size(px(12.))
+                                            .text_color(
+                                                if self.tab().view_mode == ViewMode::Icons {
+                                                    theme::accent()
+                                                } else {
+                                                    theme::text_dim()
+                                                },
+                                            )
+                                            .bg(if self.tab().view_mode == ViewMode::Icons {
+                                                theme::row()
+                                            } else {
+                                                theme::clear()
+                                            })
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.set_view_mode(ViewMode::Icons, cx)
+                                            }))
+                                            .child(
+                                                svg()
+                                                    .path("icons/grid.svg")
+                                                    .size(px(14.))
+                                                    .text_color(
+                                                        if self.tab().view_mode == ViewMode::Icons {
+                                                            theme::accent()
+                                                        } else {
+                                                            theme::text_dim()
+                                                        },
+                                                    ),
+                                            ),
+                                    )
+                                    .children(in_trash.then(|| {
+                                        let armed = self
+                                            .empty_armed
+                                            .is_some_and(|armed| armed.elapsed() <= PURGE_ARM);
+                                        div()
+                                            .id("empty-trash")
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_sm()
+                                            .cursor_pointer()
+                                            .text_size(px(12.))
+                                            .text_color(if armed {
+                                                theme::error()
+                                            } else {
+                                                theme::text_dim()
+                                            })
+                                            .bg(if armed { theme::row() } else { theme::clear() })
+                                            // greyed out with nothing to empty (#200)
+                                            .when(self.trash_full, |this| {
+                                                this.hover(|this| this.text_color(theme::text()))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.run_menu_action(
+                                                            MenuAction::EmptyTrash,
+                                                            cx,
+                                                        )
+                                                    }))
+                                            })
+                                            .when(!self.trash_full, |this| {
+                                                this.cursor_default().opacity(0.5)
+                                            })
+                                            .child(if armed {
+                                                "Are you sure?"
+                                            } else {
+                                                "Empty Trash"
+                                            })
+                                    }))
+                                    .child(
+                                        div()
+                                            .id("toggle-hidden")
+                                            .cursor_pointer()
+                                            .hover(|this| this.text_color(theme::text()))
+                                            .on_click(
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.toggle_hidden(cx)
+                                                }),
+                                            )
+                                            .child(
+                                                svg()
+                                                    .path(if self.show_hidden {
+                                                        "icons/eye.svg"
+                                                    } else {
+                                                        "icons/eye_off.svg"
+                                                    })
+                                                    .size(px(16.))
+                                                    .text_color(if self.show_hidden {
+                                                        theme::accent()
+                                                    } else {
+                                                        theme::text_dim()
+                                                    }),
+                                            ),
+                                    ),
+                            )
+                            .children((!self.filter.is_empty()).then(|| {
+                                // the search banner: only while a filter is
+                                // live, so the odd two-line rows below it
+                                // explain themselves
+                                let visible = self.visible_indices();
+                                let entries = &self.tab().entries;
+                                let here = visible
+                                    .iter()
+                                    .filter(|&&ix| entries[ix].rel.is_none())
+                                    .count();
+                                let deep = entries.iter().filter(|e| e.rel.is_some()).count();
+                                let dir_label = self
+                                    .tab()
+                                    .current_dir()
+                                    .and_then(|d| {
+                                        d.file_name().map(|n| n.to_string_lossy().into_owned())
+                                    })
+                                    .unwrap_or_default();
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .px_3()
+                                    .py_1()
+                                    .border_b_1()
+                                    .border_color(theme::border())
+                                    .bg(theme::row())
+                                    .text_size(px(12.))
+                                    .text_color(theme::text_dim())
+                                    .child(div().child("Search"))
+                                    .child(
+                                        div()
+                                            .text_color(theme::text())
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .child(self.filter.clone()),
+                                    )
+                                    .child(div().truncate().child(format!(
+                                        "· {here} here, {deep} in subfolders of {dir_label}"
+                                    )))
+                                    .children(self.searching.then(|| {
+                                        div().child(if self.content_search {
+                                            "searching file contents…"
+                                        } else {
+                                            "searching subfolders…"
+                                        })
+                                    }))
+                                    .child(div().flex_1())
+                                    .child(
+                                        div()
+                                            .id("search-content-toggle")
+                                            .px_1()
+                                            .cursor_pointer()
+                                            .text_color(if self.content_search {
                                                 theme::accent()
                                             } else {
                                                 theme::text_dim()
+                                            })
+                                            .hover(|this| this.text_color(theme::text()))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.content_search = !this.content_search;
+                                                this.filter_changed(cx);
+                                            }))
+                                            .child(if self.content_search {
+                                                "names + contents"
+                                            } else {
+                                                "names only"
                                             }),
-                                    ),
-                            ),
-                    )
-                    .children((!self.filter.is_empty()).then(|| {
-                        // the search banner: only while a filter is
-                        // live, so the odd two-line rows below it
-                        // explain themselves
-                        let visible = self.visible_indices();
-                            let entries = &self.tab().entries;
-                            let here = visible
-                                .iter()
-                                .filter(|&&ix| entries[ix].rel.is_none())
-                                .count();
-                            let deep = entries.iter().filter(|e| e.rel.is_some()).count();
-                            let dir_label = self
-                                .tab()
-                                .current_dir()
-                                .and_then(|d| d.file_name().map(|n| n.to_string_lossy().into_owned()))
-                                .unwrap_or_default();
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .px_3()
-                                .py_1()
-                                .border_b_1()
-                                .border_color(theme::border())
-                                .bg(theme::row())
-                                .text_size(px(12.))
-                                .text_color(theme::text_dim())
-                                .child(div().child("Search"))
-                                .child(
-                                    div()
-                                        .text_color(theme::text())
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(self.filter.clone()),
-                                )
-                                .child(div().truncate().child(format!(
-                                    "· {here} here, {deep} in subfolders of {dir_label}"
-                                )))
-                                .children(self.searching.then(|| {
-                                    div().child(if self.content_search {
-                                        "searching file contents…"
-                                    } else {
-                                        "searching subfolders…"
-                                    })
-                                }))
-                                .child(div().flex_1())
-                                .child(
-                                    div()
-                                        .id("search-content-toggle")
-                                        .px_1()
-                                        .cursor_pointer()
-                                        .text_color(if self.content_search {
-                                            theme::accent()
-                                        } else {
-                                            theme::text_dim()
-                                        })
-                                        .hover(|this| this.text_color(theme::text()))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.content_search = !this.content_search;
-                                            this.filter_changed(cx);
-                                        }))
-                                        .child(if self.content_search {
-                                            "names + contents"
-                                        } else {
-                                            "names only"
-                                        }),
-                                )
-                                .child(div().child("Esc clears"))
-                                .child(
-                                    div()
-                                        .id("search-clear")
-                                        .px_1()
-                                        .cursor_pointer()
-                                        .hover(|this| this.text_color(theme::text()))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.filter.clear();
-                                            this.filter_changed(cx);
-                                        }))
-                                        .child("×"),
-                                )
-                        }),
-                    )
-                    .children(self.filter_row(cx))
-                    .children(self.snapshot_banner(cx))
-                    // the listing, with the side details pane beside it:
-                    // the pane sits under the tab bar and toolbar, the
-                    // way the bottom dock sits under the listing
-                    .child(
-                        div()
-                            .flex()
-                            .flex_1()
-                            .min_h_0()
-                            .min_w_0()
+                                    )
+                                    .child(div().child("Esc clears"))
+                                    .child(
+                                        div()
+                                            .id("search-clear")
+                                            .px_1()
+                                            .cursor_pointer()
+                                            .hover(|this| this.text_color(theme::text()))
+                                            .on_click(cx.listener(|this, _, _, cx| {
+                                                this.filter.clear();
+                                                this.filter_changed(cx);
+                                            }))
+                                            .child("×"),
+                                    )
+                            }))
+                            .children(self.filter_row(cx))
+                            .children(self.snapshot_banner(cx))
+                            // the listing, with the side details pane beside it:
+                            // the pane sits under the tab bar and toolbar, the
+                            // way the bottom dock sits under the listing
                             .child(
                                 div()
                                     .flex()
-                                    .flex_col()
                                     .flex_1()
-                                    .min_w_0()
                                     .min_h_0()
-                                    .child({
-                        // list flows as rows under sortable headers, icons
-                        // as a wrapping grid. Empty space is a dedicated
-                        // sibling spacer, never a handler on this ancestor:
-                        // bubble dispatch runs parent-first, so an ancestor
-                        // on_click would fire before the rows' own and eat
-                        // their double-clicks. In icon view the spacer also
-                        // starts the rubber band drag.
-                        let s = self.scale;
-                        let list_box = div()
-                            .id("list")
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .track_scroll(&self.list_scroll)
-                            .children(self.filter_empty_state(cx));
-                        let clear_on_click = cx.listener(
-                            |this, event: &ClickEvent, _, cx| {
-                                if event.click_count() >= 2 {
-                                    this.go_up(cx);
-                                } else {
-                                    let tab = this.tab_mut();
-                                    tab.selection.clear();
-                                    tab.cursor = None;
-                                    this.disarm();
-                                    cx.notify();
-                                }
-                            },
-                        );
-                        match self.tab().view_mode {
-                            ViewMode::List => {
-                                let header = self.sort_header(cx);
-                                let empty_space = div()
+                                    .min_w_0()
+                                    .child(
+                                        div().flex().flex_col().flex_1().min_w_0().min_h_0().child(
+                                            {
+                                                // list flows as rows under sortable headers, icons
+                                                // as a wrapping grid. Empty space is a dedicated
+                                                // sibling spacer, never a handler on this ancestor:
+                                                // bubble dispatch runs parent-first, so an ancestor
+                                                // on_click would fire before the rows' own and eat
+                                                // their double-clicks. In icon view the spacer also
+                                                // starts the rubber band drag.
+                                                let s = self.scale;
+                                                let list_box = div()
+                                                    .id("list")
+                                                    .flex_1()
+                                                    .min_h_0()
+                                                    .overflow_y_scroll()
+                                                    .track_scroll(&self.list_scroll)
+                                                    .children(self.filter_empty_state(cx));
+                                                let clear_on_click = cx.listener(
+                                                    |this, event: &ClickEvent, _, cx| {
+                                                        if event.click_count() >= 2 {
+                                                            this.go_up(cx);
+                                                        } else {
+                                                            let tab = this.tab_mut();
+                                                            tab.selection.clear();
+                                                            tab.cursor = None;
+                                                            this.disarm();
+                                                            cx.notify();
+                                                        }
+                                                    },
+                                                );
+                                                match self.tab().view_mode {
+                                                    ViewMode::List => {
+                                                        let header = self.sort_header(cx);
+                                                        let empty_space = div()
                                     .id("list-empty")
                                     .flex_grow_1()
                                     .min_h(px(24.))
@@ -1001,33 +1021,38 @@ impl Render for Browser {
                                             cx.notify();
                                         }),
                                     );
-                                list_box
-                                    .flex()
-                                    .flex_col()
-                                    .gap_px()
-                                    .p_2()
-                                    .child(header)
-                                    .child(
-                                        // the rows' own container: the
-                                        // prepaint capture needs a plain
-                                        // div (list_box is stateful), and
-                                        // its children are the window's
-                                        // rows in visible order behind
-                                        // the top spacer. The capture
-                                        // skips the spacer, so painted
-                                        // rows stay indexed by visible
-                                        // position
-                                        div()
-                                            .flex()
-                                            .flex_col()
-                                            .gap_px()
-                                            .on_children_prepainted({
-                                                let painted_rows = self.painted_rows.clone();
-                                                let window_start =
-                                                    self.list_window_start.clone();
-                                                move |children, _, _| {
-                                                    if let Ok(mut rows) = painted_rows.lock() {
-                                                        let skip =
+                                                        list_box
+                                                            .flex()
+                                                            .flex_col()
+                                                            .gap_px()
+                                                            .p_2()
+                                                            .child(header)
+                                                            .child(
+                                                                // the rows' own container: the
+                                                                // prepaint capture needs a plain
+                                                                // div (list_box is stateful), and
+                                                                // its children are the window's
+                                                                // rows in visible order behind
+                                                                // the top spacer. The capture
+                                                                // skips the spacer, so painted
+                                                                // rows stay indexed by visible
+                                                                // position
+                                                                div()
+                                                                    .flex()
+                                                                    .flex_col()
+                                                                    .gap_px()
+                                                                    .on_children_prepainted({
+                                                                        let painted_rows = self
+                                                                            .painted_rows
+                                                                            .clone();
+                                                                        let window_start = self
+                                                                            .list_window_start
+                                                                            .clone();
+                                                                        move |children, _, _| {
+                                                                            if let Ok(mut rows) =
+                                                                                painted_rows.lock()
+                                                                            {
+                                                                                let skip =
                                                             if window_start.load(Ordering::Relaxed)
                                                                 > 0
                                                             {
@@ -1035,22 +1060,24 @@ impl Render for Browser {
                                                             } else {
                                                                 0
                                                             };
-                                                        *rows =
-                                                            children.into_iter().skip(skip).collect();
+                                                                                *rows = children
+                                                                                    .into_iter()
+                                                                                    .skip(skip)
+                                                                                    .collect();
+                                                                            }
+                                                                        }
+                                                                    })
+                                                                    .children(rows),
+                                                            )
+                                                            .child(empty_space)
                                                     }
-                                                }
-                                            })
-                                            .children(rows),
-                                    )
-                                    .child(empty_space)
-                            }
-                            ViewMode::Icons => {
-                                // a catcher under the grid: in a wrap
-                                // container a grown spacer only fills its
-                                // own line, so the open space below the
-                                // last row must be a real flex_grow child
-                                // of this column
-                                let catcher = div()
+                                                    ViewMode::Icons => {
+                                                        // a catcher under the grid: in a wrap
+                                                        // container a grown spacer only fills its
+                                                        // own line, so the open space below the
+                                                        // last row must be a real flex_grow child
+                                                        // of this column
+                                                        let catcher = div()
                                     .id("list-empty")
                                     .flex_grow_1()
                                     .min_h(px(24.))
@@ -1090,37 +1117,59 @@ impl Render for Browser {
                                         }),
                                     );
 
-                                // the selection band, drawn over the grid;
-                                // hit testing happens against the same
-                                // pinned geometry at drop
-                                let overlay = match (
-                                    self.rubber_origin,
-                                    self.rubber_current,
-                                    self.rubber_bounds,
-                                ) {
-                                    (Some(origin), Some(current), Some(bounds)) => {
-                                        let ax = f32::from(origin.x - bounds.origin.x);
-                                        let ay = f32::from(origin.y - bounds.origin.y);
-                                        let bx = f32::from(current.x - bounds.origin.x);
-                                        let by = f32::from(current.y - bounds.origin.y);
-                                        let (x0, x1) = if ax < bx { (ax, bx) } else { (bx, ax) };
-                                        let (y0, y1) = if ay < by { (ay, by) } else { (by, ay) };
-                                        Some(
-                                            div()
-                                                .absolute()
-                                                .left(px(x0))
-                                                .top(px(y0))
-                                                .w(px(x1 - x0))
-                                                .h(px(y1 - y0))
-                                                .border_1()
-                                                .border_color(theme::accent())
-                                                .bg(theme::rubber_band()),
-                                        )
-                                    }
-                                    _ => None,
-                                };
+                                                        // the selection band, drawn over the grid;
+                                                        // hit testing happens against the same
+                                                        // pinned geometry at drop
+                                                        let overlay = match (
+                                                            self.rubber_origin,
+                                                            self.rubber_current,
+                                                            self.rubber_bounds,
+                                                        ) {
+                                                            (
+                                                                Some(origin),
+                                                                Some(current),
+                                                                Some(bounds),
+                                                            ) => {
+                                                                let ax = f32::from(
+                                                                    origin.x - bounds.origin.x,
+                                                                );
+                                                                let ay = f32::from(
+                                                                    origin.y - bounds.origin.y,
+                                                                );
+                                                                let bx = f32::from(
+                                                                    current.x - bounds.origin.x,
+                                                                );
+                                                                let by = f32::from(
+                                                                    current.y - bounds.origin.y,
+                                                                );
+                                                                let (x0, x1) = if ax < bx {
+                                                                    (ax, bx)
+                                                                } else {
+                                                                    (bx, ax)
+                                                                };
+                                                                let (y0, y1) = if ay < by {
+                                                                    (ay, by)
+                                                                } else {
+                                                                    (by, ay)
+                                                                };
+                                                                Some(
+                                                                    div()
+                                                                        .absolute()
+                                                                        .left(px(x0))
+                                                                        .top(px(y0))
+                                                                        .w(px(x1 - x0))
+                                                                        .h(px(y1 - y0))
+                                                                        .border_1()
+                                                                        .border_color(
+                                                                            theme::accent(),
+                                                                        )
+                                                                        .bg(theme::rubber_band()),
+                                                                )
+                                                            }
+                                                            _ => None,
+                                                        };
 
-                                list_box
+                                                        list_box
                                     .flex()
                                     .flex_col()
                                     .p(px(8. * s))
@@ -1161,8 +1210,6 @@ impl Render for Browser {
                                     .child(catcher)
                                     .on_drag_move::<RubberSelect>(cx.listener(
                                         |this, event: &DragMoveEvent<RubberSelect>, _, cx| {
-                                            if this.rubber_current.is_none() {
-                                            }
                                             this.rubber_current = Some(event.event.position);
                                             this.rubber_bounds = Some(event.bounds);
                                             this.rubber_ctrl =
@@ -1173,87 +1220,90 @@ impl Render for Browser {
                                     .on_drop(cx.listener(|this, _: &RubberSelect, _, cx| {
                                         this.finish_rubber(cx);
                                     }))
-                            }
-                        }
-                    }),
+                                                    }
+                                                }
+                                            },
+                                        ),
+                                    )
+                                    .child(if show_panel && !inspector_docked_bottom {
+                                        self.inspector_panel(false, cx)
+                                    } else {
+                                        div()
+                                    }),
                             )
-                            .child(if show_panel && !inspector_docked_bottom {
-                                self.inspector_panel(false, cx)
+                            .child(if show_panel && inspector_docked_bottom {
+                                self.inspector_panel(true, cx)
                             } else {
                                 div()
-                            }),
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .justify_between()
+                                    .gap_4()
+                                    .px_3()
+                                    .py_1()
+                                    .border_t_1()
+                                    .border_color(theme::border())
+                                    .text_size(px(12.))
+                                    .text_color(status_color)
+                                    .child(items_text)
+                                    .child(div().flex_1().truncate().child(status_text))
+                                    // a running operation can be stopped: the
+                                    // flag is honored between ops, entries,
+                                    // and copy chunks, so even a 50 GiB paste
+                                    // answers within a beat
+                                    .when(self.busy, |row| {
+                                        row.child(
+                                            div()
+                                                .id("cancel-ops")
+                                                .flex_none()
+                                                .px_2()
+                                                .text_color(theme::error())
+                                                .cursor_pointer()
+                                                .hover(|style| style.text_color(theme::accent()))
+                                                .on_click(
+                                                    cx.listener(|this, _, _, cx| {
+                                                        this.cancel_ops(cx)
+                                                    }),
+                                                )
+                                                .child("Cancel"),
+                                        )
+                                    })
+                                    .child(match &cursor_info {
+                                        // the info panel shows name, size, and
+                                        // age whenever it is open, so the footer
+                                        // readout is only for panel-closed use
+                                        Some(info) if !show_panel => div()
+                                            .flex_none()
+                                            .max_w(px(360.))
+                                            .text_color(theme::text_dim())
+                                            .truncate()
+                                            .child(info.clone()),
+                                        _ => div(),
+                                    })
+                                    .child(match &free_text {
+                                        Some(text) => div()
+                                            .flex_none()
+                                            .pl_3()
+                                            .text_color(theme::text_dim())
+                                            .child(text.clone()),
+                                        None => div(),
+                                    })
+                                    .child(self.history_button(cx)),
+                            ),
                     )
-                    .child(if show_panel && inspector_docked_bottom {
-                        self.inspector_panel(true, cx)
-                    } else {
-                        div()
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .gap_4()
-                            .px_3()
-                            .py_1()
-                            .border_t_1()
-                            .border_color(theme::border())
-                            .text_size(px(12.))
-                            .text_color(status_color)
-                            .child(items_text)
-                            .child(div().flex_1().truncate().child(status_text))
-                            // a running operation can be stopped: the
-                            // flag is honored between ops, entries,
-                            // and copy chunks, so even a 50 GiB paste
-                            // answers within a beat
-                            .when(self.busy, |row| {
-                                row.child(
-                                    div()
-                                        .id("cancel-ops")
-                                        .flex_none()
-                                        .px_2()
-                                        .text_color(theme::error())
-                                        .cursor_pointer()
-                                        .hover(|style| style.text_color(theme::accent()))
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.cancel_ops(cx)
-                                        }))
-                                        .child("Cancel"),
-                                )
-                            })
-                            .child(match &cursor_info {
-                                // the info panel shows name, size, and
-                                // age whenever it is open, so the footer
-                                // readout is only for panel-closed use
-                                Some(info) if !show_panel => div()
-                                    .flex_none()
-                                    .max_w(px(360.))
-                                    .text_color(theme::text_dim())
-                                    .truncate()
-                                    .child(info.clone()),
-                                _ => div(),
-                            })
-                            .child(match &free_text {
-                                Some(text) => div()
-                                    .flex_none()
-                                    .pl_3()
-                                    .text_color(theme::text_dim())
-                                    .child(text.clone()),
-                                None => div(),
-                            })
-                            .child(self.history_button(cx)),
-                    ),
-            )
-            // overlays paint last so they land on top of the listing:
-            // gpui paints children in tree order and absolute position
-            // does not lift an element above later siblings
-            .children(self.conflict_overlay(cx))
-            .children(self.compress_overlay(cx))
-            .children(self.connect_overlay(cx))
-            .children(self.quicklook_overlay(window, cx))
-            .children(self.accent_overlay(cx))
-            .children(self.keys_overlay(cx))
-            .children(self.history_overlay(cx))
-            .children(self.menu_overlay(window, cx)),
+                    // overlays paint last so they land on top of the listing:
+                    // gpui paints children in tree order and absolute position
+                    // does not lift an element above later siblings
+                    .children(self.conflict_overlay(cx))
+                    .children(self.compress_overlay(cx))
+                    .children(self.connect_overlay(cx))
+                    .children(self.quicklook_overlay(window, cx))
+                    .children(self.accent_overlay(cx))
+                    .children(self.keys_overlay(cx))
+                    .children(self.history_overlay(cx))
+                    .children(self.menu_overlay(window, cx)),
             )
     }
 }
@@ -1264,7 +1314,10 @@ impl Browser {
     /// something to say (a live folder with snapshots, or a snapshot
     /// view already open, where the menu is the way out). The click
     /// opens a menu of the folder's snapshots, newest first.
-    pub(super) fn snapshot_toolbar_button(&mut self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn snapshot_toolbar_button(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<Stateful<Div>> {
         let in_snapshot = matches!(&self.tab().source, Source::Snapshot { .. });
         let has_snapshots = in_snapshot
             || match self.tab().current_dir() {
@@ -1329,9 +1382,7 @@ impl Browser {
                         .text_size(px(12.))
                         .text_color(theme::text_dim())
                         .truncate()
-                        .child(format!(
-                            "Viewing {folder} as it was {when} (read-only)"
-                        )),
+                        .child(format!("Viewing {folder} as it was {when} (read-only)")),
                 )
                 .child(div().flex_1())
                 .child(
@@ -1391,7 +1442,11 @@ impl Browser {
         }
         let offset_y = f32::from(self.list_scroll.offset().y);
         let measured = f32::from(self.list_scroll.bounds().size.height);
-        let view_height = if measured > 0.0 { measured } else { window_height };
+        let view_height = if measured > 0.0 {
+            measured
+        } else {
+            window_height
+        };
         let scrolled = (-offset_y / pitch).max(0.0).floor() as usize;
         let shown = (view_height / pitch).ceil() as usize;
         let start = scrolled.saturating_sub(2);
@@ -1407,8 +1462,7 @@ impl Browser {
         let view_height = f32::from(self.list_scroll.bounds().size.height);
         let pitch = 120. * self.scale;
         let per_line = self.grid_per_line();
-        Self::thumb_window(offset_y, view_height, pitch, per_line, usize::MAX)
-            .contains(&vis_pos)
+        Self::thumb_window(offset_y, view_height, pitch, per_line, usize::MAX).contains(&vis_pos)
     }
 
     /// Mark a list row or icon cell (#127): a hidden file is drawn at
@@ -1419,7 +1473,11 @@ impl Browser {
         let cut = self.cut_paths.contains(&entry.path);
         element
             .border_1()
-            .border_color(if cut { theme::text_dim() } else { theme::clear() })
+            .border_color(if cut {
+                theme::text_dim()
+            } else {
+                theme::clear()
+            })
             .when(cut, |this| this.border_dashed())
             .when(is_hidden(&entry.name), |this| this.opacity(0.5))
     }
@@ -1428,7 +1486,10 @@ impl Browser {
         let s = self.scale;
         let selected = self.tab().selection.contains(&entry.key);
         let tab = self.tab();
-        let renaming = tab.renaming.as_ref().is_some_and(|path| *path == entry.path);
+        let renaming = tab
+            .renaming
+            .as_ref()
+            .is_some_and(|path| *path == entry.path);
         let in_trash = entry.item.is_some();
         let entry_key = entry.key.clone();
         let entry_path = entry.path.clone();
@@ -1627,13 +1688,20 @@ impl Browser {
                         .truncate()
                         .text_size(px(11. * s))
                         .text_color(theme::text_dim())
-                        .child(entry.hit_line.as_ref().map_or_else(
-                            || rel.clone(),
-                            |line| format!("{rel} · {line}"),
-                        )),
+                        .child(
+                            entry
+                                .hit_line
+                                .as_ref()
+                                .map_or_else(|| rel.clone(), |line| format!("{rel} · {line}")),
+                        ),
                 )
         } else {
-            div().id("name-plain").flex_1().min_w_0().truncate().child(entry.name.clone())
+            div()
+                .id("name-plain")
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(entry.name.clone())
         };
 
         let modified_text = entry
@@ -1732,8 +1800,9 @@ impl Browser {
         // image folder would keep the pool busy forever on cells the
         // user may never scroll to. Cells outside the window keep any
         // thumb the cache still holds, so a slow scroll never flickers.
-        let show_thumb =
-            !in_trash && !entry.is_dir && (icons::is_thumbable(&entry.name) || icons::is_epub(&entry.name));
+        let show_thumb = !in_trash
+            && !entry.is_dir
+            && (icons::is_thumbable(&entry.name) || icons::is_epub(&entry.name));
         let thumb = if show_thumb {
             if self.thumb_window_contains(vis_pos) {
                 self.request_thumb(entry.path.clone(), entry_stamp(entry), cx);
@@ -1870,7 +1939,7 @@ impl Browser {
                         .path
                         .file_name()
                         .map_or_else(|| "unnamed".into(), |n| n.to_string_lossy().into_owned());
-                        cx.new(|_| Ghost { name, position })
+                    cx.new(|_| Ghost { name, position })
                 },
             )
             .external_drag_payload::<DragEntry>(|dragged: &DragEntry, _, _| {
@@ -2028,11 +2097,7 @@ impl Browser {
             .rounded_t_sm()
             .text_size(px(12.))
             .cursor_pointer()
-            .bg(if active {
-                theme::row()
-            } else {
-                theme::clear()
-            })
+            .bg(if active { theme::row() } else { theme::clear() })
             .text_color(if active {
                 theme::text()
             } else {
@@ -2046,9 +2111,12 @@ impl Browser {
                 this.save_state(cx);
                 cx.notify();
             }))
-            .on_mouse_down(MouseButton::Middle, cx.listener(move |this, _, _, cx| {
-                this.close_tab(ix, cx);
-            }))
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _, _, cx| {
+                    this.close_tab(ix, cx);
+                }),
+            )
             .child(label)
             .child(
                 div()
@@ -2109,7 +2177,10 @@ mod tests {
         app.advance_clock(std::time::Duration::from_secs(2));
         app.run_until_parked();
         window.update(|browser, _, _| {
-            assert!(browser.tab().entries.is_empty(), "the listing never emptied");
+            assert!(
+                browser.tab().entries.is_empty(),
+                "the listing never emptied"
+            );
         });
     }
 }
@@ -2135,8 +2206,7 @@ mod browser_scroll_repro {
         // 400 entries: a full build paints 400 row trees a frame; the
         // window builds the viewport's neighborhood plus the cursor's
         // row, and the spacers keep the whole listing reachable
-        let dir =
-            std::env::temp_dir().join(format!("koguma-list-window-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("koguma-list-window-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         for i in 0..400 {
             fs::write(dir.join(format!("file-{i:03}.txt")), "x").unwrap();
@@ -2146,8 +2216,7 @@ mod browser_scroll_repro {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
-        let mut window =
-            app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
+        let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
         app.run_until_parked();
         // the first frame goes by the app window's height (no list
         // bounds yet); one repaint later the window math is real
@@ -2182,9 +2251,9 @@ mod browser_scroll_repro {
         });
         app.run_until_parked();
         window.update(|_, window, _| {
-            let far = window.debug_element_bounds("list-row/350").expect(
-                "the jumped-to row must be a real element after the jump",
-            );
+            let far = window
+                .debug_element_bounds("list-row/350")
+                .expect("the jumped-to row must be a real element after the jump");
             assert!(
                 far.origin.y >= px(0.) && far.origin.y < px(1080.),
                 "the jumped-to row must sit inside the viewport, got {far:?}"
@@ -2215,8 +2284,7 @@ mod browser_scroll_repro {
     fn no_frame_builds_the_whole_listing() {
         // the first frame included: it has no measured list to go by,
         // and once built every row of a 50,000-file folder
-        let dir =
-            std::env::temp_dir().join(format!("koguma-first-frame-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("koguma-first-frame-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         for i in 0..400 {
             fs::write(dir.join(format!("file-{i:03}.txt")), "x").unwrap();
@@ -2263,8 +2331,7 @@ mod browser_scroll_repro {
     #[test]
     fn wheel_scrolls_the_listing() {
         // enough rows to overflow the window several times over
-        let dir =
-            std::env::temp_dir().join(format!("koguma-scroll-repro-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("koguma-scroll-repro-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         for i in 0..100 {
             fs::write(dir.join(format!("file-{i:03}.txt")), "x").unwrap();
@@ -2274,8 +2341,7 @@ mod browser_scroll_repro {
             Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
-        let mut window =
-            app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
+        let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
         app.run_until_parked();
 
         // the spot sits on a row whether or not anything scrolled
@@ -2331,22 +2397,18 @@ mod browser_scroll_repro {
         impl Render for Tall {
             fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
                 let hit = self.hit.clone();
-                div()
-                    .id("outer")
-                    .size_full()
-                    .overflow_y_scroll()
-                    .child(
-                        div().flex().flex_col().children((0..100).map(move |i| {
-                            let hit = hit.clone();
-                            div()
-                                .id(i)
-                                .h(px(50.))
-                                .w(px(400.))
-                                .bg(rgb(0x222222))
-                                .on_click(move |_, _, _| hit.set(i))
-                                .child(format!("row {i}"))
-                        })),
-                    )
+                div().id("outer").size_full().overflow_y_scroll().child(
+                    div().flex().flex_col().children((0..100).map(move |i| {
+                        let hit = hit.clone();
+                        div()
+                            .id(i)
+                            .h(px(50.))
+                            .w(px(400.))
+                            .bg(rgb(0x222222))
+                            .on_click(move |_, _, _| hit.set(i))
+                            .child(format!("row {i}"))
+                    })),
+                )
             }
         }
         let mut app = gpui::TestApp::new();
@@ -2378,8 +2440,7 @@ mod browser_scroll_repro {
     /// folder and bring it into view.
     #[test]
     fn end_key_reaches_past_the_old_cap_and_scrolls() {
-        let dir = std::env::temp_dir()
-            .join(format!("koguma-cap-repro-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("koguma-cap-repro-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         for i in 0..300 {
             fs::write(dir.join(format!("file-{i:03}.txt")), "x").unwrap();
@@ -2409,9 +2470,8 @@ mod browser_scroll_repro {
 
         window.update(|browser, _, cx| browser.route_key(&key("home"), cx));
         app.run_until_parked();
-        let (cursor, offset) = window.update(|browser, _, _| {
-            (browser.tab().cursor, browser.list_scroll.offset())
-        });
+        let (cursor, offset) =
+            window.update(|browser, _, _| (browser.tab().cursor, browser.list_scroll.offset()));
         assert_eq!(cursor, Some(0), "Home must return to the first entry");
         assert_eq!(
             offset,
@@ -2426,8 +2486,7 @@ mod browser_scroll_repro {
     /// scroll-into-view there.
     #[test]
     fn end_key_scrolls_the_icon_grid() {
-        let dir = std::env::temp_dir()
-            .join(format!("koguma-grid-repro-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("koguma-grid-repro-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         for i in 0..300 {
             fs::write(dir.join(format!("file-{i:03}.txt")), "x").unwrap();
@@ -2445,9 +2504,8 @@ mod browser_scroll_repro {
 
         window.update(|browser, _, cx| browser.route_key(&key("end"), cx));
         app.run_until_parked();
-        let (cursor, offset) = window.update(|browser, _, _| {
-            (browser.tab().cursor, browser.list_scroll.offset())
-        });
+        let (cursor, offset) =
+            window.update(|browser, _, _| (browser.tab().cursor, browser.list_scroll.offset()));
         assert_eq!(cursor, Some(299));
         assert!(
             offset.y < px(-1000.),
@@ -2456,13 +2514,11 @@ mod browser_scroll_repro {
         // the grid is windowed like the list: the last cell is a real
         // element after End, the first is gone
         assert!(
-            window
-                .update(|_, window, _| window.debug_element_bounds("grid-cell/299").is_some()),
+            window.update(|_, window, _| window.debug_element_bounds("grid-cell/299").is_some()),
             "the last cell must be built after End"
         );
         assert!(
-            window
-                .update(|_, window, _| window.debug_element_bounds("grid-cell/0").is_none()),
+            window.update(|_, window, _| window.debug_element_bounds("grid-cell/0").is_none()),
             "cells above the viewport must not be built"
         );
 
@@ -2472,24 +2528,15 @@ mod browser_scroll_repro {
     #[test]
     fn thumb_window_tracks_the_viewport() {
         // unknown shape: ungate everything
-        assert_eq!(
-            Browser::thumb_window(0., 950., 120., 0, 1000),
-            0..1000
-        );
+        assert_eq!(Browser::thumb_window(0., 950., 120., 0, 1000), 0..1000);
         // at the top: the viewport rows plus two rows of margin
-        assert_eq!(
-            Browser::thumb_window(0., 950., 120., 14, 1000),
-            0..140
-        );
+        assert_eq!(Browser::thumb_window(0., 950., 120., 14, 1000), 0..140);
         // scrolled down: the window slides with the offset
         assert_eq!(
             Browser::thumb_window(-1200., 950., 120., 14, 1000),
             112..280
         );
         // the window clamps to the count near the bottom
-        assert_eq!(
-            Browser::thumb_window(-1800., 950., 120., 14, 350),
-            182..350
-        );
+        assert_eq!(Browser::thumb_window(-1800., 950., 120., 14, 350), 182..350);
     }
 }

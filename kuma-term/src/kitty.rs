@@ -102,7 +102,11 @@ impl Default for Tap {
 
 impl Tap {
     pub fn new() -> Self {
-        Self { stage: Stage::Ground, buf: [0u8; 64], len: 0 }
+        Self {
+            stage: Stage::Ground,
+            buf: [0u8; 64],
+            len: 0,
+        }
     }
 }
 
@@ -126,7 +130,7 @@ impl Tap {
                     if b == 0x1b {
                         self.stage = Stage::Esc;
                     }
-                },
+                }
                 Stage::Esc => {
                     if b == b'[' {
                         self.stage = Stage::Csi;
@@ -136,7 +140,7 @@ impl Tap {
                     }
                     // ESC ESC stays in Esc: the second escape opens the
                     // sequence the first no longer can
-                },
+                }
                 Stage::Csi => {
                     if b == 0x1b {
                         // a fresh escape inside the sequence: the
@@ -159,7 +163,7 @@ impl Tap {
                         // a C0 byte inside the sequence cancels it
                         self.stage = Stage::Ground;
                     }
-                },
+                }
             }
         }
         query
@@ -173,7 +177,7 @@ impl Tap {
         }
         let params = std::str::from_utf8(&self.buf[..self.len]).unwrap_or("");
         let numbers: Vec<u16> = params
-            .trim_start_matches(|c: char| c == '>' || c == '<' || c == '=')
+            .trim_start_matches(['>', '<', '='])
             .split(';')
             .map(|n| n.parse::<u16>().unwrap_or(0))
             .collect();
@@ -184,17 +188,17 @@ impl Tap {
             Some(b'>') => {
                 modes.apply_push(first);
                 false
-            },
+            }
             Some(b'<') => {
                 // the spec's default pop count is one
-                modes.apply_pop(if numbers.first().is_some() { first } else { 1 });
+                modes.apply_pop(if !numbers.is_empty() { first } else { 1 });
                 false
-            },
+            }
             Some(b'=') => {
                 // the spec's default set mode is replace
                 modes.apply_set(first, if numbers.get(1).is_some() { second } else { 1 });
                 false
-            },
+            }
             _ => false,
         }
     }
@@ -256,7 +260,7 @@ mod tests {
         let mut tap = Tap::default();
         assert!(!tap.feed(b"\x1b[", &modes));
         assert!(!tap.feed(b">1", &modes));
-        assert_eq!(tap.feed(b"u", &modes), false);
+        assert!(!tap.feed(b"u", &modes));
         assert_eq!(modes.active(), 1);
     }
 

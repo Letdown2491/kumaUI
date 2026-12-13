@@ -195,8 +195,12 @@ mod tests {
         quit_reply(BufReader::new(ours)).expect("the connection was reset");
 
         let (ours, _theirs) = UnixStream::pair().unwrap();
-        ours.set_read_timeout(Some(Duration::from_millis(20))).unwrap();
-        assert!(quit_reply(BufReader::new(ours)).is_err(), "still open, with no answer");
+        ours.set_read_timeout(Some(Duration::from_millis(20)))
+            .unwrap();
+        assert!(
+            quit_reply(BufReader::new(ours)).is_err(),
+            "still open, with no answer"
+        );
     }
 
     #[test]

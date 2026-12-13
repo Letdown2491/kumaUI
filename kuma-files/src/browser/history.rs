@@ -24,7 +24,10 @@ pub(super) enum Outcome {
     Running,
     Done,
     /// stopped by Cancel after this many of the run's steps
-    Cancelled { ran: usize, of: usize },
+    Cancelled {
+        ran: usize,
+        of: usize,
+    },
     Failed(String),
 }
 
@@ -95,7 +98,9 @@ pub(super) fn describe(ops: &[Op]) -> String {
                     _ => None,
                 })
                 .collect();
-            let Op::Copy { to, .. } = &ops[0] else { unreachable!() };
+            let Op::Copy { to, .. } = &ops[0] else {
+                unreachable!()
+            };
             format!("Copied {} to {}", things(&froms), into(to))
         }
         _ if ops.iter().all(|op| matches!(op, Op::Move { .. })) => {
@@ -106,7 +111,9 @@ pub(super) fn describe(ops: &[Op]) -> String {
                     _ => None,
                 })
                 .collect();
-            let Op::Move { to, .. } = &ops[0] else { unreachable!() };
+            let Op::Move { to, .. } = &ops[0] else {
+                unreachable!()
+            };
             format!("Moved {} to {}", things(&tos), into(to))
         }
         [Op::Trash { paths }] => {
@@ -212,14 +219,22 @@ impl Browser {
             } else {
                 theme::clear()
             })
-            .text_color(if lit { theme::accent() } else { theme::text_dim() })
+            .text_color(if lit {
+                theme::accent()
+            } else {
+                theme::text_dim()
+            })
             .hover(|this| this.text_color(theme::text()))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_history(cx)))
             .child(
                 svg()
                     .path("icons/history.svg")
                     .size(px(14.))
-                    .text_color(if lit { theme::accent() } else { theme::text_dim() }),
+                    .text_color(if lit {
+                        theme::accent()
+                    } else {
+                        theme::text_dim()
+                    }),
             )
             .when(self.busy, |this| this.child("1 running"))
     }
@@ -265,7 +280,11 @@ impl Browser {
                     .justify_between()
                     .px_1()
                     .pb_1p5()
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Recent operations"))
+                    .child(
+                        div()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Recent operations"),
+                    )
                     .child(
                         div()
                             .text_size(px(12.))
@@ -283,7 +302,12 @@ impl Browser {
                     .pt(px(24.))
                     .pb(px(20.))
                     .text_color(theme::text_dim())
-                    .child(svg().path("icons/history.svg").size(px(28.)).text_color(theme::text_dim()))
+                    .child(
+                        svg()
+                            .path("icons/history.svg")
+                            .size(px(28.))
+                            .text_color(theme::text_dim()),
+                    )
                     .child("Nothing yet this session")
                     .child(
                         div()
@@ -298,7 +322,12 @@ impl Browser {
         Some(div().absolute().inset_0().child(backdrop).child(panel))
     }
 
-    fn history_entry(&self, record: &OpRecord, next_undo: Option<u64>, cx: &mut Context<Self>) -> Div {
+    fn history_entry(
+        &self,
+        record: &OpRecord,
+        next_undo: Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let small = |text: String, color: Rgba| {
             div()
                 .flex_none()
@@ -367,11 +396,13 @@ impl Browser {
                         ),
                 )
                 .child(
-                    div()
-                        .h(px(4.))
-                        .rounded_sm()
-                        .bg(theme::bg())
-                        .child(div().h(px(4.)).w(relative(fraction)).rounded_sm().bg(theme::accent())),
+                    div().h(px(4.)).rounded_sm().bg(theme::bg()).child(
+                        div()
+                            .h(px(4.))
+                            .w(relative(fraction))
+                            .rounded_sm()
+                            .bg(theme::accent()),
+                    ),
                 );
         }
 
@@ -436,7 +467,11 @@ impl Browser {
                         div()
                             .truncate()
                             .text_size(px(12.))
-                            .text_color(if failed { theme::error() } else { theme::text_dim() })
+                            .text_color(if failed {
+                                theme::error()
+                            } else {
+                                theme::text_dim()
+                            })
                             .child(detail),
                     ),
             )
@@ -452,11 +487,19 @@ mod tests {
     fn records_describe_what_happened() {
         let p = PathBuf::from;
         assert_eq!(
-            describe(&[Op::Move { from: p("/d/notes.txt"), to: p("/d/draft.txt"), replace: false }]),
+            describe(&[Op::Move {
+                from: p("/d/notes.txt"),
+                to: p("/d/draft.txt"),
+                replace: false
+            }]),
             "Renamed notes.txt to draft.txt"
         );
         assert_eq!(
-            describe(&[Op::Move { from: p("/d/a.txt"), to: p("/home/Documents/a.txt"), replace: false }]),
+            describe(&[Op::Move {
+                from: p("/d/a.txt"),
+                to: p("/home/Documents/a.txt"),
+                replace: false
+            }]),
             "Moved a.txt to Documents"
         );
         let copies: Vec<Op> = ["a", "b", "c"]
@@ -469,15 +512,23 @@ mod tests {
             .collect();
         assert_eq!(describe(&copies), "Copied 3 files to Videos");
         assert_eq!(
-            describe(&[Op::Trash { paths: vec![p("/nonexistent/a"), p("/nonexistent/b")] }]),
+            describe(&[Op::Trash {
+                paths: vec![p("/nonexistent/a"), p("/nonexistent/b")]
+            }]),
             "Trashed 2 files"
         );
         assert_eq!(
-            describe(&[Op::Compress { files: vec![p("/d/x.png")], archive: p("/d/photos.zip") }]),
+            describe(&[Op::Compress {
+                files: vec![p("/d/x.png")],
+                archive: p("/d/photos.zip")
+            }]),
             "Compressed x.png into photos.zip"
         );
         assert_eq!(
-            describe(&[Op::Remove { path: p("/d/old-build"), is_dir: true }]),
+            describe(&[Op::Remove {
+                path: p("/d/old-build"),
+                is_dir: true
+            }]),
             "Deleted old-build permanently"
         );
     }
@@ -502,7 +553,10 @@ mod tests {
         let mut window = open_browser(&mut app, &lab.dir);
         let sub = lab.dir.join("sub");
         window.update(|browser, _, cx| {
-            browser.set_clipboard(Some((true, vec![lab.src.join("a.txt"), lab.src.join("b.txt")])));
+            browser.set_clipboard(Some((
+                true,
+                vec![lab.src.join("a.txt"), lab.src.join("b.txt")],
+            )));
             browser.paste_into(sub.clone(), cx);
         });
         app.run_until_parked();
@@ -539,9 +593,18 @@ mod tests {
             for id in [old, new] {
                 browser.record_mut(id).unwrap().undo = UndoState::Undoable;
             }
-            let op = || Op::Remove { path: PathBuf::from("/nonexistent"), is_dir: false };
-            browser.undo.push(UndoStep { record: old, ops: (0..UNDO_MAX_OPS).map(|_| op()).collect() });
-            browser.undo.push(UndoStep { record: new, ops: vec![op()] });
+            let op = || Op::Remove {
+                path: PathBuf::from("/nonexistent"),
+                is_dir: false,
+            };
+            browser.undo.push(UndoStep {
+                record: old,
+                ops: (0..UNDO_MAX_OPS).map(|_| op()).collect(),
+            });
+            browser.undo.push(UndoStep {
+                record: new,
+                ops: vec![op()],
+            });
             browser.trim_undo();
             assert_eq!(browser.undo.len(), 1);
             assert_eq!(browser.record_mut(old).unwrap().undo, UndoState::Expired);

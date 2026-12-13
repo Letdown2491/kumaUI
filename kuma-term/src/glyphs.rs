@@ -53,115 +53,660 @@ const HH: Arm = Arm::HeavyHalf;
 /// None: they stay on shaped text.
 fn box_arms(c: char) -> Option<Arms> {
     let a = match c as u32 {
-        0x2500 => Arms { up: N, down: N, left: LT, right: LT },
-        0x2501 => Arms { up: N, down: N, left: HV, right: HV },
-        0x2502 => Arms { up: LT, down: LT, left: N, right: N },
-        0x2503 => Arms { up: HV, down: HV, left: N, right: N },
-        0x250C => Arms { up: N, down: LT, left: N, right: LT },
-        0x250D => Arms { up: N, down: LT, left: N, right: HV },
-        0x250E => Arms { up: N, down: HV, left: N, right: LT },
-        0x250F => Arms { up: N, down: HV, left: N, right: HV },
-        0x2510 => Arms { up: N, down: LT, left: LT, right: N },
-        0x2511 => Arms { up: N, down: LT, left: HV, right: N },
-        0x2512 => Arms { up: N, down: HV, left: LT, right: N },
-        0x2513 => Arms { up: N, down: HV, left: HV, right: N },
-        0x2514 => Arms { up: LT, down: N, left: N, right: LT },
-        0x2515 => Arms { up: LT, down: N, left: N, right: HV },
-        0x2516 => Arms { up: HV, down: N, left: N, right: LT },
-        0x2517 => Arms { up: HV, down: N, left: N, right: HV },
-        0x2518 => Arms { up: LT, down: N, left: LT, right: N },
-        0x2519 => Arms { up: LT, down: N, left: HV, right: N },
-        0x251A => Arms { up: HV, down: N, left: LT, right: N },
-        0x251B => Arms { up: HV, down: N, left: HV, right: N },
-        0x251C => Arms { up: LT, down: LT, left: N, right: LT },
-        0x251D => Arms { up: LT, down: LT, left: N, right: HV },
-        0x251E => Arms { up: HV, down: LT, left: N, right: LT },
-        0x251F => Arms { up: LT, down: HV, left: N, right: LT },
-        0x2520 => Arms { up: HV, down: HV, left: N, right: LT },
-        0x2521 => Arms { up: HV, down: LT, left: N, right: HV },
-        0x2522 => Arms { up: LT, down: HV, left: N, right: HV },
-        0x2523 => Arms { up: HV, down: HV, left: N, right: HV },
-        0x2524 => Arms { up: LT, down: LT, left: LT, right: N },
-        0x2525 => Arms { up: LT, down: LT, left: HV, right: N },
-        0x2526 => Arms { up: HV, down: LT, left: LT, right: N },
-        0x2527 => Arms { up: LT, down: HV, left: LT, right: N },
-        0x2528 => Arms { up: HV, down: HV, left: LT, right: N },
-        0x2529 => Arms { up: HV, down: LT, left: HV, right: N },
-        0x252A => Arms { up: LT, down: HV, left: HV, right: N },
-        0x252B => Arms { up: HV, down: HV, left: HV, right: N },
-        0x252C => Arms { up: N, down: LT, left: LT, right: LT },
-        0x252D => Arms { up: N, down: LT, left: HV, right: LT },
-        0x252E => Arms { up: N, down: LT, left: LT, right: HV },
-        0x252F => Arms { up: N, down: LT, left: HV, right: HV },
-        0x2530 => Arms { up: N, down: HV, left: LT, right: LT },
-        0x2531 => Arms { up: N, down: HV, left: HV, right: LT },
-        0x2532 => Arms { up: N, down: HV, left: LT, right: HV },
-        0x2533 => Arms { up: N, down: HV, left: HV, right: HV },
-        0x2534 => Arms { up: LT, down: N, left: LT, right: LT },
-        0x2535 => Arms { up: LT, down: N, left: HV, right: LT },
-        0x2536 => Arms { up: LT, down: N, left: LT, right: HV },
-        0x2537 => Arms { up: LT, down: N, left: HV, right: HV },
-        0x2538 => Arms { up: HV, down: N, left: LT, right: LT },
-        0x2539 => Arms { up: HV, down: N, left: HV, right: LT },
-        0x253A => Arms { up: HV, down: N, left: LT, right: HV },
-        0x253B => Arms { up: HV, down: N, left: HV, right: HV },
-        0x253C => Arms { up: LT, down: LT, left: LT, right: LT },
-        0x253D => Arms { up: LT, down: LT, left: HV, right: LT },
-        0x253E => Arms { up: LT, down: LT, left: LT, right: HV },
-        0x253F => Arms { up: LT, down: LT, left: HV, right: HV },
-        0x2540 => Arms { up: HV, down: LT, left: LT, right: LT },
-        0x2541 => Arms { up: LT, down: HV, left: LT, right: LT },
-        0x2542 => Arms { up: HV, down: HV, left: LT, right: LT },
-        0x2543 => Arms { up: HV, down: LT, left: HV, right: LT },
-        0x2544 => Arms { up: HV, down: LT, left: LT, right: HV },
-        0x2545 => Arms { up: LT, down: HV, left: HV, right: LT },
-        0x2546 => Arms { up: LT, down: HV, left: LT, right: HV },
-        0x2547 => Arms { up: HV, down: LT, left: HV, right: HV },
-        0x2548 => Arms { up: LT, down: HV, left: HV, right: HV },
-        0x2549 => Arms { up: HV, down: HV, left: HV, right: LT },
-        0x254A => Arms { up: HV, down: HV, left: LT, right: HV },
-        0x254B => Arms { up: HV, down: HV, left: HV, right: HV },
-        0x2550 => Arms { up: N, down: N, left: DB, right: DB },
-        0x2551 => Arms { up: DB, down: DB, left: N, right: N },
-        0x2552 => Arms { up: N, down: LT, left: N, right: DB },
-        0x2553 => Arms { up: N, down: DB, left: N, right: LT },
-        0x2554 => Arms { up: N, down: DB, left: N, right: DB },
-        0x2555 => Arms { up: N, down: LT, left: DB, right: N },
-        0x2556 => Arms { up: N, down: DB, left: LT, right: N },
-        0x2557 => Arms { up: N, down: DB, left: DB, right: N },
-        0x2558 => Arms { up: LT, down: N, left: N, right: DB },
-        0x2559 => Arms { up: DB, down: N, left: N, right: LT },
-        0x255A => Arms { up: DB, down: N, left: N, right: DB },
-        0x255B => Arms { up: LT, down: N, left: DB, right: N },
-        0x255C => Arms { up: DB, down: N, left: LT, right: N },
-        0x255D => Arms { up: DB, down: N, left: DB, right: N },
-        0x255E => Arms { up: LT, down: LT, left: N, right: DB },
-        0x255F => Arms { up: DB, down: DB, left: N, right: LT },
-        0x2560 => Arms { up: DB, down: DB, left: N, right: DB },
-        0x2561 => Arms { up: LT, down: LT, left: DB, right: N },
-        0x2562 => Arms { up: DB, down: DB, left: LT, right: N },
-        0x2563 => Arms { up: DB, down: DB, left: DB, right: N },
-        0x2564 => Arms { up: N, down: LT, left: DB, right: DB },
-        0x2565 => Arms { up: N, down: DB, left: LT, right: LT },
-        0x2566 => Arms { up: N, down: DB, left: DB, right: DB },
-        0x2567 => Arms { up: LT, down: N, left: DB, right: DB },
-        0x2568 => Arms { up: DB, down: N, left: LT, right: LT },
-        0x2569 => Arms { up: DB, down: N, left: DB, right: DB },
-        0x256A => Arms { up: LT, down: LT, left: DB, right: DB },
-        0x256B => Arms { up: DB, down: DB, left: LT, right: LT },
-        0x256C => Arms { up: DB, down: DB, left: DB, right: DB },
-        0x2574 => Arms { up: N, down: N, left: LH, right: N },
-        0x2575 => Arms { up: LH, down: N, left: N, right: N },
-        0x2576 => Arms { up: N, down: N, left: N, right: LH },
-        0x2577 => Arms { up: N, down: LH, left: N, right: N },
-        0x2578 => Arms { up: N, down: N, left: HH, right: N },
-        0x2579 => Arms { up: HH, down: N, left: N, right: N },
-        0x257A => Arms { up: N, down: N, left: N, right: HH },
-        0x257B => Arms { up: N, down: HH, left: N, right: N },
-        0x257C => Arms { up: N, down: N, left: LH, right: HV },
-        0x257D => Arms { up: LH, down: HV, left: N, right: N },
-        0x257E => Arms { up: N, down: N, left: HH, right: LT },
-        0x257F => Arms { up: HH, down: LT, left: N, right: N },
+        0x2500 => Arms {
+            up: N,
+            down: N,
+            left: LT,
+            right: LT,
+        },
+        0x2501 => Arms {
+            up: N,
+            down: N,
+            left: HV,
+            right: HV,
+        },
+        0x2502 => Arms {
+            up: LT,
+            down: LT,
+            left: N,
+            right: N,
+        },
+        0x2503 => Arms {
+            up: HV,
+            down: HV,
+            left: N,
+            right: N,
+        },
+        0x250C => Arms {
+            up: N,
+            down: LT,
+            left: N,
+            right: LT,
+        },
+        0x250D => Arms {
+            up: N,
+            down: LT,
+            left: N,
+            right: HV,
+        },
+        0x250E => Arms {
+            up: N,
+            down: HV,
+            left: N,
+            right: LT,
+        },
+        0x250F => Arms {
+            up: N,
+            down: HV,
+            left: N,
+            right: HV,
+        },
+        0x2510 => Arms {
+            up: N,
+            down: LT,
+            left: LT,
+            right: N,
+        },
+        0x2511 => Arms {
+            up: N,
+            down: LT,
+            left: HV,
+            right: N,
+        },
+        0x2512 => Arms {
+            up: N,
+            down: HV,
+            left: LT,
+            right: N,
+        },
+        0x2513 => Arms {
+            up: N,
+            down: HV,
+            left: HV,
+            right: N,
+        },
+        0x2514 => Arms {
+            up: LT,
+            down: N,
+            left: N,
+            right: LT,
+        },
+        0x2515 => Arms {
+            up: LT,
+            down: N,
+            left: N,
+            right: HV,
+        },
+        0x2516 => Arms {
+            up: HV,
+            down: N,
+            left: N,
+            right: LT,
+        },
+        0x2517 => Arms {
+            up: HV,
+            down: N,
+            left: N,
+            right: HV,
+        },
+        0x2518 => Arms {
+            up: LT,
+            down: N,
+            left: LT,
+            right: N,
+        },
+        0x2519 => Arms {
+            up: LT,
+            down: N,
+            left: HV,
+            right: N,
+        },
+        0x251A => Arms {
+            up: HV,
+            down: N,
+            left: LT,
+            right: N,
+        },
+        0x251B => Arms {
+            up: HV,
+            down: N,
+            left: HV,
+            right: N,
+        },
+        0x251C => Arms {
+            up: LT,
+            down: LT,
+            left: N,
+            right: LT,
+        },
+        0x251D => Arms {
+            up: LT,
+            down: LT,
+            left: N,
+            right: HV,
+        },
+        0x251E => Arms {
+            up: HV,
+            down: LT,
+            left: N,
+            right: LT,
+        },
+        0x251F => Arms {
+            up: LT,
+            down: HV,
+            left: N,
+            right: LT,
+        },
+        0x2520 => Arms {
+            up: HV,
+            down: HV,
+            left: N,
+            right: LT,
+        },
+        0x2521 => Arms {
+            up: HV,
+            down: LT,
+            left: N,
+            right: HV,
+        },
+        0x2522 => Arms {
+            up: LT,
+            down: HV,
+            left: N,
+            right: HV,
+        },
+        0x2523 => Arms {
+            up: HV,
+            down: HV,
+            left: N,
+            right: HV,
+        },
+        0x2524 => Arms {
+            up: LT,
+            down: LT,
+            left: LT,
+            right: N,
+        },
+        0x2525 => Arms {
+            up: LT,
+            down: LT,
+            left: HV,
+            right: N,
+        },
+        0x2526 => Arms {
+            up: HV,
+            down: LT,
+            left: LT,
+            right: N,
+        },
+        0x2527 => Arms {
+            up: LT,
+            down: HV,
+            left: LT,
+            right: N,
+        },
+        0x2528 => Arms {
+            up: HV,
+            down: HV,
+            left: LT,
+            right: N,
+        },
+        0x2529 => Arms {
+            up: HV,
+            down: LT,
+            left: HV,
+            right: N,
+        },
+        0x252A => Arms {
+            up: LT,
+            down: HV,
+            left: HV,
+            right: N,
+        },
+        0x252B => Arms {
+            up: HV,
+            down: HV,
+            left: HV,
+            right: N,
+        },
+        0x252C => Arms {
+            up: N,
+            down: LT,
+            left: LT,
+            right: LT,
+        },
+        0x252D => Arms {
+            up: N,
+            down: LT,
+            left: HV,
+            right: LT,
+        },
+        0x252E => Arms {
+            up: N,
+            down: LT,
+            left: LT,
+            right: HV,
+        },
+        0x252F => Arms {
+            up: N,
+            down: LT,
+            left: HV,
+            right: HV,
+        },
+        0x2530 => Arms {
+            up: N,
+            down: HV,
+            left: LT,
+            right: LT,
+        },
+        0x2531 => Arms {
+            up: N,
+            down: HV,
+            left: HV,
+            right: LT,
+        },
+        0x2532 => Arms {
+            up: N,
+            down: HV,
+            left: LT,
+            right: HV,
+        },
+        0x2533 => Arms {
+            up: N,
+            down: HV,
+            left: HV,
+            right: HV,
+        },
+        0x2534 => Arms {
+            up: LT,
+            down: N,
+            left: LT,
+            right: LT,
+        },
+        0x2535 => Arms {
+            up: LT,
+            down: N,
+            left: HV,
+            right: LT,
+        },
+        0x2536 => Arms {
+            up: LT,
+            down: N,
+            left: LT,
+            right: HV,
+        },
+        0x2537 => Arms {
+            up: LT,
+            down: N,
+            left: HV,
+            right: HV,
+        },
+        0x2538 => Arms {
+            up: HV,
+            down: N,
+            left: LT,
+            right: LT,
+        },
+        0x2539 => Arms {
+            up: HV,
+            down: N,
+            left: HV,
+            right: LT,
+        },
+        0x253A => Arms {
+            up: HV,
+            down: N,
+            left: LT,
+            right: HV,
+        },
+        0x253B => Arms {
+            up: HV,
+            down: N,
+            left: HV,
+            right: HV,
+        },
+        0x253C => Arms {
+            up: LT,
+            down: LT,
+            left: LT,
+            right: LT,
+        },
+        0x253D => Arms {
+            up: LT,
+            down: LT,
+            left: HV,
+            right: LT,
+        },
+        0x253E => Arms {
+            up: LT,
+            down: LT,
+            left: LT,
+            right: HV,
+        },
+        0x253F => Arms {
+            up: LT,
+            down: LT,
+            left: HV,
+            right: HV,
+        },
+        0x2540 => Arms {
+            up: HV,
+            down: LT,
+            left: LT,
+            right: LT,
+        },
+        0x2541 => Arms {
+            up: LT,
+            down: HV,
+            left: LT,
+            right: LT,
+        },
+        0x2542 => Arms {
+            up: HV,
+            down: HV,
+            left: LT,
+            right: LT,
+        },
+        0x2543 => Arms {
+            up: HV,
+            down: LT,
+            left: HV,
+            right: LT,
+        },
+        0x2544 => Arms {
+            up: HV,
+            down: LT,
+            left: LT,
+            right: HV,
+        },
+        0x2545 => Arms {
+            up: LT,
+            down: HV,
+            left: HV,
+            right: LT,
+        },
+        0x2546 => Arms {
+            up: LT,
+            down: HV,
+            left: LT,
+            right: HV,
+        },
+        0x2547 => Arms {
+            up: HV,
+            down: LT,
+            left: HV,
+            right: HV,
+        },
+        0x2548 => Arms {
+            up: LT,
+            down: HV,
+            left: HV,
+            right: HV,
+        },
+        0x2549 => Arms {
+            up: HV,
+            down: HV,
+            left: HV,
+            right: LT,
+        },
+        0x254A => Arms {
+            up: HV,
+            down: HV,
+            left: LT,
+            right: HV,
+        },
+        0x254B => Arms {
+            up: HV,
+            down: HV,
+            left: HV,
+            right: HV,
+        },
+        0x2550 => Arms {
+            up: N,
+            down: N,
+            left: DB,
+            right: DB,
+        },
+        0x2551 => Arms {
+            up: DB,
+            down: DB,
+            left: N,
+            right: N,
+        },
+        0x2552 => Arms {
+            up: N,
+            down: LT,
+            left: N,
+            right: DB,
+        },
+        0x2553 => Arms {
+            up: N,
+            down: DB,
+            left: N,
+            right: LT,
+        },
+        0x2554 => Arms {
+            up: N,
+            down: DB,
+            left: N,
+            right: DB,
+        },
+        0x2555 => Arms {
+            up: N,
+            down: LT,
+            left: DB,
+            right: N,
+        },
+        0x2556 => Arms {
+            up: N,
+            down: DB,
+            left: LT,
+            right: N,
+        },
+        0x2557 => Arms {
+            up: N,
+            down: DB,
+            left: DB,
+            right: N,
+        },
+        0x2558 => Arms {
+            up: LT,
+            down: N,
+            left: N,
+            right: DB,
+        },
+        0x2559 => Arms {
+            up: DB,
+            down: N,
+            left: N,
+            right: LT,
+        },
+        0x255A => Arms {
+            up: DB,
+            down: N,
+            left: N,
+            right: DB,
+        },
+        0x255B => Arms {
+            up: LT,
+            down: N,
+            left: DB,
+            right: N,
+        },
+        0x255C => Arms {
+            up: DB,
+            down: N,
+            left: LT,
+            right: N,
+        },
+        0x255D => Arms {
+            up: DB,
+            down: N,
+            left: DB,
+            right: N,
+        },
+        0x255E => Arms {
+            up: LT,
+            down: LT,
+            left: N,
+            right: DB,
+        },
+        0x255F => Arms {
+            up: DB,
+            down: DB,
+            left: N,
+            right: LT,
+        },
+        0x2560 => Arms {
+            up: DB,
+            down: DB,
+            left: N,
+            right: DB,
+        },
+        0x2561 => Arms {
+            up: LT,
+            down: LT,
+            left: DB,
+            right: N,
+        },
+        0x2562 => Arms {
+            up: DB,
+            down: DB,
+            left: LT,
+            right: N,
+        },
+        0x2563 => Arms {
+            up: DB,
+            down: DB,
+            left: DB,
+            right: N,
+        },
+        0x2564 => Arms {
+            up: N,
+            down: LT,
+            left: DB,
+            right: DB,
+        },
+        0x2565 => Arms {
+            up: N,
+            down: DB,
+            left: LT,
+            right: LT,
+        },
+        0x2566 => Arms {
+            up: N,
+            down: DB,
+            left: DB,
+            right: DB,
+        },
+        0x2567 => Arms {
+            up: LT,
+            down: N,
+            left: DB,
+            right: DB,
+        },
+        0x2568 => Arms {
+            up: DB,
+            down: N,
+            left: LT,
+            right: LT,
+        },
+        0x2569 => Arms {
+            up: DB,
+            down: N,
+            left: DB,
+            right: DB,
+        },
+        0x256A => Arms {
+            up: LT,
+            down: LT,
+            left: DB,
+            right: DB,
+        },
+        0x256B => Arms {
+            up: DB,
+            down: DB,
+            left: LT,
+            right: LT,
+        },
+        0x256C => Arms {
+            up: DB,
+            down: DB,
+            left: DB,
+            right: DB,
+        },
+        0x2574 => Arms {
+            up: N,
+            down: N,
+            left: LH,
+            right: N,
+        },
+        0x2575 => Arms {
+            up: LH,
+            down: N,
+            left: N,
+            right: N,
+        },
+        0x2576 => Arms {
+            up: N,
+            down: N,
+            left: N,
+            right: LH,
+        },
+        0x2577 => Arms {
+            up: N,
+            down: LH,
+            left: N,
+            right: N,
+        },
+        0x2578 => Arms {
+            up: N,
+            down: N,
+            left: HH,
+            right: N,
+        },
+        0x2579 => Arms {
+            up: HH,
+            down: N,
+            left: N,
+            right: N,
+        },
+        0x257A => Arms {
+            up: N,
+            down: N,
+            left: N,
+            right: HH,
+        },
+        0x257B => Arms {
+            up: N,
+            down: HH,
+            left: N,
+            right: N,
+        },
+        0x257C => Arms {
+            up: N,
+            down: N,
+            left: LH,
+            right: HV,
+        },
+        0x257D => Arms {
+            up: LH,
+            down: HV,
+            left: N,
+            right: N,
+        },
+        0x257E => Arms {
+            up: N,
+            down: N,
+            left: HH,
+            right: LT,
+        },
+        0x257F => Arms {
+            up: HH,
+            down: LT,
+            left: N,
+            right: N,
+        },
         _ => return None,
     };
     Some(a)
@@ -187,7 +732,14 @@ fn stroke_px(th: f32) -> f32 {
 /// centered on `cross` (the perpendicular axis position). Double styles
 /// draw two lines with a stroke-width gap between them. Positions and
 /// thicknesses land on whole pixels.
-fn push_lines(out: &mut Vec<Rect>, arm: Arm, horizontal: bool, span: (f32, f32), cross: f32, t: f32) {
+fn push_lines(
+    out: &mut Vec<Rect>,
+    arm: Arm,
+    horizontal: bool,
+    span: (f32, f32),
+    cross: f32,
+    t: f32,
+) {
     let (count, th) = match arm {
         Arm::Light | Arm::LightHalf => (1, stroke_px(t)),
         Arm::Heavy | Arm::HeavyHalf => (1, stroke_px(t * 2.0)),
@@ -196,7 +748,11 @@ fn push_lines(out: &mut Vec<Rect>, arm: Arm, horizontal: bool, span: (f32, f32),
     };
     let (s0, s1) = (span.0.round(), span.1.round());
     for i in 0..count {
-        let off = if count == 2 { (i as f32 - 0.5) * t * 3.0 } else { 0.0 };
+        let off = if count == 2 {
+            (i as f32 - 0.5) * t * 3.0
+        } else {
+            0.0
+        };
         let c = (cross + off - th / 2.0).round();
         if horizontal {
             out.push((s0, c, (s1 - s0).max(1.0), th));
@@ -413,7 +969,10 @@ mod tests {
     fn heavy_is_thicker_than_light() {
         let light = rects('\u{2500}', 8.8, 20.0)[0].3;
         let heavy = rects('\u{2501}', 8.8, 20.0)[0].3;
-        assert!((heavy - light * 2.0).abs() < 0.01, "light {light} heavy {heavy}");
+        assert!(
+            (heavy - light * 2.0).abs() < 0.01,
+            "light {light} heavy {heavy}"
+        );
     }
 
     #[test]
@@ -509,18 +1068,21 @@ mod tests {
         assert_eq!(r[0].0, 0.0, "flat edge hugs the leading edge");
         assert_eq!(r[0].1, 0.0);
         assert_eq!(r[0].3, 20.0, "flat strip is full height");
-        assert!(
-            r.last().unwrap().3 < r[0].3,
-            "strips taper toward the apex"
-        );
+        assert!(r.last().unwrap().3 < r[0].3, "strips taper toward the apex");
         // E0B1 mirrors it: flat edge flush right
         let r = rects('\u{E0B1}', 8.8, 20.0);
-        let flat = r.iter().max_by(|a, b| (a.0 + a.2).total_cmp(&(b.0 + b.2))).unwrap();
+        let flat = r
+            .iter()
+            .max_by(|a, b| (a.0 + a.2).total_cmp(&(b.0 + b.2)))
+            .unwrap();
         assert_eq!(flat.0 + flat.2, 9.0, "flat edge hugs the trailing edge");
         assert_eq!(flat.3, 20.0);
         // E0B2 up-pointing: flat edge along the bottom, full width
         let r = rects('\u{E0B2}', 8.8, 20.0);
-        let flat = r.iter().max_by(|a, b| (a.1 + a.3).total_cmp(&(b.1 + b.3))).unwrap();
+        let flat = r
+            .iter()
+            .max_by(|a, b| (a.1 + a.3).total_cmp(&(b.1 + b.3)))
+            .unwrap();
         assert_eq!(flat.1 + flat.3, 20.0, "flat edge hugs the bottom");
         assert_eq!(flat.2, 9.0, "flat strip is full width");
         // E0B3 down-pointing: flat edge along the top
@@ -531,7 +1093,10 @@ mod tests {
         // all snap to whole pixels and stay inside the cell
         for c in ['\u{E0B0}', '\u{E0B1}', '\u{E0B2}', '\u{E0B3}'] {
             for (x, y, w, h) in rects(c, 8.8, 20.0) {
-                assert!(x >= 0.0 && y >= 0.0 && x + w <= 9.0 && y + h <= 20.0, "{c}: {x},{y},{w},{h}");
+                assert!(
+                    x >= 0.0 && y >= 0.0 && x + w <= 9.0 && y + h <= 20.0,
+                    "{c}: {x},{y},{w},{h}"
+                );
             }
         }
     }

@@ -22,9 +22,10 @@ const STATE_NEEDS_REBOOT: u32 = 4;
 /// Metadata older than this reads as stale: fwupd's refresh timer runs
 /// daily, so a month means it stopped.
 const METADATA_STALE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
-/// An install's budget: a large capsule or a slow device takes minutes,
-/// never an hour.
-pub const INSTALL_TIMEOUT: Duration = Duration::from_secs(45 * 60);
+/// A large capsule or a slow device takes minutes, never an hour. Past
+/// this the panel says the install is taking too long. Nothing is
+/// stopped (see `APPLY_EXPECTED` in updates.rs).
+pub const INSTALL_EXPECTED: Duration = Duration::from_secs(45 * 60);
 
 type Dict = HashMap<String, OwnedValue>;
 
@@ -122,7 +123,9 @@ fn staleness(remotes: &[(bool, bool, Option<u64>)], now: u64) -> Option<String> 
     if downloads.is_empty() {
         // only local sources: nothing to go stale, and nothing new to
         // find either, which the up-to-date line must not hide
-        return Some("No online firmware source is enabled in fwupd, so new releases can't be found.".into());
+        return Some(
+            "No online firmware source is enabled in fwupd, so new releases can't be found.".into(),
+        );
     }
     let newest = downloads
         .iter()
@@ -171,6 +174,14 @@ fn assemble(devices: Vec<Device>, mut upgrades: impl FnMut(&str) -> Option<Dict>
     list
 }
 
+/// The system bus, with a limit on each answer: a hung fwupd must not
+/// hang the check, or the install's progress and its time limit.
+fn bus(limit: Duration) -> Result<zbus::blocking::Connection, String> {
+    zbus::blocking::connection::Builder::system()
+        .and_then(|builder| builder.method_timeout(limit).build())
+        .map_err(|err| format!("no system bus: {err}"))
+}
+
 fn proxy(conn: &zbus::blocking::Connection) -> Result<zbus::blocking::Proxy<'static>, String> {
     zbus::blocking::Proxy::new(conn, "org.freedesktop.fwupd", "/", "org.freedesktop.fwupd")
         .map_err(|err| format!("fwupd isn't reachable: {err}"))
@@ -179,17 +190,30 @@ fn proxy(conn: &zbus::blocking::Connection) -> Result<zbus::blocking::Proxy<'sta
 /// Ask fwupd what it can update. Blocking: the caller runs it in the
 /// background. An error means the check failed, never "no updates".
 pub fn check() -> Result<FirmwareList, String> {
-    let conn = zbus::blocking::Connection::system().map_err(|err| format!("no system bus: {err}"))?;
+    let conn = bus(Duration::from_secs(60))?;
     let fwupd = proxy(&conn)?;
-    let devices: Vec<Dict> = fwupd.call("GetDevices", &()).map_err(|err| match err {
-        zbus::Error::MethodError(name, _, _) if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" => {
-            "fwupd isn't running".to_string()
-        }
-        zbus::Error::MethodError(name, _, _) if name.as_str() == "org.freedesktop.fwupd.NothingToDo" => {
-            String::new()
-        }
-        other => format!("fwupd didn't answer: {other}"),
-    }).or_else(|err| if err.is_empty() { Ok(Vec::new()) } else { Err(err) })?;
+    let devices: Vec<Dict> = fwupd
+        .call("GetDevices", &())
+        .map_err(|err| match err {
+            zbus::Error::MethodError(name, _, _)
+                if name.as_str() == "org.freedesktop.DBus.Error.ServiceUnknown" =>
+            {
+                "fwupd isn't running".to_string()
+            }
+            zbus::Error::MethodError(name, _, _)
+                if name.as_str() == "org.freedesktop.fwupd.NothingToDo" =>
+            {
+                String::new()
+            }
+            other => format!("fwupd didn't answer: {other}"),
+        })
+        .or_else(|err| {
+            if err.is_empty() {
+                Ok(Vec::new())
+            } else {
+                Err(err)
+            }
+        })?;
     let devices: Vec<Device> = devices.iter().filter_map(device).collect();
     // no upgrade is an error from GetUpgrades ("No releases found",
     // "current version is ..."), so every error here means none
@@ -227,7 +251,7 @@ fn now_secs() -> u64 {
 
 /// fwupd's progress through the running install, 0 to 100.
 pub fn percentage() -> Option<u32> {
-    let conn = zbus::blocking::Connection::system().ok()?;
+    let conn = bus(Duration::from_secs(5)).ok()?;
     let fwupd = proxy(&conn).ok()?;
     let percent: u32 = fwupd.get_property("Percentage").ok()?;
     (1..=100).contains(&percent).then_some(percent)
@@ -246,10 +270,8 @@ pub enum InstallOutcome {
 /// that device alone, with every question answered (`--json` turns the
 /// prompts off) and no reboot of its own; the panel offers the restart.
 pub fn install(device_id: &str) -> InstallOutcome {
-    let child = Command::new("timeout")
-        .arg(INSTALL_TIMEOUT.as_secs().to_string())
+    let child = Command::new("pkexec")
         .args([
-            "pkexec",
             "fwupdmgr",
             "update",
             device_id,
@@ -265,7 +287,12 @@ pub fn install(device_id: &str) -> InstallOutcome {
     match child {
         Err(err) => InstallOutcome::Failed(format!("fwupdmgr didn't start: {err}")),
         Ok(out) if out.status.success() => InstallOutcome::Installed,
-        Ok(out) if crate::updates::pkexec_refused(out.status.code(), &String::from_utf8_lossy(&out.stdout)) => {
+        Ok(out)
+            if crate::updates::pkexec_refused(
+                out.status.code(),
+                &String::from_utf8_lossy(&out.stdout),
+            ) =>
+        {
             InstallOutcome::Cancelled
         }
         Ok(out) => InstallOutcome::Failed(failure_words(
@@ -279,9 +306,6 @@ pub fn install(device_id: &str) -> InstallOutcome {
 /// fwupd's own words for a failed install: the JSON error when there is
 /// one, else the last line it printed, else the exit code.
 fn failure_words(code: Option<i32>, stdout: &str, stderr: &str) -> String {
-    if code == Some(124) {
-        return "The install took too long and was stopped.".into();
-    }
     if let Ok(doc) = serde_json::from_str::<serde_json::Value>(stdout.trim())
         && let Some(message) = doc
             .pointer("/Error/Message")
@@ -313,7 +337,12 @@ mod tests {
     fn dict(pairs: &[(&str, Value<'static>)]) -> Dict {
         pairs
             .iter()
-            .map(|(key, value)| (key.to_string(), OwnedValue::try_from(value.try_clone().unwrap()).unwrap()))
+            .map(|(key, value)| {
+                (
+                    key.to_string(),
+                    OwnedValue::try_from(value.try_clone().unwrap()).unwrap(),
+                )
+            })
             .collect()
     }
 
@@ -334,10 +363,31 @@ mod tests {
     #[test]
     fn the_list_takes_updatable_devices_and_their_offers() {
         let devices = vec![
-            dev("uefi", "System Firmware", "65560", 570_425_611, 0, "uefi_capsule"),
-            dev("ssd", "Samsung SSD 990 PRO 2TB", "4B2QJXD7", 4_503_600_164_372_491, 0, "nvme"),
+            dev(
+                "uefi",
+                "System Firmware",
+                "65560",
+                570_425_611,
+                0,
+                "uefi_capsule",
+            ),
+            dev(
+                "ssd",
+                "Samsung SSD 990 PRO 2TB",
+                "4B2QJXD7",
+                4_503_600_164_372_491,
+                0,
+                "nvme",
+            ),
             dev("cpu", "Ryzen 5", "0x0a40410a", 1, 0, "cpu"),
-            dev("cam", "Integrated Camera", "59.14", 4_503_599_627_370_498, 2, "dfu"),
+            dev(
+                "cam",
+                "Integrated Camera",
+                "59.14",
+                4_503_599_627_370_498,
+                2,
+                "dfu",
+            ),
         ];
         let list = assemble(devices, |id| match id {
             "ssd" => Some(dict(&[
@@ -346,19 +396,39 @@ mod tests {
             ])),
             _ => None,
         });
-        assert_eq!(list.devices, vec!["System Firmware", "Samsung SSD 990 PRO 2TB", "Integrated Camera"]);
+        assert_eq!(
+            list.devices,
+            vec![
+                "System Firmware",
+                "Samsung SSD 990 PRO 2TB",
+                "Integrated Camera"
+            ]
+        );
         assert_eq!(list.updates.len(), 1);
         let ssd = &list.updates[0];
-        assert_eq!((ssd.current.as_str(), ssd.new.as_str()), ("4B2QJXD7", "4B2QJXD8"));
+        assert_eq!(
+            (ssd.current.as_str(), ssd.new.as_str()),
+            ("4B2QJXD7", "4B2QJXD8")
+        );
         assert_eq!(ssd.vendor.as_deref(), Some("Samsung"));
-        assert!(ssd.needs_restart, "the NVMe drive needs a shutdown to switch");
+        assert!(
+            ssd.needs_restart,
+            "the NVMe drive needs a shutdown to switch"
+        );
         assert_eq!(ssd.kind, DeviceKind::Storage);
         assert!(list.pending_restart.is_empty());
     }
 
     #[test]
     fn an_installed_update_waits_for_the_restart() {
-        let devices = vec![dev("dbx", "UEFI dbx", "497", 4_653_133_745_619_235, STATE_NEEDS_REBOOT, "uefi_dbx")];
+        let devices = vec![dev(
+            "dbx",
+            "UEFI dbx",
+            "497",
+            4_653_133_745_619_235,
+            STATE_NEEDS_REBOOT,
+            "uefi_dbx",
+        )];
         let list = assemble(devices, |_| None);
         assert_eq!(list.pending_restart, vec!["UEFI dbx"]);
         assert!(list.updates.is_empty());
@@ -370,21 +440,39 @@ mod tests {
         let now = 1_000 * day;
         assert_eq!(staleness(&[(true, true, Some(now - day))], now), None);
         assert_eq!(
-            staleness(&[(true, true, Some(now - 45 * day)), (false, true, Some(now))], now).as_deref(),
+            staleness(
+                &[(true, true, Some(now - 45 * day)), (false, true, Some(now))],
+                now
+            )
+            .as_deref(),
             Some("fwupd's list of firmware is 45 days old.")
         );
-        assert!(staleness(&[(true, true, Some(u64::MAX))], now).unwrap().contains("yet"));
-        assert!(staleness(&[(true, false, None)], now).unwrap().contains("No online firmware source"));
+        assert!(
+            staleness(&[(true, true, Some(u64::MAX))], now)
+                .unwrap()
+                .contains("yet")
+        );
+        assert!(
+            staleness(&[(true, false, None)], now)
+                .unwrap()
+                .contains("No online firmware source")
+        );
     }
 
     #[test]
     fn a_failed_install_keeps_fwupds_words() {
         assert_eq!(
-            failure_words(Some(1), r#"{"Error":{"Domain":"FwupdError","Message":"System requires external power source"}}"#, ""),
+            failure_words(
+                Some(1),
+                r#"{"Error":{"Domain":"FwupdError","Message":"System requires external power source"}}"#,
+                ""
+            ),
             "System requires external power source"
         );
-        assert_eq!(failure_words(Some(1), "", "Decompressing…\nDevice is locked\n"), "Device is locked");
-        assert_eq!(failure_words(Some(124), "", ""), "The install took too long and was stopped.");
+        assert_eq!(
+            failure_words(Some(1), "", "Decompressing…\nDevice is locked\n"),
+            "Device is locked"
+        );
         assert_eq!(failure_words(Some(3), "", ""), "fwupdmgr exited 3");
     }
 }

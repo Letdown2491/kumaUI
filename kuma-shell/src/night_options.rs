@@ -2,13 +2,13 @@
 //! when.
 
 use gpui::{
-    Context, Entity, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels, Render,
-    Window, div, prelude::*, px, rgb,
+    Context, Entity, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, Pixels,
+    Render, Window, div, prelude::*, px, rgb,
 };
 use kuma_platform::design;
 
-use crate::keys::KeyTarget as _;
 use crate::controls;
+use crate::keys::KeyTarget as _;
 use crate::panel_kit as kit;
 use crate::schedule::{End, Schedule};
 use crate::settings::{NIGHT_DEFAULT_WINDOW, Settings, parse_hhmm};
@@ -64,7 +64,11 @@ impl NightOptions {
 
     /// Show the temperature under the pointer. It is saved on release.
     fn slide(&self, x: Pixels, cx: &mut Context<Self>) {
-        if let Some(percent) = self.track.get().and_then(|track| controls::value_at(x, track)) {
+        if let Some(percent) = self
+            .track
+            .get()
+            .and_then(|track| controls::value_at(x, track))
+        {
             self.settings.update(cx, |settings, cx| {
                 settings.preview_night_light_kelvin(kelvin_at(percent), cx);
             });
@@ -107,7 +111,9 @@ impl Render for NightOptions {
         let scheduled = window.is_some();
         let times = window.map(|(from, to)| {
             let time = |text: &str, default: &str| {
-                parse_hhmm(text).or_else(|| parse_hhmm(default)).unwrap_or_default()
+                parse_hhmm(text)
+                    .or_else(|| parse_hhmm(default))
+                    .unwrap_or_default()
             };
             Schedule {
                 id: "night",
@@ -236,20 +242,18 @@ impl Render for NightOptions {
                 MouseButton::Left,
                 cx.listener(|this, _, _, cx| this.stop_sliding(cx)),
             )
-            .child(
-                kit::back_header("Night light", self.on_back.clone()).child(
-                    controls::header_switch(
-                        "night-light-toggle",
-                        night.enabled,
-                        cx.listener(|this, _, _, cx| {
-                            this.settings.update(cx, |settings, cx| {
-                                let on = !settings.night_light.enabled;
-                                settings.set_night_light_enabled(on, cx);
-                            });
-                        }),
-                    ),
+            .child(kit::back_header("Night light", self.on_back.clone()).child(
+                controls::header_switch(
+                    "night-light-toggle",
+                    night.enabled,
+                    cx.listener(|this, _, _, cx| {
+                        this.settings.update(cx, |settings, cx| {
+                            let on = !settings.night_light.enabled;
+                            settings.set_night_light_enabled(on, cx);
+                        });
+                    }),
                 ),
-            )
+            ))
             .child(warmth)
             .child(schedule)
     }

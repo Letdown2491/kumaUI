@@ -143,7 +143,13 @@ async fn read_profile(bus: &Connection, may_start: bool) -> anyhow::Result<Optio
         }
     }
     let reply = bus
-        .call_method(Some(SERVICE), PATH, Some(PROPERTIES), "Get", &(INTERFACE, ACTIVE))
+        .call_method(
+            Some(SERVICE),
+            PATH,
+            Some(PROPERTIES),
+            "Get",
+            &(INTERFACE, ACTIVE),
+        )
         .await;
     match reply {
         Ok(reply) => {

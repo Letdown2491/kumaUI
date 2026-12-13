@@ -87,7 +87,10 @@ mod tests {
     fn the_flag_reads_both_spellings() {
         assert!(is_version_flag("--version"));
         assert!(is_version_flag("-V"));
-        assert!(!is_version_flag("version"), "the bare word is the shell's own");
+        assert!(
+            !is_version_flag("version"),
+            "the bare word is the shell's own"
+        );
         assert!(!is_version_flag("--verbose"));
     }
 }

@@ -72,7 +72,10 @@ fn main() {
                 }
             })
             .detach();
-            log::info!("boot: session connected, {}ms", started.elapsed().as_millis());
+            log::info!(
+                "boot: session connected, {}ms",
+                started.elapsed().as_millis()
+            );
 
             let settings = cx.new(|_| Settings::load());
             settings.update(cx, |settings, cx| settings.refresh_theme(cx));
@@ -187,7 +190,7 @@ fn main() {
             cx.spawn(async move |cx| {
                 while let Ok(request) = bar_toggle_rx.recv().await {
                     log::info!("msg: {request:?}");
-                    let _ = cx.update(|cx| match request {
+                    cx.update(|cx| match request {
                         kuma_shell::msg::Request::Launcher => {
                             kuma_shell::panel::toggle_panel(
                                 kuma_shell::panel::PanelKind::Launcher,
@@ -277,12 +280,10 @@ fn main() {
                                                 app_name: "kuma-term".into(),
                                                 icon,
                                                 picture: None,
-                                                summary: title
-                                                    .unwrap_or_else(|| "Terminal".into()),
+                                                summary: title.unwrap_or_else(|| "Terminal".into()),
                                                 body,
                                                 actions: Vec::new(),
-                                                urgency:
-                                                    kuma_shell::notifications::Urgency::Normal,
+                                                urgency: kuma_shell::notifications::Urgency::Normal,
                                                 received_at,
                                                 expire_timeout: -1,
                                                 closed: false,
@@ -342,6 +343,10 @@ fn run_cli(args: &[String]) -> i32 {
     if action == "--version" || action == "-V" || action == "version" {
         println!("{}", kuma_shell::version_line());
         return 0;
+    }
+    // the lock screen's fingerprint helper, not for people (#216)
+    if action == kuma_shell::touch_check::HELPER_ARG {
+        return kuma_shell::touch_check::run_helper();
     }
     // accepts both `kuma-shell volume-up` and noctalia-compatible `kuma-shell msg volume-up`
     if action == "msg" {

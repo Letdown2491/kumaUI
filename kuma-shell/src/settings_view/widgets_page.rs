@@ -4,8 +4,8 @@
 use std::sync::Arc;
 
 use gpui::{
-    ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, FontWeight, Render, SharedString, Stateful,
-    Window, div, img, prelude::*, px, rgb, svg,
+    ClickEvent, Context, DragMoveEvent, Entity, FocusHandle, FontWeight, Render, SharedString,
+    Stateful, Window, div, img, prelude::*, px, rgb, svg,
 };
 use kuma_platform::design;
 
@@ -137,7 +137,11 @@ struct Choice {
 
 impl Choice {
     fn height(&self) -> f32 {
-        if self.note.is_some() { ADD_ROW_NOTED } else { ADD_ROW }
+        if self.note.is_some() {
+            ADD_ROW_NOTED
+        } else {
+            ADD_ROW
+        }
     }
 }
 
@@ -195,19 +199,23 @@ impl SettingsView {
             .collect();
         let sections = SECTIONS.map(|section| self.widget_section(section, cx));
         let top = self.widgets_page.top.clone();
-        let list = self.follow[Page::Widgets as usize].keep(div()
-            .id("widgets-list")
-            .size_full()
-            .flex()
-            .flex_col()
-            .gap(px(design::SPACE_MD))
-            .overflow_y_scroll()
-            .child(kit::card_note("Drag to reorder, or to move between sections."))
-            .children(sections)
-            .when(!pool.is_empty(), |el| {
-                el.child(kit::card_title("Available to install"))
-                    .children(pool.iter().map(|widget| self.pool_row(widget, cx)))
-            }));
+        let list = self.follow[Page::Widgets as usize].keep(
+            div()
+                .id("widgets-list")
+                .size_full()
+                .flex()
+                .flex_col()
+                .gap(px(design::SPACE_MD))
+                .overflow_y_scroll()
+                .child(kit::card_note(
+                    "Drag to reorder, or to move between sections.",
+                ))
+                .children(sections)
+                .when(!pool.is_empty(), |el| {
+                    el.child(kit::card_title("Available to install"))
+                        .children(pool.iter().map(|widget| self.pool_row(widget, cx)))
+                }),
+        );
         div()
             .id("page-widgets")
             .relative()
@@ -235,13 +243,22 @@ impl SettingsView {
         let widgets = self.settings.read(cx).widgets(section).to_vec();
         let count = widgets.len();
         let drop = self.widgets_page.drop.filter(|_| cx.has_active_drag());
-        let line = || div().w_full().h(px(3.)).rounded_full().bg(rgb(theme.accent));
+        let line = || {
+            div()
+                .w_full()
+                .h(px(3.))
+                .rounded_full()
+                .bg(rgb(theme.accent))
+        };
         let mut rows = Vec::new();
         for (index, widget) in widgets.into_iter().enumerate() {
             if drop == Some((section, index)) {
                 rows.push(line().into_any_element());
             }
-            rows.push(self.placed_row(section, index, widget, cx).into_any_element());
+            rows.push(
+                self.placed_row(section, index, widget, cx)
+                    .into_any_element(),
+            );
         }
         if drop == Some((section, count)) {
             rows.push(line().into_any_element());
@@ -273,7 +290,11 @@ impl SettingsView {
                 let focus = cx.focus_handle();
                 focus.focus(window, cx);
                 this.widgets_page.menu_focus = Some(focus);
-                let page = this.widgets_page.top.get().map_or(px(0.), |page| page.top());
+                let page = this
+                    .widgets_page
+                    .top
+                    .get()
+                    .map_or(px(0.), |page| page.top());
                 let click = f32::from(event.position().y - page);
                 this.widgets_page.adding = Some((section, click));
                 cx.notify();
@@ -293,7 +314,9 @@ impl SettingsView {
                     .child(add),
             )
             .children(rows)
-            .when(count == 0, |el| el.child(kit::card_note("Nothing here yet.")))
+            .when(count == 0, |el| {
+                el.child(kit::card_note("Nothing here yet."))
+            })
             // anywhere else in the section is its end. This hears the
             // move before the rows do, so a row under the pointer wins.
             // Every section hears every move, hence the bounds check
@@ -410,15 +433,21 @@ impl SettingsView {
             )
             .children(choices)
             .child(remove)
-            .on_drag(WidgetDrag { from: section, index }, move |_, _, _, cx| {
-                let _ = view.update(cx, |this, cx| {
-                    this.widgets_page.dragged = Some(kind.clone());
-                    cx.notify();
-                });
-                let (icon, label) = ghost.clone();
-                let ghost: Entity<Ghost> = cx.new(|_| Ghost { icon, label });
-                ghost
-            })
+            .on_drag(
+                WidgetDrag {
+                    from: section,
+                    index,
+                },
+                move |_, _, _, cx| {
+                    let _ = view.update(cx, |this, cx| {
+                        this.widgets_page.dragged = Some(kind.clone());
+                        cx.notify();
+                    });
+                    let (icon, label) = ghost.clone();
+                    let ghost: Entity<Ghost> = cx.new(|_| Ghost { icon, label });
+                    ghost
+                },
+            )
             .on_drag_move(
                 cx.listener(move |this, event: &DragMoveEvent<WidgetDrag>, _, cx| {
                     if event.bounds.contains(&event.event.position) {
@@ -443,76 +472,85 @@ impl SettingsView {
         let theme = crate::theme::current();
         let choices = self.choices(cx);
         let rows: f32 = choices.iter().map(Choice::height).sum();
-        let height = (rows.max(ADD_ROW) + 2. * design::SPACE_SM).min(ADD_MAX).min(page);
+        let height = (rows.max(ADD_ROW) + 2. * design::SPACE_SM)
+            .min(ADD_MAX)
+            .min(page);
         let empty = choices.is_empty();
-        let list = self.widgets_page.menu_follow.keep(div()
-            .id("add-menu")
-            .when_some(self.widgets_page.menu_focus.as_ref(), |el, focus| {
-                el.track_focus(focus)
-            })
-            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
-                // the list closes, and not the panel with it
-                if event.keystroke.key == "escape" {
-                    this.widgets_page.close_menu();
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .occlude()
-            .absolute()
-            .right_0()
-            .top(px(menu_top(click, height, page)))
-            .w(px(ADD_WIDTH))
-            .h(px(height))
-            .p(px(design::SPACE_SM))
-            .flex()
-            .flex_col()
-            .overflow_y_scroll()
-            .rounded(px(design::RADIUS_INNER))
-            .bg(rgb(theme.surface))
-            .shadow_lg()
-            .when(empty, |el| {
-                el.child(kit::card_note("Every widget is already on the bar."))
-            })
-            .children(choices.into_iter().map(|choice| {
-                let height = choice.height();
-                let Choice { widget, icon, label, note } = choice;
-                div()
-                    .id(SharedString::from(format!("choose-{}", widget.key())))
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(design::SPACE_MD))
-                    .h(px(height))
-                    .px(px(design::SPACE_MD))
-                    .rounded(px(design::RADIUS_CONTROL))
-                    .cursor_pointer()
-                    .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
-                    .child(icon.element())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_size(px(design::TEXT_BODY))
-                            .text_color(rgb(theme.text))
-                            .child(div().truncate().child(label))
-                            .children(note.map(|note| {
-                                div()
-                                    .text_size(px(design::TEXT_SMALL))
-                                    .text_color(rgb(theme.text_dim))
-                                    .truncate()
-                                    .child(note)
-                            })),
-                    )
-                    .key_stop()
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let widget = widget.clone();
-                        this.settings
-                            .update(cx, |settings, cx| settings.add(widget, section, cx));
+        let list = self.widgets_page.menu_follow.keep(
+            div()
+                .id("add-menu")
+                .when_some(self.widgets_page.menu_focus.as_ref(), |el, focus| {
+                    el.track_focus(focus)
+                })
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    // the list closes, and not the panel with it
+                    if event.keystroke.key == "escape" {
                         this.widgets_page.close_menu();
+                        cx.stop_propagation();
                         cx.notify();
-                    }))
-            })));
+                    }
+                }))
+                .occlude()
+                .absolute()
+                .right_0()
+                .top(px(menu_top(click, height, page)))
+                .w(px(ADD_WIDTH))
+                .h(px(height))
+                .p(px(design::SPACE_SM))
+                .flex()
+                .flex_col()
+                .overflow_y_scroll()
+                .rounded(px(design::RADIUS_INNER))
+                .bg(rgb(theme.surface))
+                .shadow_lg()
+                .when(empty, |el| {
+                    el.child(kit::card_note("Every widget is already on the bar."))
+                })
+                .children(choices.into_iter().map(|choice| {
+                    let height = choice.height();
+                    let Choice {
+                        widget,
+                        icon,
+                        label,
+                        note,
+                    } = choice;
+                    div()
+                        .id(SharedString::from(format!("choose-{}", widget.key())))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap(px(design::SPACE_MD))
+                        .h(px(height))
+                        .px(px(design::SPACE_MD))
+                        .rounded(px(design::RADIUS_CONTROL))
+                        .cursor_pointer()
+                        .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+                        .child(icon.element())
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(design::TEXT_BODY))
+                                .text_color(rgb(theme.text))
+                                .child(div().truncate().child(label))
+                                .children(note.map(|note| {
+                                    div()
+                                        .text_size(px(design::TEXT_SMALL))
+                                        .text_color(rgb(theme.text_dim))
+                                        .truncate()
+                                        .child(note)
+                                })),
+                        )
+                        .key_stop()
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let widget = widget.clone();
+                            this.settings
+                                .update(cx, |settings, cx| settings.add(widget, section, cx));
+                            this.widgets_page.close_menu();
+                            cx.notify();
+                        }))
+                })),
+        );
         div()
             .id("add-menu-page")
             .absolute()
@@ -554,9 +592,7 @@ impl SettingsView {
 /// rather than words.
 fn mode_label(kind: Option<WidgetKind>, mode: WidgetMode) -> &'static str {
     match (kind, mode) {
-        (Some(WidgetKind::System | WidgetKind::Status), WidgetMode::IconText) => {
-            "Icon and numbers"
-        }
+        (Some(WidgetKind::System | WidgetKind::Status), WidgetMode::IconText) => "Icon and numbers",
         (_, mode) => mode.label(),
     }
 }

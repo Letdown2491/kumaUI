@@ -38,8 +38,7 @@ pub(crate) struct NiriWindow {
 /// instead of freezing the table.
 pub(crate) fn windows() -> Result<Vec<NiriWindow>> {
     let payload = niri::request_with_timeout(&json!("Windows"), Duration::from_secs(2))?;
-    serde_json::from_value(payload["Windows"].clone())
-        .context("niri's Windows reply did not parse")
+    serde_json::from_value(payload["Windows"].clone()).context("niri's Windows reply did not parse")
 }
 
 #[cfg(test)]

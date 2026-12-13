@@ -2,13 +2,13 @@ use kuma_platform::design;
 use std::collections::HashMap;
 
 use gpui::{
-    Context, Entity, KeyDownEvent, ObjectFit, Pixels, Render, TextAlign, Window, div, img, prelude::*, px, rgb,
-    rgba,
+    Context, Entity, KeyDownEvent, ObjectFit, Pixels, Render, TextAlign, Window, div, img,
+    prelude::*, px, rgb, rgba,
 };
 
 use crate::controls::{self, TrackStash};
-use crate::keys::KeyTarget as _;
 use crate::imaging::IconImage;
+use crate::keys::KeyTarget as _;
 use crate::panel_kit as kit;
 use crate::sysmon::{Stream, SysMon};
 
@@ -142,7 +142,10 @@ impl SliderPanelView {
         let binary = stream.binary.to_lowercase();
         let name = stream.name.to_lowercase();
         let app = self.apps.iter().find(|app| {
-            app.exec.split_whitespace().next().map(|token| token.to_lowercase())
+            app.exec
+                .split_whitespace()
+                .next()
+                .map(|token| token.to_lowercase())
                 == Some(binary.clone())
                 || app.name.to_lowercase() == binary
                 || app.name.to_lowercase() == name
@@ -178,8 +181,9 @@ impl SliderPanelView {
             return;
         };
         let id = *id;
-        self.sysmon
-            .update(cx, |sysmon, cx| sysmon.request_set_stream_volume(id, percent, cx));
+        self.sysmon.update(cx, |sysmon, cx| {
+            sysmon.request_set_stream_volume(id, percent, cx)
+        });
     }
 
     /// A DDC row's drag: same shape again, the request naming the
@@ -310,234 +314,228 @@ impl Render for SliderPanelView {
         // panels ride their own queue, so a slow monitor never
         // stands between a volume press and its write.
         let ddc = sysmon.ddc.clone();
-        let content = content.when(
-            kind == SliderKind::Brightness && !ddc.is_empty(),
-            |el| {
-                el.child(div().mt_1().h(px(1.)).w_full().bg(rgba(crate::theme::current().divider_soft)))
-                    .children(ddc.iter().map(|panel| {
-                        let stash = controls::track_stash();
-                        let display = panel.display;
+        let content = content.when(kind == SliderKind::Brightness && !ddc.is_empty(), |el| {
+            el.child(
+                div()
+                    .mt_1()
+                    .h(px(1.))
+                    .w_full()
+                    .bg(rgba(crate::theme::current().divider_soft)),
+            )
+            .children(ddc.iter().map(|panel| {
+                let stash = controls::track_stash();
+                let display = panel.display;
+                div()
+                    .id(gpui::SharedString::from(format!("ddc-{display}")))
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .py_1()
+                    .child(
                         div()
-                            .id(gpui::SharedString::from(format!("ddc-{display}")))
+                            .id(gpui::SharedString::from(format!("ddc-slider-{display}")))
                             .flex()
-                            .flex_col()
-                            .gap_1()
-                            .py_1()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                gpui::svg()
+                                    .path("icons/brightness.svg")
+                                    .size(px(16.))
+                                    .text_color(rgb(crate::theme::current().text)),
+                            )
                             .child(
                                 div()
-                                    .id(gpui::SharedString::from(format!("ddc-slider-{display}")))
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        gpui::svg()
-                                            .path("icons/brightness.svg")
-                                            .size(px(16.))
-                                            .text_color(rgb(crate::theme::current().text)),
-                                    )
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(design::TEXT_BODY))
+                                    .text_color(rgb(crate::theme::current().text))
+                                    .truncate()
+                                    .child(panel.model.clone()),
+                            )
+                            .when_some(panel.percent, |el, percent| {
+                                el.child(controls::slider_track(percent, stash.clone()))
                                     .child(
                                         div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .text_size(px(design::TEXT_BODY))
-                                            .text_color(rgb(crate::theme::current().text))
-                                            .truncate()
-                                            .child(panel.model.clone()),
+                                            .w(px(32.))
+                                            .text_size(px(design::TEXT_SMALL))
+                                            .text_color(rgb(crate::theme::current().text_dim))
+                                            .text_align(TextAlign::Right)
+                                            .child(format!("{percent}%")),
                                     )
-                                    .when_some(panel.percent, |el, percent| {
-                                        el.child(controls::slider_track(
-                                            percent,
-                                            stash.clone(),
-                                        ))
-                                        .child(
-                                            div()
-                                                .w(px(32.))
-                                                .text_size(px(design::TEXT_SMALL))
-                                                .text_color(rgb(
-                                                    crate::theme::current().text_dim,
-                                                ))
-                                                .text_align(TextAlign::Right)
-                                                .child(format!("{percent}%")),
-                                        )
-                                    })
-                                    .when_some(panel.percent, |el, percent| {
-                                        el.key_stop()
-                                            .on_key_down(cx.listener(
-                                                move |this, event: &KeyDownEvent, _, cx| {
-                                                    let Some(percent) = nudged(percent, event) else {
-                                                        return;
-                                                    };
-                                                    cx.stop_propagation();
-                                                    this.sysmon.update(cx, |sysmon, cx| {
-                                                        sysmon.request_set_ddc_brightness(display, percent, cx)
-                                                    });
-                                                },
-                                            ))
-                                    })
-                                    .when_none(&panel.percent, |el| {
-                                        el.child(
-                                            div()
-                                                .text_size(px(design::TEXT_SMALL))
-                                                .text_color(rgb(
-                                                    crate::theme::current().text_dim,
-                                                ))
-                                                .child("no reading"),
-                                        )
-                                    })
-                                    .on_mouse_down(
-                                        gpui::MouseButton::Left,
-                                        cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                            this.ddc_drag = Some((display, stash.clone()));
-                                            if let Some(percent) = stash.get().and_then(|bounds| {
-                                                controls::value_at(event.position.x, bounds)
-                                            }) {
-                                                this.sysmon.update(cx, |sysmon, cx| {
-                                                    sysmon.request_set_ddc_brightness(
-                                                        display, percent, cx,
-                                                    )
-                                                });
-                                            }
-                                        }),
-                                    ),
-                            )
-                            .when_some(panel.error.clone(), |el, error| {
+                            })
+                            .when_some(panel.percent, |el, percent| {
+                                el.key_stop().on_key_down(cx.listener(
+                                    move |this, event: &KeyDownEvent, _, cx| {
+                                        let Some(percent) = nudged(percent, event) else {
+                                            return;
+                                        };
+                                        cx.stop_propagation();
+                                        this.sysmon.update(cx, |sysmon, cx| {
+                                            sysmon.request_set_ddc_brightness(display, percent, cx)
+                                        });
+                                    },
+                                ))
+                            })
+                            .when_none(&panel.percent, |el| {
                                 el.child(
                                     div()
                                         .text_size(px(design::TEXT_SMALL))
-                                        .text_color(rgb(crate::theme::URGENT))
-                                        .child(error),
+                                        .text_color(rgb(crate::theme::current().text_dim))
+                                        .child("no reading"),
                                 )
                             })
-                    }))
-            },
-        );
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                    this.ddc_drag = Some((display, stash.clone()));
+                                    if let Some(percent) = stash.get().and_then(|bounds| {
+                                        controls::value_at(event.position.x, bounds)
+                                    }) {
+                                        this.sysmon.update(cx, |sysmon, cx| {
+                                            sysmon.request_set_ddc_brightness(display, percent, cx)
+                                        });
+                                    }
+                                }),
+                            ),
+                    )
+                    .when_some(panel.error.clone(), |el, error| {
+                        el.child(
+                            div()
+                                .text_size(px(design::TEXT_SMALL))
+                                .text_color(rgb(crate::theme::URGENT))
+                                .child(error),
+                        )
+                    })
+            }))
+        });
 
         // the per-app rows: one per playback stream, under a divider.
         // The scan rides only while the panel is open, so this reads
         // whatever the last poll caught.
         let content = content.when(kind == SliderKind::Volume, |el| {
             let streams = sysmon.streams.clone();
-            el.child(div().mt_1().h(px(1.)).w_full().bg(rgba(crate::theme::current().divider_soft)))
-                .children(if streams.is_empty() {
-                    vec![div()
+            el.child(
+                div()
+                    .mt_1()
+                    .h(px(1.))
+                    .w_full()
+                    .bg(rgba(crate::theme::current().divider_soft)),
+            )
+            .children(if streams.is_empty() {
+                vec![
+                    div()
                         .id("no-streams")
                         .py_1()
                         .text_size(px(design::TEXT_SMALL))
                         .text_color(rgb(crate::theme::current().text_dim))
-                        .child("No apps playing")]
-                } else {
-                    streams
-                        .iter()
-                        .map(|stream| {
-                            let stash = controls::track_stash();
-                            let id = stream.id;
-                            let stream_percent = stream.percent;
-                            let icon = self.stream_icon(stream);
-                            let label = if stream.name.is_empty()
-                                || stream.name == stream.binary
-                            {
-                                stream.binary.clone()
-                            } else {
-                                format!("{} ({})", stream.name, stream.binary)
-                            };
-                            div()
-                                .id(gpui::SharedString::from(format!("stream-{id}")))
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .py_1()
-                                .child(
-                                    div()
-                                        .size(px(18.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .overflow_hidden()
-                                        .when_some(icon.clone(), |el, icon| match icon {
-                                            IconImage::Raster(raster) => el.child(
-                                                img(gpui::ImageSource::Render(raster))
-                                                    .object_fit(ObjectFit::Cover)
-                                                    .size_full(),
-                                            ),
-                                            IconImage::Svg(bytes) => el.child(
-                                                gpui::svg()
-                                                    .data(&bytes)
-                                                    .size(px(16.))
-                                                    .text_color(rgb(crate::theme::current().text)),
-                                            ),
-                                        })
-                                        .when_none(&icon, |el| {
-                                            el.child(
-                                                gpui::svg()
-                                                    .path("icons/volume.svg")
-                                                    .size(px(14.))
-                                                    .text_color(rgb(crate::theme::current().text_dim)),
-                                            )
-                                        }),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_size(px(design::TEXT_BODY))
-                                        .text_color(rgb(crate::theme::current().text))
-                                        .truncate()
-                                        .child(label),
-                                )
-                                .child(controls::slider_track(stream.percent, stash.clone()))
-                                .child(
-                                    div()
-                                        .w(px(32.))
-                                        .text_size(px(design::TEXT_SMALL))
-                                        .text_color(rgb(crate::theme::current().text_dim))
-                                        .text_align(TextAlign::Right)
-                                        .child(format!("{}%", stream.percent)),
-                                )
-                                .child(kit::icon_button(
-                                    gpui::SharedString::from(format!("stream-mute-{id}")),
-                                    if stream.muted {
-                                        "icons/x.svg"
-                                    } else {
-                                        "icons/volume.svg"
-                                    },
-                                    kit::ButtonVariant::Ghost,
-                                    cx.listener(move |this, _, _, cx| {
-                                        this.sysmon.update(cx, |sysmon, cx| {
-                                            sysmon.request_stream_mute_toggle(id, cx)
-                                        });
+                        .child("No apps playing"),
+                ]
+            } else {
+                streams
+                    .iter()
+                    .map(|stream| {
+                        let stash = controls::track_stash();
+                        let id = stream.id;
+                        let stream_percent = stream.percent;
+                        let icon = self.stream_icon(stream);
+                        let label = if stream.name.is_empty() || stream.name == stream.binary {
+                            stream.binary.clone()
+                        } else {
+                            format!("{} ({})", stream.name, stream.binary)
+                        };
+                        div()
+                            .id(gpui::SharedString::from(format!("stream-{id}")))
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .py_1()
+                            .child(
+                                div()
+                                    .size(px(18.))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .overflow_hidden()
+                                    .when_some(icon.clone(), |el, icon| match icon {
+                                        IconImage::Raster(raster) => el.child(
+                                            img(gpui::ImageSource::Render(raster))
+                                                .object_fit(ObjectFit::Cover)
+                                                .size_full(),
+                                        ),
+                                        IconImage::Svg(bytes) => el.child(
+                                            gpui::svg()
+                                                .data(&bytes)
+                                                .size(px(16.))
+                                                .text_color(rgb(crate::theme::current().text)),
+                                        ),
+                                    })
+                                    .when_none(&icon, |el| {
+                                        el.child(
+                                            gpui::svg()
+                                                .path("icons/volume.svg")
+                                                .size(px(14.))
+                                                .text_color(rgb(crate::theme::current().text_dim)),
+                                        )
                                     }),
-                                ))
-                                .key_stop()
-                                .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
-                                    let Some(percent) = nudged(stream_percent, event) else {
-                                        return;
-                                    };
-                                    cx.stop_propagation();
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_size(px(design::TEXT_BODY))
+                                    .text_color(rgb(crate::theme::current().text))
+                                    .truncate()
+                                    .child(label),
+                            )
+                            .child(controls::slider_track(stream.percent, stash.clone()))
+                            .child(
+                                div()
+                                    .w(px(32.))
+                                    .text_size(px(design::TEXT_SMALL))
+                                    .text_color(rgb(crate::theme::current().text_dim))
+                                    .text_align(TextAlign::Right)
+                                    .child(format!("{}%", stream.percent)),
+                            )
+                            .child(kit::icon_button(
+                                gpui::SharedString::from(format!("stream-mute-{id}")),
+                                if stream.muted {
+                                    "icons/x.svg"
+                                } else {
+                                    "icons/volume.svg"
+                                },
+                                kit::ButtonVariant::Ghost,
+                                cx.listener(move |this, _, _, cx| {
                                     this.sysmon.update(cx, |sysmon, cx| {
-                                        sysmon.request_set_stream_volume(id, percent, cx)
+                                        sysmon.request_stream_mute_toggle(id, cx)
                                     });
-                                }))
-                                .on_mouse_down(
-                                    gpui::MouseButton::Left,
-                                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
-                                        this.stream_drag = Some((id, stash.clone()));
-                                        if let Some(percent) = stash
-                                            .get()
-                                            .and_then(|bounds| {
-                                                controls::value_at(event.position.x, bounds)
-                                            })
-                                        {
-                                            this.sysmon.update(cx, |sysmon, cx| {
-                                                sysmon.request_set_stream_volume(
-                                                    id, percent, cx,
-                                                )
-                                            });
-                                        }
-                                    }),
-                                )
-                        })
-                        .collect::<Vec<_>>()
-                })
+                                }),
+                            ))
+                            .key_stop()
+                            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                                let Some(percent) = nudged(stream_percent, event) else {
+                                    return;
+                                };
+                                cx.stop_propagation();
+                                this.sysmon.update(cx, |sysmon, cx| {
+                                    sysmon.request_set_stream_volume(id, percent, cx)
+                                });
+                            }))
+                            .on_mouse_down(
+                                gpui::MouseButton::Left,
+                                cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                                    this.stream_drag = Some((id, stash.clone()));
+                                    if let Some(percent) = stash.get().and_then(|bounds| {
+                                        controls::value_at(event.position.x, bounds)
+                                    }) {
+                                        this.sysmon.update(cx, |sysmon, cx| {
+                                            sysmon.request_set_stream_volume(id, percent, cx)
+                                        });
+                                    }
+                                }),
+                            )
+                    })
+                    .collect::<Vec<_>>()
+            })
         });
 
         crate::panel::measured_chrome(

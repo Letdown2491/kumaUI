@@ -400,9 +400,9 @@ pub fn run(state: &Entity<NostrState>, cx: &mut App) {
                 .background_spawn(async { fetch_cli(Field::Prompts) })
                 .await;
             let alive = state.update(cx, |state, cx| {
-                match doc.as_ref()
-                    .and_then(|doc| serde_json::from_value::<Vec<Prompt>>(doc["prompts"].clone()).ok())
-                {
+                match doc.as_ref().and_then(|doc| {
+                    serde_json::from_value::<Vec<Prompt>>(doc["prompts"].clone()).ok()
+                }) {
                     Some(items) => {
                         misses = 0;
                         state.asks_now(items.len(), cx);
@@ -660,9 +660,21 @@ mod tests {
     #[test]
     fn the_ask_note_follows_the_queue() {
         assert_eq!(ask_note_change(0, 1), AskNote::Raise);
-        assert_eq!(ask_note_change(1, 2), AskNote::Raise, "a second ask updates the same note");
-        assert_eq!(ask_note_change(3, 2), AskNote::Revise, "one answered, two still wait");
-        assert_eq!(ask_note_change(2, 0), AskNote::Withdraw, "every ask answered clears the bell");
+        assert_eq!(
+            ask_note_change(1, 2),
+            AskNote::Raise,
+            "a second ask updates the same note"
+        );
+        assert_eq!(
+            ask_note_change(3, 2),
+            AskNote::Revise,
+            "one answered, two still wait"
+        );
+        assert_eq!(
+            ask_note_change(2, 0),
+            AskNote::Withdraw,
+            "every ask answered clears the bell"
+        );
         assert_eq!(ask_note_change(2, 2), AskNote::Keep);
         assert_eq!(ask_note_change(0, 0), AskNote::Keep);
     }

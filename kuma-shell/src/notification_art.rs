@@ -81,16 +81,16 @@ impl Source {
             Source::File(path) => {
                 let system = ["/usr", "/opt", "/app", "/var/lib/flatpak", "/nix"];
                 !system.iter().any(|dir| path.starts_with(dir))
-                    && !imaging::icon_roots().iter().any(|root| path.starts_with(root))
+                    && !imaging::icon_roots()
+                        .iter()
+                        .any(|root| path.starts_with(root))
             }
         }
     }
 
     fn load(&self, size: u32) -> Option<IconImage> {
         match self {
-            Source::Name(name) => {
-                imaging::resolve(name, size).map(|icon| icon.clone_shared())
-            }
+            Source::Name(name) => imaging::resolve(name, size).map(|icon| icon.clone_shared()),
             Source::File(path) if !media_art::is_readable(path) => None,
             Source::File(path) if !self.is_picture() => {
                 imaging::resolve(&path.to_string_lossy(), size).map(|icon| icon.clone_shared())
@@ -98,8 +98,9 @@ impl Source {
             Source::File(path) if path.extension().is_some_and(|ext| ext == "svg") => {
                 imaging::decode_icon_sized(path, size)
             }
-            Source::File(path) => media_art::load_file(path, size)
-                .map(|image| IconImage::Raster(image.into())),
+            Source::File(path) => {
+                media_art::load_file(path, size).map(|image| IconImage::Raster(image.into()))
+            }
         }
     }
 }
@@ -114,7 +115,9 @@ struct Art {
 /// The app the client says it is. An empty name would match every entry
 /// without a window class.
 fn find<'a>(apps: &'a [AppEntry], id: &str) -> Option<&'a AppEntry> {
-    (!id.is_empty()).then(|| dock::match_app(apps, id)).flatten()
+    (!id.is_empty())
+        .then(|| dock::match_app(apps, id))
+        .flatten()
 }
 
 fn sort_out(sent: &Sent, apps: &[AppEntry]) -> Art {
@@ -135,7 +138,9 @@ fn sort_out(sent: &Sent, apps: &[AppEntry]) -> Art {
         Some(image) if image.is_picture() => (None, Some(image)),
         image => (image, None),
     };
-    let picture = picture.or(icon_picture).filter(|picture| icon.as_ref() != Some(picture));
+    let picture = picture
+        .or(icon_picture)
+        .filter(|picture| icon.as_ref() != Some(picture));
     let icons = [
         // it names the app itself. The icon it sent may be for a status
         own(by_entry),
@@ -144,7 +149,10 @@ fn sort_out(sent: &Sent, apps: &[AppEntry]) -> Art {
         image_icon,
         Source::parse(&sent.entry),
     ];
-    Art { icons: icons.into_iter().flatten().collect(), picture }
+    Art {
+        icons: icons.into_iter().flatten().collect(),
+        picture,
+    }
 }
 
 /// The installed apps, as far as matching one needs.
@@ -153,7 +161,10 @@ struct Apps {
     scanned: Option<Instant>,
 }
 
-static APPS: Mutex<Apps> = Mutex::new(Apps { list: Vec::new(), scanned: None });
+static APPS: Mutex<Apps> = Mutex::new(Apps {
+    list: Vec::new(),
+    scanned: None,
+});
 
 impl Apps {
     fn refresh(&mut self, sent: &Sent, now: Instant, scan: impl Fn() -> Vec<AppEntry>) {
@@ -189,12 +200,19 @@ fn scan() -> Vec<AppEntry> {
 /// decodes images.
 pub fn load(sent: &Sent) -> (Option<IconImage>, Option<IconImage>) {
     let art = {
-        let mut apps = APPS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut apps = APPS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         apps.refresh(sent, Instant::now(), scan);
         sort_out(sent, &apps.list)
     };
-    let icon = art.icons.iter().find_map(|icon| icon.load(ICON_SIZE as u32 * 2));
-    let picture = art.picture.and_then(|picture| picture.load(PICTURE_SIZE as u32 * 2));
+    let icon = art
+        .icons
+        .iter()
+        .find_map(|icon| icon.load(ICON_SIZE as u32 * 2));
+    let picture = art
+        .picture
+        .and_then(|picture| picture.load(PICTURE_SIZE as u32 * 2));
     (icon, picture)
 }
 
@@ -208,20 +226,28 @@ mod tests {
     use super::*;
 
     fn apps() -> Vec<AppEntry> {
-        [("org.example.Chat", "Chat", "chat-icon"), ("mail", "Mail", "/opt/mail/mail.png")]
-            .map(|(id, name, icon)| AppEntry {
-                id: id.into(),
-                name: name.into(),
-                icon: icon.into(),
-                ..Default::default()
-            })
-            .to_vec()
+        [
+            ("org.example.Chat", "Chat", "chat-icon"),
+            ("mail", "Mail", "/opt/mail/mail.png"),
+        ]
+        .map(|(id, name, icon)| AppEntry {
+            id: id.into(),
+            name: name.into(),
+            icon: icon.into(),
+            ..Default::default()
+        })
+        .to_vec()
     }
 
     fn sent(app_name: &str, app_icon: &str, hints: &[(&str, &str)]) -> Sent {
         let hints = hints
             .iter()
-            .map(|(key, value)| (key.to_string(), OwnedValue::from(Str::from(value.to_string()))))
+            .map(|(key, value)| {
+                (
+                    key.to_string(),
+                    OwnedValue::from(Str::from(value.to_string())),
+                )
+            })
             .collect();
         Sent::new(app_name, app_icon, &hints)
     }
@@ -237,7 +263,11 @@ mod tests {
     #[test]
     fn the_senders_own_icon_comes_first() {
         let art = sort_out(
-            &sent("whatever", "new-message", &[("desktop-entry", "org.example.Chat.desktop")]),
+            &sent(
+                "whatever",
+                "new-message",
+                &[("desktop-entry", "org.example.Chat.desktop")],
+            ),
             &apps(),
         );
         assert_eq!(art.icons[..2], [name("chat-icon"), name("new-message")]);
@@ -251,7 +281,10 @@ mod tests {
         assert_eq!(art.icons, [name("hidden.app")]);
         // nothing to go on, so the bell. No name is not a match
         assert_eq!(sort_out(&sent("", "", &[]), &apps()), Art::default());
-        assert_eq!(sort_out(&sent("backup-script", "", &[]), &apps()), Art::default());
+        assert_eq!(
+            sort_out(&sent("backup-script", "", &[]), &apps()),
+            Art::default()
+        );
     }
 
     #[test]
@@ -273,25 +306,46 @@ mod tests {
         let same = [("image-path", "/tmp/done.png")];
         for hints in [&same[..], &[]] {
             let art = sort_out(&sent("backup-script", "/tmp/done.png", hints), &apps());
-            assert_eq!(art, Art { icons: vec![file("/tmp/done.png")], picture: None });
+            assert_eq!(
+                art,
+                Art {
+                    icons: vec![file("/tmp/done.png")],
+                    picture: None
+                }
+            );
         }
     }
 
     #[test]
     fn installed_files_and_theme_names_are_icons() {
         let installed = "/usr/share/chat/logo.png";
-        let art = sort_out(&sent("Chat", installed, &[("image-path", installed)]), &apps());
+        let art = sort_out(
+            &sent("Chat", installed, &[("image-path", installed)]),
+            &apps(),
+        );
         assert_eq!(art.picture, None);
         assert_eq!(art.icons[0], file(installed));
         let art = sort_out(&sent("x", "", &[("image-path", "dialog-warning")]), &apps());
-        assert_eq!(art, Art { icons: vec![name("dialog-warning")], picture: None });
+        assert_eq!(
+            art,
+            Art {
+                icons: vec![name("dialog-warning")],
+                picture: None
+            }
+        );
     }
 
     #[test]
     fn nothing_is_fetched_from_the_web() {
         let web = "https://example.com/a.png";
         let art = sort_out(&sent("Chat", web, &[("image-path", web)]), &apps());
-        assert_eq!(art, Art { icons: vec![name("chat-icon")], picture: None });
+        assert_eq!(
+            art,
+            Art {
+                icons: vec![name("chat-icon")],
+                picture: None
+            }
+        );
     }
 
     #[test]
@@ -303,16 +357,17 @@ mod tests {
 
     #[test]
     fn a_reused_file_name_shows_the_new_picture() {
-        let path = |ext: &str| {
-            std::env::temp_dir().join(format!("kuma-art-{}.{ext}", std::process::id()))
-        };
+        let path =
+            |ext: &str| std::env::temp_dir().join(format!("kuma-art-{}.{ext}", std::process::id()));
         let pixels = |path: &PathBuf| match Source::File(path.clone()).load(80) {
             Some(IconImage::Raster(image)) => image.as_bytes(0).unwrap().to_vec(),
             _ => panic!("not a picture"),
         };
         let png = path("png");
         let draw = |red: u8| {
-            image::RgbaImage::from_pixel(10, 10, image::Rgba([red, 0, 0, 255])).save(&png).unwrap();
+            image::RgbaImage::from_pixel(10, 10, image::Rgba([red, 0, 0, 255]))
+                .save(&png)
+                .unwrap();
             pixels(&png)
         };
         assert_ne!(draw(0), draw(255));
@@ -337,7 +392,10 @@ mod tests {
             scans.set(scans.get() + 1);
             apps()
         };
-        let mut known = Apps { list: Vec::new(), scanned: None };
+        let mut known = Apps {
+            list: Vec::new(),
+            scanned: None,
+        };
         let start = Instant::now();
         let (script, chat) = (sent("script", "", &[]), sent("Chat", "", &[]));
         known.refresh(&script, start, scan);
