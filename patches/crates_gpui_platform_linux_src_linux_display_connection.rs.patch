@@ -1,6 +1,6 @@
---- a/vendor/zed/crates/gpui_linux/src/linux/display_connection.rs
-+++ b/vendor/zed/crates/gpui_linux/src/linux/display_connection.rs
-@@ -146,6 +146,26 @@
+--- a/vendor/gpui/crates/gpui_platform_linux/src/linux/display_connection.rs
++++ b/vendor/gpui/crates/gpui_platform_linux/src/linux/display_connection.rs
+@@ -146,6 +146,26 @@ impl DisplayConnection {
          )
      }
  

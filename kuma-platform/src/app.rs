@@ -59,7 +59,7 @@ pub fn main_window<T: Render + 'static>(
     build: impl FnOnce(&mut gpui::Window, &mut gpui::Context<T>) -> T,
 ) -> Option<WindowHandle<T>> {
     let bounds = gpui::Bounds::centered(None, gpui::size(gpui::px(width), gpui::px(height)), cx);
-    let handle = match cx.open_window(
+    let handle = match cx.open_window_sync(
         gpui::WindowOptions {
             window_bounds: Some(gpui::WindowBounds::Windowed(bounds)),
             app_id: Some(app_id.into()),

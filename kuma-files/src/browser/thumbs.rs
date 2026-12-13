@@ -392,7 +392,7 @@ mod tests {
             paths.push(path);
         }
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -447,7 +447,7 @@ mod tests {
         let path = lab.dir.join("broken.png");
         fs::write(&path, "not a picture").unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -514,7 +514,7 @@ mod tests {
         let cache = std::env::temp_dir().join(format!("kuma-thumb-cache-{}", std::process::id()));
         let _ = fs::remove_dir_all(&cache);
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -585,7 +585,7 @@ mod tests {
         fs::write(&path, &png).unwrap();
         let stamp = stamp_of(&path);
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -649,7 +649,7 @@ mod tests {
         fs::copy("tests/fixtures/sample.mp4", lab.dir.join("a.mp4")).unwrap();
         fs::copy("tests/fixtures/sample.mp4", lab.dir.join("b.mp4")).unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);

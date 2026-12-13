@@ -702,7 +702,7 @@ impl NotificationState {
                 (bar.position, bar.bar_edge)
             })
             .unwrap_or((crate::settings::BarPosition::default(), 0.));
-        match cx.open_window(
+        match cx.open_window_sync(
             crate::notifications_view::toast_window_options(edge + 8., position),
             |_, cx| {
                 cx.new(|cx| {

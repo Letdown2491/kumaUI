@@ -251,7 +251,7 @@ pub fn ensure(cx: &mut App) {
 
     for (name, display_id) in missing_walls {
         let settings = SurfaceHost::deps(cx).settings;
-        match cx.open_window(wallpaper_options(display_id), |_, cx| {
+        match cx.open_window_sync(wallpaper_options(display_id), |_, cx| {
             cx.new(|cx| crate::wallpaper::WallpaperView::new(settings, cx))
         }) {
             Ok(handle) => {
@@ -278,7 +278,7 @@ pub fn ensure(cx: &mut App) {
             lock: _,
         } = SurfaceHost::deps(cx);
         let config: BarConfig = settings.read(cx).bar.clone();
-        match cx.open_window(bar_window_options(&config, display_id), |_, cx| {
+        match cx.open_window_sync(bar_window_options(&config, display_id), |_, cx| {
             cx.new(|cx| {
                 ShellBar::new(
                     name.clone(),

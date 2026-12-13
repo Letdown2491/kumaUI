@@ -398,7 +398,7 @@ impl DockHost {
             log::info!("dock: opening window on {name} at {:?}", shape.position);
             let niri = niri.clone();
             let settings = settings.clone();
-            match cx.open_window(dock_window_options(shape, display_id), |_, cx| {
+            match cx.open_window_sync(dock_window_options(shape, display_id), |_, cx| {
                 cx.new(|cx| DockView::new(name.clone(), niri, settings, shape, cx))
             }) {
                 Ok(handle) => {

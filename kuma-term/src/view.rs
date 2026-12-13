@@ -4590,7 +4590,7 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 300") };
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
@@ -4701,7 +4701,7 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 300") };
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
@@ -4813,7 +4813,7 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 300") };
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
@@ -4877,7 +4877,7 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 300") };
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
@@ -5011,7 +5011,7 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 300") };
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
@@ -5151,7 +5151,7 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 300") };
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
@@ -5186,7 +5186,7 @@ mod tests {
         // every tab rings a second after it starts
         unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 1; printf '\\a'; sleep 300") };
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
@@ -5323,7 +5323,7 @@ mod tests {
             .unwrap_or_else(|p| p.into_inner());
         unsafe { std::env::set_var("KUMA_TERM_COMMAND", "exec bash --norc --noprofile -i") };
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));

@@ -1,6 +1,6 @@
---- a/vendor/zed/crates/gpui_wgpu/src/wgpu_context.rs
-+++ b/vendor/zed/crates/gpui_wgpu/src/wgpu_context.rs
-@@ -136,7 +136,7 @@
+--- a/vendor/gpui/crates/gpui_renderer_wgpu/src/wgpu_context.rs
++++ b/vendor/gpui/crates/gpui_renderer_wgpu/src/wgpu_context.rs
+@@ -136,7 +136,7 @@ impl WgpuContext {
          config: &WgpuSurfaceConfig,
          compositor_gpu: Option<CompositorGpuHint>,
      ) -> anyhow::Result<Self> {
@@ -9,7 +9,7 @@
      }
  
      #[cfg(not(target_family = "wasm"))]
-@@ -146,7 +146,24 @@
+@@ -146,7 +146,24 @@ impl WgpuContext {
          config: &WgpuSurfaceConfig,
          compositor_gpu: Option<CompositorGpuHint>,
      ) -> anyhow::Result<Self> {
@@ -35,7 +35,7 @@
      }
  
      #[cfg(not(target_family = "wasm"))]
-@@ -156,6 +173,7 @@
+@@ -156,6 +173,7 @@ impl WgpuContext {
          config: &WgpuSurfaceConfig,
          compositor_gpu: Option<CompositorGpuHint>,
          reject_software: bool,
@@ -43,7 +43,7 @@
      ) -> anyhow::Result<Self> {
          let device_id_filter = Self::device_id_filter();
  
-@@ -169,6 +187,7 @@
+@@ -169,6 +187,7 @@ impl WgpuContext {
                  config,
                  compositor_gpu.as_ref(),
                  reject_software,
@@ -51,7 +51,7 @@
              ))?;
  
          Ok(Self::from_native_adapter_and_device(
-@@ -484,8 +503,24 @@
+@@ -490,8 +509,24 @@ impl WgpuContext {
  
      #[cfg(not(target_family = "wasm"))]
      pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> wgpu::Instance {
@@ -77,7 +77,7 @@
              flags: wgpu::InstanceFlags::default(),
              backend_options: wgpu::BackendOptions::default(),
              memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
-@@ -521,6 +556,7 @@
+@@ -527,6 +562,7 @@ impl WgpuContext {
          config: &WgpuSurfaceConfig,
          compositor_gpu: Option<&CompositorGpuHint>,
          reject_software: bool,
@@ -85,7 +85,7 @@
      ) -> anyhow::Result<(
          wgpu::Adapter,
          wgpu::Device,
-@@ -558,6 +594,17 @@
+@@ -564,6 +600,17 @@ impl WgpuContext {
          for adapter in adapters {
              let info = adapter.get_info();
  

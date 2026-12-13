@@ -547,7 +547,7 @@ mod tests {
     fn one_undo_reverses_a_whole_operation() {
         let lab = Lab::new("history-undo");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -583,7 +583,7 @@ mod tests {
     fn old_steps_expire_past_the_bound() {
         let lab = Lab::new("history-expire");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);

@@ -343,7 +343,7 @@ mod tests {
         fs::create_dir_all(lab.dir.join("Downloads")).unwrap();
         fs::write(lab.dir.join("notes.txt"), "x").unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);

@@ -59,7 +59,7 @@ fn main() {
         let state = cx.new(GreeterState::new);
         // a failed window must not panic: greetd holds the VT and the
         // service decides whether to retry; exiting nonzero is honest
-        match cx.open_window(window_options(), |window, cx| {
+        match cx.open_window_sync(window_options(), |window, cx| {
             cx.new(|cx| GreeterView::new(state, window, cx))
         }) {
             Ok(_) => {}

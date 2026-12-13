@@ -22,7 +22,7 @@ zbus = { version = "5", default-features = false, features = ["async-io", "block
 [dev-dependencies]
 # view-level tests drive the real gpui event loop
 gpui = { workspace = true, features = ["test-support"] }
-gpui_wgpu = { workspace = true }
+gpui_renderer_wgpu = { workspace = true }
 
 [lints]
 workspace = true

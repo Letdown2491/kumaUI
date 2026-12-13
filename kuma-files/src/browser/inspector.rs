@@ -726,7 +726,7 @@ mod tests {
         // inject the named state and assert the pane says so
         fs::write(lab.dir.join("clip.mp4"), b"not a video").unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -757,7 +757,7 @@ mod tests {
         // the committed fixture decodes in-process: no CLI, no GPU
         fs::copy("tests/fixtures/sample.mp4", lab.dir.join("clip.mp4")).unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -817,7 +817,7 @@ mod tests {
         // a second, corrupt epub: decode lands empty, no thumb
         fs::write(lab.dir.join("bad.epub"), b"not a zip").unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -842,7 +842,7 @@ mod tests {
         // the spent kick keeps the misses from respawning
         fs::write(lab.dir.join("clip.mp4"), b"not a video").unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -879,7 +879,7 @@ mod tests {
         let lab = Lab::new("details-video-len");
         fs::write(lab.dir.join("clip.mp4"), b"not a video").unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -919,7 +919,7 @@ mod tests {
         fs::write(lab.dir.join("tone.wav"), wav).unwrap();
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);

@@ -97,7 +97,7 @@ pub fn run(lock: &Entity<LockState>, cx: &mut App) {
                     // reads the state (see open_lock_surfaces)
                     let wants_window = state.update(cx, |state, cx| state.begin(request, cx));
                     if wants_window {
-                        let handle = cx.open_window(prompt_window_options(), |window, cx| {
+                        let handle = cx.open_window_sync(prompt_window_options(), |window, cx| {
                             cx.new(|cx| PromptView::new(state.clone(), window, cx))
                         });
                         state.update(cx, |state, _| state.window = handle.ok());

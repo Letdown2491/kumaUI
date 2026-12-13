@@ -59,7 +59,7 @@ video = ["dep:ffmpeg-sys-next"]
 # only test builds pull this in; the release binary stays lean
 gpui = { workspace = true, features = ["test-support"] }
 # real font shaping so text-driven hitboxes have real bounds in tests
-gpui_wgpu = { workspace = true }
+gpui_renderer_wgpu = { workspace = true }
 
 [lints]
 workspace = true

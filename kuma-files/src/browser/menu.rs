@@ -488,7 +488,7 @@ mod tests {
     fn keyboard_menu_uses_the_cursor_row() {
         let lab = Lab::new("kb-menu");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -666,7 +666,7 @@ mod browser_menu_repro {
         fs::write(dir.join("notes.txt"), "hello").unwrap();
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));

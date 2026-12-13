@@ -4,7 +4,7 @@
 
 kumaOS is atomic: **there is no host toolchain**. In a new checkout, first
 download gpui. Do it again when its version or `patches/` changes. It
-replaces `vendor/zed`, so check for unsaved changes there first (see
+replaces `vendor/gpui`, so check for unsaved changes there first (see
 [VENDORED.md](VENDORED.md)):
 
     ./scripts/vendor-gpui.sh

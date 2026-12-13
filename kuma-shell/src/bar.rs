@@ -288,10 +288,9 @@ impl Render for ShellBar {
             // niri kills the surface with a wp_viewport protocol error if we
             // resize before the first configure reports a real width
             if viewport.width > px(0.) {
-                window.resize(size(
-                    viewport.width,
-                    px(bar.height + bar.offset_top + TOOLTIP_ROOM),
-                ));
+                // a width of 0 keeps the bar stretched: sending the
+                // current one would fix it there when the display changes
+                window.resize(size(px(0.), px(bar.height + bar.offset_top + TOOLTIP_ROOM)));
                 // panels center on the bar content's center line and sit
                 // flush against the bar's inner face, measured from the
                 // edge the bar hangs from

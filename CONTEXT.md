@@ -66,7 +66,7 @@ Files are in `kuma-shell/src/` unless an entry says otherwise.
 
 ## Shared code
 
-- **Vendored gpui**: the UI framework, downloaded at a fixed version into `vendor/zed` with kumaUI's changes added. The version on crates.io does not support layer-shell ([VENDORED.md](VENDORED.md)).
+- **Vendored gpui**: the UI framework, downloaded at a fixed version into `vendor/gpui` with kumaUI's changes added. The version on crates.io does not have those changes, such as the session lock ([VENDORED.md](VENDORED.md)).
 - **kuma-platform**: code shared by the apps, such as version numbers, wallpaper colors, niri requests, and the title bar. Code moves here once a second app needs it. Each app says what it is, and kuma-platform handles how it works (ADR-0017).
 - **Palette**: the colors the shell shares with the other apps, in `$XDG_RUNTIME_DIR/kuma-shell/palette`. `kuma_platform::palette` reads the file, and each app decides where to use the colors. If the file is missing, the apps use their built-in colors.
 - **Activation socket**: how Koguma and Kamuy stay to one running copy. A second launch passes its request to the first, such as Koguma's folder, and exits. Koguma's socket is `$XDG_RUNTIME_DIR/kuma-files.sock`.

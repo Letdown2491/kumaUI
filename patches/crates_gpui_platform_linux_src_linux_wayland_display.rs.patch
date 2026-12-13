@@ -1,6 +1,6 @@
---- a/vendor/zed/crates/gpui_linux/src/linux/wayland/display.rs
-+++ b/vendor/zed/crates/gpui_linux/src/linux/wayland/display.rs
-@@ -38,6 +38,10 @@
+--- a/vendor/gpui/crates/gpui_platform_linux/src/linux/wayland/display.rs
++++ b/vendor/gpui/crates/gpui_platform_linux/src/linux/wayland/display.rs
+@@ -38,6 +38,10 @@ impl PlatformDisplay for WaylandDisplay {
          Ok(Uuid::new_v5(&Uuid::NAMESPACE_DNS, name.as_bytes()))
      }
  

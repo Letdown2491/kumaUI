@@ -1,6 +1,6 @@
 # kumaUI
 
-kumaUI is a Wayland desktop: a shell, a file manager, a terminal, and a system monitor. It is written in Rust with [gpui](https://github.com/zed-industries/zed), the UI framework from the Zed editor.
+kumaUI is a Wayland desktop: a shell, a file manager, a terminal, and a system monitor. It is written in Rust with [gpui](https://github.com/zed-industries/gpui), the UI framework from the Zed editor.
 
 It is made for [kumaOS](https://github.com/Letdown2491/kumaOS), a Fedora-based atomic system that runs the [niri](https://github.com/YaLTeR/niri) compositor. The shell also works on sway, and the apps do not need kumaOS.
 

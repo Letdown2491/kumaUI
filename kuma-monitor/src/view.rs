@@ -3377,7 +3377,7 @@ mod tests {
         use crate::stats::MemInfo;
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(MonitorView::new);
@@ -3423,7 +3423,7 @@ mod tests {
         use std::sync::Arc;
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(MonitorView::new);
@@ -3477,7 +3477,7 @@ mod tests {
         use std::sync::Arc;
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(MonitorView::new);
@@ -3565,7 +3565,7 @@ mod tests {
         use std::sync::Arc;
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(MonitorView::new);
@@ -3771,7 +3771,7 @@ mod tests {
         use std::sync::Arc;
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(MonitorView::new);
@@ -3880,7 +3880,7 @@ mod tests {
         use std::sync::Arc;
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(MonitorView::new);
@@ -3912,7 +3912,7 @@ mod tests {
         use std::sync::Arc;
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(MonitorView::new);
@@ -3984,7 +3984,7 @@ mod tests {
         use std::sync::Arc;
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(kuma_platform::titlebar::Assets),
         );
         let mut window = app.open_window(MonitorView::new);
@@ -4080,7 +4080,7 @@ mod tests {
         use std::sync::Arc;
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(MonitorView::new);
@@ -4121,7 +4121,7 @@ mod tests {
         use std::sync::Arc;
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(MonitorView::new);
@@ -4175,7 +4175,7 @@ mod tests {
         use std::sync::Arc;
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(MonitorView::new);
@@ -4207,7 +4207,7 @@ mod tests {
         use std::sync::Arc;
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(MonitorView::new);
@@ -4288,7 +4288,7 @@ mod tests {
         use std::sync::Arc;
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(()),
         );
         let mut window = app.open_window(MonitorView::new);

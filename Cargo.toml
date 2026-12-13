@@ -6,9 +6,9 @@ resolver = "2"
 [workspace.dependencies]
 kuma-platform = { path = "kuma-platform" }
 term-tap = { path = "term-tap" }
-gpui = { path = "vendor/zed/crates/gpui" }
-gpui_platform = { path = "vendor/zed/crates/gpui_platform", features = ["wayland"] }
-gpui_wgpu = { path = "vendor/zed/crates/gpui_wgpu" }
+gpui = { path = "vendor/gpui/crates/gpui" }
+gpui_platform = { path = "vendor/gpui/crates/gpui_platform", features = ["wayland"] }
+gpui_renderer_wgpu = { path = "vendor/gpui/crates/gpui_renderer_wgpu" }
 
 # CI fails on any other clippy warning (#214). These are matters of taste
 # here, and say nothing about mistakes.
@@ -25,12 +25,10 @@ missing_transmute_annotations = "allow"
 lto = "fat"
 codegen-units = 1
 
-# Mirrors the subset of vendor/zed's [patch.crates-io] that intersects gpui's
-# dependency graph; zed's patch table does not apply outside their workspace.
+# The fixes gpui's README recommends for the libraries it uses on Linux.
+# Cargo ignores a library's own [patch] table, so they are repeated here.
 [patch.crates-io]
-async-process = { git = "https://github.com/zed-industries/async-process.git", rev = "0b6d6713570af61806e1e5cb40e0f757cb93fd9d" }
-# Keep the waker identity fix until it is released: https://github.com/smol-rs/async-task/pull/108
-async-task = { git = "https://github.com/smol-rs/async-task", rev = "41fd3359c75e221bd8b187a8ee361aa309c1714c" }
+# Keep a flood of idle callbacks from starving input and display events.
 calloop = { git = "https://github.com/zed-industries/calloop", rev = "3759371fee14c40066d64777e2a36b6ffcc22590" }
 # Avoid panicking when a failed EGL call reports EGL_SUCCESS.
 # https://github.com/timothee-haudebourg/khronos-egl/pull/37

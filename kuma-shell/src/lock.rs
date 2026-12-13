@@ -1093,7 +1093,7 @@ pub fn ensure_surfaces(state: &Entity<LockState>, cx: &mut App) {
     let covered: Vec<DisplayId> = surfaces.iter().map(|(display, _)| *display).collect();
     let displays: Vec<DisplayId> = cx.displays().iter().map(|display| display.id()).collect();
     for display in uncovered(&displays, &covered) {
-        match cx.open_window(lock_window_options(display, session), |window, cx| {
+        match cx.open_window_sync(lock_window_options(display, session), |window, cx| {
             cx.new(|cx| LockView::new(state.clone(), window, cx))
         }) {
             Ok(handle) => surfaces.push((display, handle)),
