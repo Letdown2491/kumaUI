@@ -3,10 +3,15 @@
 //! listed, but not read yet.
 
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 const AMD: &str = "0x1002";
 const INTEL: &str = "0x8086";
 const NVIDIA: &str = "0x10de";
+
+/// After this many idle reads in a row, a card that could sleep is left
+/// alone for a while.
+const IDLE_READS: u32 = 5;
 
 /// One graphics card this beat.
 #[derive(Clone, Debug, PartialEq)]
@@ -61,6 +66,10 @@ struct Device {
     /// Its sensors, for an AMD card.
     hwmon: Option<PathBuf>,
     amd: bool,
+    /// Idle reads in a row.
+    idle: u32,
+    /// Left alone until then, with the last reading standing in.
+    rest: Option<(Instant, Reading)>,
 }
 
 impl Gpus {
@@ -106,30 +115,71 @@ impl Gpus {
                         dir,
                         hwmon,
                         amd: vendor == AMD,
+                        idle: 0,
+                        rest: None,
                     })
                 })
                 .collect(),
         )
     }
 
-    pub(crate) fn read(&self) -> Vec<Gpu> {
+    pub(crate) fn read(&mut self) -> Vec<Gpu> {
+        self.read_at(Instant::now())
+    }
+
+    fn read_at(&mut self, now: Instant) -> Vec<Gpu> {
         self.0
-            .iter()
+            .iter_mut()
             .map(|device| Gpu {
                 name: device.name.clone(),
-                state: device.state(),
+                state: device.state(now),
             })
             .collect()
     }
 }
 
 impl Device {
-    fn state(&self) -> State {
-        // checked first, since any other read wakes a sleeping card
+    /// amdgpu starts a card's sleep timer over at every read, so reading
+    /// once a second would keep a laptop's second card awake for good.
+    /// Once it idles, it gets long enough alone to fall asleep.
+    fn state(&mut self, now: Instant) -> State {
+        // checked first, since any other read may wake a sleeping card
         let power = text(&self.dir.join("power/runtime_status"));
         if matches!(power.as_deref(), Some("suspended" | "suspending")) {
+            self.idle = 0;
+            self.rest = None;
             return State::Asleep;
         }
+        if let Some((until, last)) = &self.rest
+            && now < *until
+        {
+            return State::Reading(last.clone());
+        }
+        self.rest = None;
+        let state = self.sensors();
+        if let State::Reading(reading) = &state {
+            self.idle = if reading.busy == 0. { self.idle + 1 } else { 0 };
+            if self.idle >= IDLE_READS
+                && let Some(delay) = self.sleeps_after()
+            {
+                self.rest = Some((now + delay + Duration::from_secs(2), reading.clone()));
+            }
+        }
+        state
+    }
+
+    /// How long the card must be left alone before it sleeps. None for
+    /// one that never does, such as a computer's only card.
+    fn sleeps_after(&self) -> Option<Duration> {
+        if text(&self.dir.join("power/control"))? != "auto" {
+            return None;
+        }
+        let delay = text(&self.dir.join("power/autosuspend_delay_ms"))?;
+        // a negative delay means never
+        Some(Duration::from_millis(delay.parse().ok()?))
+    }
+
+    fn sensors(&self) -> State {
         if !self.amd {
             return State::Unsupported;
         }
@@ -234,6 +284,49 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn an_idle_card_is_left_alone_long_enough_to_sleep() {
+        let tree = Tree::new("rest");
+        let write = |files: &[(&str, &str)]| tree.write("card1", files);
+        write(&[
+            ("vendor", AMD),
+            ("gpu_busy_percent", "0"),
+            ("power/runtime_status", "active"),
+            ("power/control", "auto"),
+            ("power/autosuspend_delay_ms", "5000"),
+        ]);
+        let mut gpus = Gpus::find_in(&tree.0, IDS);
+        let start = Instant::now();
+        let mut busy = |second: u64| {
+            let gpu = gpus.read_at(start + Duration::from_secs(second)).remove(0);
+            gpu.reading().map(|reading| reading.busy)
+        };
+        for second in 0..5 {
+            assert_eq!(busy(second), Some(0.));
+        }
+        // not read again until it had time to sleep
+        write(&[("gpu_busy_percent", "40")]);
+        assert_eq!(busy(5), Some(0.));
+        assert_eq!(busy(10), Some(0.));
+        assert_eq!(busy(11), Some(40.));
+        // a busy card is read every time
+        write(&[("gpu_busy_percent", "0")]);
+        assert_eq!(busy(12), Some(0.));
+        write(&[("gpu_busy_percent", "50")]);
+        assert_eq!(busy(13), Some(50.));
+        write(&[("power/runtime_status", "suspended")]);
+        assert_eq!(busy(14), None);
+
+        // one that never sleeps is never left alone
+        write(&[("power/runtime_status", "active"), ("power/control", "on")]);
+        write(&[("gpu_busy_percent", "0")]);
+        for second in 15..25 {
+            busy(second);
+        }
+        write(&[("gpu_busy_percent", "60")]);
+        assert_eq!(busy(25), Some(60.));
     }
 
     #[test]

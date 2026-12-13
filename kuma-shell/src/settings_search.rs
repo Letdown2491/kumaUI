@@ -13,8 +13,8 @@ const LIMIT: usize = 5;
 pub enum Place {
     /// A page of Settings.
     Page(Page),
-    /// A panel with options of its own.
-    Panel(PanelKind),
+    /// A panel with options of its own, and its name.
+    Panel(PanelKind, &'static str),
 }
 
 #[derive(Debug, PartialEq)]
@@ -49,11 +49,11 @@ const fn labelled(
     }
 }
 
-const fn panel(kind: PanelKind, title: &'static str, words: &'static str) -> Setting {
+const fn quick(title: &'static str, words: &'static str) -> Setting {
     Setting {
         title,
         label: None,
-        place: Place::Panel(kind),
+        place: Place::Panel(PanelKind::QuickSettings, "Quick settings"),
         words,
     }
 }
@@ -73,6 +73,7 @@ const SETTINGS: &[Setting] = &[
         "bar offset margin floating",
     ),
     labelled(Page::Bar, "Bar width", "Width", "full half size"),
+    labelled(Page::Bar, "Bar alignment", "Alignment", "left center right"),
     labelled(Page::Bar, "Bar corner size", "Corner size", "radius round"),
     on(Page::Bar, "Rounded corners", "bar radius"),
     on(
@@ -96,6 +97,12 @@ const SETTINGS: &[Setting] = &[
     ),
     labelled(
         Page::Dock,
+        "Dock auto-hide",
+        "Show the dock",
+        "autohide always visible",
+    ),
+    labelled(
+        Page::Dock,
         "Dock position",
         "Position",
         "left right top bottom edge",
@@ -108,6 +115,18 @@ const SETTINGS: &[Setting] = &[
         "Dock launcher button",
         "Launcher button",
         "apps",
+    ),
+    labelled(
+        Page::Dock,
+        "Pinned apps on the dock",
+        "Pinned apps",
+        "favorites unpin order",
+    ),
+    labelled(
+        Page::Displays,
+        "Turn a display on or off",
+        "Enabled",
+        "screen monitor disable enable",
     ),
     labelled(
         Page::Displays,
@@ -171,36 +190,30 @@ const SETTINGS: &[Setting] = &[
         "theme accent palette wallpaper",
     ),
     on(Page::About, "About", "version kumaui computer report issue"),
-    panel(
-        PanelKind::QuickSettings,
+    quick(
         "Night light",
         "blue warm color temperature schedule evening",
     ),
-    panel(
-        PanelKind::QuickSettings,
+    quick(
         "Do not disturb",
         "dnd notifications quiet hours silence mute",
     ),
-    panel(
-        PanelKind::QuickSettings,
-        "Keep awake",
-        "caffeine idle sleep presentation",
-    ),
-    panel(
-        PanelKind::QuickSettings,
-        "Power profile",
-        "performance balanced saver battery",
-    ),
-    panel(
-        PanelKind::QuickSettings,
-        "Wi-Fi",
-        "wifi network internet wireless",
-    ),
-    panel(
-        PanelKind::QuickSettings,
-        "Bluetooth",
-        "devices headphones pair wireless",
-    ),
+    quick("Keep awake", "caffeine idle sleep presentation"),
+    quick("Power profile", "performance balanced saver battery"),
+    quick("Wi-Fi", "wifi network internet wireless"),
+    quick("Bluetooth", "devices headphones pair wireless"),
+    Setting {
+        title: "Time format",
+        label: None,
+        place: Place::Panel(PanelKind::Calendar, "Calendar"),
+        words: "clock hour am pm",
+    },
+    Setting {
+        title: "Weather location and units",
+        label: Some("Location and units"),
+        place: Place::Panel(PanelKind::Weather, "Weather"),
+        words: "temperature fahrenheit celsius city",
+    },
 ];
 
 impl Setting {
@@ -208,14 +221,15 @@ impl Setting {
     pub fn place_name(&self) -> String {
         match self.place {
             Place::Page(page) => format!("Settings · {}", page.label()),
-            Place::Panel(_) => "Quick settings".to_string(),
+            Place::Panel(_, name) => name.to_string(),
         }
     }
 
     pub fn icon(&self) -> &'static str {
         match self.place {
             Place::Page(page) => page.icon(),
-            Place::Panel(_) => "icons/sliders.svg",
+            Place::Panel(PanelKind::Calendar, _) => "icons/clock.svg",
+            Place::Panel(..) => "icons/sliders.svg",
         }
     }
 }
@@ -246,7 +260,7 @@ pub fn find(query: &str) -> Vec<&'static Setting> {
             // a page's own settings before another's that mention it
             let off_page = match setting.place {
                 Place::Page(page) => !names(page.label(), &query),
-                Place::Panel(_) => true,
+                Place::Panel(..) => true,
             };
             Some(((elsewhere, off_page), setting))
         })
@@ -278,7 +292,7 @@ pub fn open(place: Place, cx: &mut gpui::App) {
             crate::settings_view::choose_page(page, cx);
             PanelKind::Settings
         }
-        Place::Panel(kind) => kind,
+        Place::Panel(kind, _) => kind,
     };
     crate::panel::switch_panel(kind, cx);
 }
@@ -302,8 +316,42 @@ mod tests {
         // its own name leads, then the ones that only mention it
         assert_eq!(titles("wallpaper")[0], "Wallpaper");
         assert_eq!(titles("dock size"), ["Dock size"]);
+        assert_eq!(titles("time format"), ["Time format"]);
         assert_eq!(titles("dock")[0], "Show or hide the dock");
         assert!(titles("monitor").len() > 1);
+    }
+
+    /// The other way round: a new row in Settings needs an entry here.
+    #[test]
+    fn every_row_in_settings_can_be_found() {
+        // a label is the first string of a plain row, and the third of
+        // the others, after an id and an icon
+        let source = include_str!("settings_view.rs");
+        let mut rows = 0;
+        for (call, nth) in [
+            ("setting_row(", 0),
+            ("toggle_row(", 2),
+            ("toggle_row_with_note(", 2),
+            ("idle_number_row(", 2),
+        ] {
+            for (at, _) in source.match_indices(call) {
+                let args = source[at + call.len()..].trim_start();
+                if !args.starts_with('"') {
+                    // its definition
+                    continue;
+                }
+                let label = args.split('"').nth(nth * 2 + 1).unwrap();
+                rows += 1;
+                assert!(
+                    SETTINGS.iter().any(|setting| {
+                        matches!(setting.place, Place::Page(_))
+                            && setting.label.unwrap_or(setting.title) == label
+                    }),
+                    "{label:?} is in Settings, but the launcher can't find it"
+                );
+            }
+        }
+        assert!(rows > 20, "only {rows} rows read");
     }
 
     #[test]
@@ -318,6 +366,7 @@ mod tests {
             "2+2",
             "--",
             "night firefox",
+            "12*24",
         ] {
             assert_eq!(titles(query), [""; 0], "{query:?}");
         }
@@ -330,6 +379,8 @@ mod tests {
         let sources = [
             include_str!("settings_view.rs"),
             include_str!("quick_panel.rs"),
+            include_str!("calendar.rs"),
+            include_str!("weather_panel.rs"),
         ]
         .concat();
         for setting in SETTINGS {
