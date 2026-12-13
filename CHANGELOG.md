@@ -6,6 +6,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Fixed
+
+- Emoji show in notifications and everywhere else in the shell again. On computers with both of kumaOS's emoji fonts, the shell could pick the one it can't draw and leave a blank space.
+
 ## v0.17.0 (2026-12-12)
 
 kuma-shell 0.17.0
