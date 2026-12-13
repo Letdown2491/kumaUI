@@ -6,6 +6,13 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+## v0.17.0 (2026-12-12)
+
+kuma-shell 0.17.0
+kuma-files 0.12.1
+kuma-term 0.10.1
+kuma-monitor 0.8.0
+
 ### Added
 
 - **Kamuy:** a graphics card tile, with how busy the card is, its temperature, and its memory. Click it for more. Only AMD cards are supported so far, and others say so.

@@ -3070,7 +3070,7 @@ dependencies = [
 
 [[package]]
 name = "kuma-monitor"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -3088,7 +3088,7 @@ dependencies = [
 
 [[package]]
 name = "kuma-platform"
-version = "0.4.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -3104,7 +3104,7 @@ dependencies = [
 
 [[package]]
 name = "kuma-shell"
-version = "0.16.1"
+version = "0.17.0"
 dependencies = [
  "anyhow",
  "ashpd",
