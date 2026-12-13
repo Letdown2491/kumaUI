@@ -9,6 +9,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 ### Fixed
 
 - Emoji show in notifications and everywhere else in the shell again. On computers with both of kumaOS's emoji fonts, the shell could pick the one it can't draw and leave a blank space.
+- A Higuma tab with a long title shows its dot when the bell rings or a program reports its status. The title used to push the dot out of sight.
 
 ## v0.17.0 (2026-12-12)
 

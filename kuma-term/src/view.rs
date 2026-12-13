@@ -2574,6 +2574,7 @@ impl Render for TerminalView {
                     bg.a *= if is_active { 0.14 } else { 0.0 };
                     div()
                         .id(gpui::ElementId::NamedInteger("tab".into(), ix as u64))
+                        .debug_selector(move || format!("tab-{ix}"))
                         .px_2()
                         .mr(px(2.0))
                         .flex()
@@ -2594,11 +2595,17 @@ impl Render for TerminalView {
                                 style.bg(hover)
                             })
                         })
-                        .child(label)
-                        .children(
-                            tab_dot(&tab.status_records, tab.bell, &theme)
-                                .map(|rgb8| div().size(px(6.0)).rounded_full().bg(hsla_of(rgb8))),
-                        )
+                        // the title gives way, so a long one never
+                        // pushes the dot out of the tab
+                        .child(div().min_w_0().overflow_hidden().child(label))
+                        .children(tab_dot(&tab.status_records, tab.bell, &theme).map(|rgb8| {
+                            div()
+                                .debug_selector(move || format!("tab-dot-{ix}"))
+                                .flex_none()
+                                .size(px(6.0))
+                                .rounded_full()
+                                .bg(hsla_of(rgb8))
+                        }))
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(move |this, _: &gpui::MouseDownEvent, _, cx| {
@@ -5173,6 +5180,44 @@ mod tests {
             view.switch_tab(0, cx);
             assert!(!view.tabs[0].bell, "opening the tab kept the mark");
         });
+    }
+
+    #[test]
+    fn a_long_title_leaves_room_for_the_tab_dot() {
+        if std::env::var("KUMA_TERM_SKIP_PTY_TEST").is_ok() {
+            return;
+        }
+        let _env = crate::PTY_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 300") };
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
+        window.update(|view, _, cx| view.spawn_tab(cx));
+        drop(_env);
+        for title in [
+            "fish",
+            "sleep 3; printf '\\a' ~/Documents/a-project/with/a/long/path",
+        ] {
+            window.update(|view, _, cx| {
+                view.tabs[0].title = Some(title.to_string());
+                view.tabs[0].bell = true;
+                cx.notify();
+            });
+            app.run_until_parked();
+            window.draw();
+            let mut bounds =
+                |id: &str| window.update(|_, window, _| window.debug_element_bounds(id));
+            let tab = bounds("tab-0").expect("no tab");
+            let dot = bounds("tab-dot-0").expect("no dot");
+            assert!(
+                dot.right() <= tab.right() && dot.size.width == px(6.0),
+                "{title:?}: the dot {dot:?} is cut off by its tab {tab:?}"
+            );
+        }
     }
 
     #[test]
