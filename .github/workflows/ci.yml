@@ -45,6 +45,9 @@ jobs:
           cd "$GITHUB_WORKSPACE"
           "$RUNNER_TEMP/actionlint" -color
 
+      - name: Check the memory probe's limits
+        run: python3 scripts/memory-probe-judge.py --self-test
+
       - name: Check the docs
         run: python3 scripts/check-docs.py
 
@@ -121,6 +124,24 @@ jobs:
         run: |
           timeout 300 podman run --rm -v "$PWD":/work:Z \
             localhost/kuma-test-compositor /work/scripts/kuma-term-smoke.sh
+
+      # The parts spend most of their time waiting, so they run at once.
+      - name: Check that the shell's memory does not keep growing
+        run: |
+          parts=(popups panels wallpapers widgets outputs)
+          pids=()
+          for part in "${parts[@]}"; do
+            timeout 300 podman run --rm -v "$PWD":/work:z \
+              localhost/kuma-test-compositor /work/scripts/memory-probe.sh "$part" \
+              >"$RUNNER_TEMP/probe-$part.log" 2>&1 &
+            pids+=($!)
+          done
+          failed=0
+          for i in "${!parts[@]}"; do
+            wait "${pids[$i]}" || { failed=1; echo "::error::memory probe: ${parts[$i]} failed"; }
+            cat "$RUNNER_TEMP/probe-${parts[$i]}.log"
+          done
+          exit "$failed"
 
       # Our own crates change on every commit, so only the libraries
       # they use are worth keeping.

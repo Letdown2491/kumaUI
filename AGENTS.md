@@ -114,8 +114,9 @@ building:
       podman run --rm -v "$PWD":/work:Z localhost/kuma-test-compositor \
         /work/scripts/displayless-smoke.sh
 
-  The terminal's smoke test (`scripts/kuma-term-smoke.sh`) and the memory
-  probe (`scripts/memory-probe.sh`) use the same image and mount.
+  The terminal's smoke test (`scripts/kuma-term-smoke.sh`) uses the same image and mount.
+
+- The memory probe (`scripts/memory-probe.sh PART`, same image and mount) repeats one kind of load and fails if the shell's memory or open files keep growing. The parts are `popups`, `panels`, `wallpapers`, `widgets`, and `outputs`. Each takes about 4 minutes, and `full` runs them all in one shell. The limits are in `scripts/memory-probe-judge.py`. If one is passed, look for the leak before raising it.
 
 ## Docs
 
@@ -140,7 +141,7 @@ note when something changes.
 - **Build and test:** uses `build.sh` to build everything, check the
   formatting and clippy's warnings, run all the tests, and check that
   Koguma builds without video. Then it runs the smoke
-  tests for the shell and the terminal. It installs nothing.
+  tests for the shell and the terminal, and all five parts of the memory probe. It installs nothing.
 
 Runs on `main` save the build cache. Pull requests can use it but not
 change it. The FFmpeg bindings are made again on every run.
@@ -176,7 +177,7 @@ release on GitHub.
 kuma-platform is a shared library, not an app, so it has no changelog section or version line. After the app questions, the script checks whether anything under `kuma-platform/` changed since the newest `v*` tag. If it did, it offers a minor bump (any API change needs one at 0.x) and adds the crate's Cargo.toml to the release commit. If nothing changed, or the version was already raised by hand, it skips it. A kuma-platform change on its own does not make a release.
 
 Each of these needs the owner's OK. Push the release commit and its tag,
-and check that CI passes on that commit. Then create the GitHub release
+and check that CI passes on that commit. This is required: never publish a release unless both smoke tests and every part of the memory probe passed on the release commit. Then create the GitHub release
 with its notes from the changelog:
 
     ./scripts/release-notes.sh vN | gh release create vN \

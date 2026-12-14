@@ -68,3 +68,11 @@ and visits the Backgrounds page.
 
 Fewer arenas mean threads can wait on each other to allocate. That cost
 has not been measured. The trim stays.
+
+## Amendment: large blocks go straight back (2026-12-13)
+
+With the arenas capped, the Shell still settled at one of three levels after the Wallpapers page: about 123, 147 or 170 MB. The steps are the size of one decoded 4K picture. glibc gives blocks over a threshold their own mapping, which goes back to the system when freed, but it raises that threshold (up to 32 MB) as such blocks are freed. Later pictures then come from the arenas, and the space stays at an arena's end, which `malloc_trim` does not reach outside the main arena. This probably also explains what held the pages in the uncapped arenas above.
+
+`main` now sets the threshold to 2 MB, which stops it from moving, and the trim threshold to 4 MB. With the same values set from outside, five probe runs out of five settled between 120 and 125 MB. Each block over 2 MB now costs a mapping of its own, which is small beside decoding a picture. The cost on other work has not been measured.
+
+The probe now repeats each load and fails if memory or open files keep growing. The limits are in `scripts/memory-probe-judge.py`.

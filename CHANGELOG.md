@@ -15,6 +15,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - Koguma reopens with the same tab in front. It could pick the wrong one when a tab before it was the Trash, Recent or a snapshot, which are not reopened.
 - Higuma's `font_fallbacks` works with a space after each comma when the font names are in quotes. It used to skip every font after the first.
 - The Wi-Fi panel lists a network with several access points once. It could show it more than once, with only one of them marked as connected.
+- The shell gives back memory sooner after you look through wallpapers. It could hold on to about 50 MB it no longer needed.
 
 ## v0.17.0 (2026-12-12)
 
