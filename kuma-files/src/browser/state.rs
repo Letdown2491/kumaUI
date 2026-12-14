@@ -17,6 +17,14 @@ pub(super) fn write_state_atomically(path: PathBuf, text: String) {
     }
 }
 
+/// The keys that number a list: `tab0`, `place3`.
+fn listed(key: &str) -> bool {
+    ["tab", "place"].iter().any(|list| {
+        key.strip_prefix(list)
+            .is_some_and(|number| number.parse::<usize>().is_ok())
+    })
+}
+
 impl Browser {
     /// View state across restarts: one tiny key=value file under
     /// ~/.config. Not a settings system, just the knobs you set once
@@ -40,7 +48,11 @@ impl Browser {
             }
             return;
         };
+        self.read_state(&text, cli_dir);
+        self.loaded_state = kuma_platform::config::Loaded::new(&text, self.state_records());
+    }
 
+    fn read_state(&mut self, text: &str, cli_dir: Option<&Path>) {
         // parse everything first (the grammar is the platform's): the
         // view knobs must apply AFTER the tabs are resolved, not to a
         // placeholder that gets thrown away
@@ -50,7 +62,7 @@ impl Browser {
         let mut saved_tabs: Vec<(usize, PathBuf)> = Vec::new();
         let mut saved_places: Vec<(usize, PathBuf)> = Vec::new();
         let mut saved_active: Option<usize> = None;
-        for (key, value) in kuma_platform::config::parse(&text) {
+        for (key, value) in kuma_platform::config::parse(text) {
             match (key.as_str(), value.as_str()) {
                 ("view", "icons") => view = Some(ViewMode::Icons),
                 ("view", "list") => view = Some(ViewMode::List),
@@ -100,19 +112,30 @@ impl Browser {
         // deduped: a thousand tabs, or the same dir a hundred times,
         // is a corrupted file, not a session.
         saved_tabs.sort_by_key(|(index, _)| *index);
+        // `active` counts the tabs that are not saved too, such as the
+        // trash, so it names a saved tab by its number, not its place
+        let active_dir = saved_tabs
+            .iter()
+            .find(|(index, _)| Some(*index) == saved_active)
+            .map(|(_, dir)| dir.clone());
+        let before_active = saved_tabs
+            .iter()
+            .filter(|(index, _)| saved_active.is_some_and(|active| *index < active))
+            .count();
         let mut seen = std::collections::HashSet::new();
         saved_tabs.retain(|(_, dir)| seen.insert(dir.clone()));
         saved_tabs.truncate(TAB_RESTORE_MAX);
         saved_places.sort_by_key(|(index, _)| *index);
         self.place_order = saved_places.into_iter().map(|(_, path)| path).collect();
         if cli_dir.is_none() && !saved_tabs.is_empty() {
+            self.active = saved_tabs
+                .iter()
+                .position(|(_, dir)| Some(dir) == active_dir.as_ref())
+                .unwrap_or(before_active.min(saved_tabs.len() - 1));
             self.tabs = saved_tabs
                 .into_iter()
                 .map(|(_, dir)| Tab::new(Source::Dir(dir)))
                 .collect();
-            if let Some(active) = saved_active {
-                self.active = active.min(self.tabs.len() - 1);
-            }
         } else if let Some(dir) = cli_dir {
             self.tab_mut().source = Source::Dir(dir.to_path_buf());
         }
@@ -154,6 +177,16 @@ impl Browser {
             log::error!("state dir: {err}");
             return;
         }
+        write_state_atomically(path, self.state_text());
+    }
+
+    /// What a save writes: this version's records, over what it did not
+    /// know in the file it read.
+    fn state_text(&self) -> String {
+        self.loaded_state.render(&self.state_records(), listed)
+    }
+
+    fn state_records(&self) -> Vec<(String, String)> {
         let tab = self.tab();
         let sort = match tab.sort_key {
             SortKey::Name => "name",
@@ -206,9 +239,100 @@ impl Browser {
             records.push((format!("place{i}"), path.display().to_string()));
         }
         records.push(("active".into(), self.active.to_string()));
-        write_state_atomically(
-            path,
-            kuma_platform::config::render(records.iter().map(|(k, v)| (k.as_str(), v.as_str()))),
+        records
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Opens a browser on `text`, as a launch without a folder does.
+    fn restored(app: &mut gpui::TestApp, text: &str) -> gpui::TestAppWindow<Browser> {
+        let mut window = open_browser(app, Path::new("/"));
+        window.update(|browser, _, _| {
+            browser.read_state(text, None);
+            browser.loaded_state =
+                kuma_platform::config::Loaded::new(text, browser.state_records());
+        });
+        window
+    }
+
+    fn app() -> gpui::TestApp {
+        gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(crate::icons::Assets),
+        )
+    }
+
+    /// v0.3.0's file, before the details pane, the accent and places.
+    const V0_3: &str = "view=icons\nsort=modified\nasc=false\nhidden=true\nkeys=true\nscale=1.5\ntab0=/usr\ntab1=/etc\nactive=1\n";
+    /// v0.17.0's file.
+    const V0_17: &str = "view=list\nsort=type\nasc=true\nhidden=false\ninspector=true\ninspector-bottom=false\ninspector-lock=right\naccent=#89b4fa\nscale=1.25\ntab0=/usr\ntab1=/etc\nplace0=/usr\nactive=0\n";
+
+    #[test]
+    fn files_from_earlier_releases_still_load() {
+        let mut app = app();
+        let mut window = restored(&mut app, V0_3);
+        window.update(|browser, _, _| {
+            assert_eq!(browser.tabs.len(), 2);
+            assert_eq!(browser.tab().current_dir(), Some(Path::new("/etc")));
+            assert!(browser.tab().view_mode == ViewMode::Icons);
+            assert!(browser.tab().sort_key == SortKey::Modified);
+            assert!(!browser.tab().sort_asc && browser.show_hidden);
+            assert_eq!(browser.scale, 1.5);
+        });
+        let mut window = restored(&mut app, V0_17);
+        window.update(|browser, _, _| {
+            assert_eq!(browser.tab().current_dir(), Some(Path::new("/usr")));
+            assert!(browser.tab().view_mode == ViewMode::List);
+            assert!(browser.tab().sort_key == SortKey::Type);
+            assert!(browser.inspector);
+            assert_eq!(browser.inspector_lock, Some(false));
+            assert_eq!(browser.accent, Some(0x89b4fa));
+            assert_eq!(browser.place_order, [PathBuf::from("/usr")]);
+            assert_eq!(browser.state_text(), V0_17, "a save changed the file");
+        });
+    }
+
+    #[test]
+    fn a_save_keeps_what_a_newer_version_wrote() {
+        let mut app = app();
+        let mut window = restored(
+            &mut app,
+            "view=columns\nsort=created\ntab0=/usr\ntab1=/etc\nactive=0\nwork.tab0=/opt\n",
         );
+        window.update(|browser, _, _| {
+            assert_eq!(browser.tabs.len(), 2, "another set's tabs opened here");
+            browser.tabs.remove(1);
+            browser.tab_mut().sort_key = SortKey::Size;
+            let text = browser.state_text();
+            let has = |line: &str| text.lines().any(|have| have == line);
+            assert!(has("view=columns"), "an untouched choice was lost: {text}");
+            assert!(has("work.tab0=/opt"), "a later key was lost: {text}");
+            assert!(has("sort=size"), "a change was not saved: {text}");
+            assert!(!text.contains("tab1="), "a closed tab came back: {text}");
+        });
+    }
+
+    #[test]
+    fn the_same_tab_is_in_front_after_a_restart() {
+        let front = |text: &str| {
+            let mut app = app();
+            let mut window = restored(&mut app, text);
+            window.update(|browser, _, _| browser.tab().current_dir().unwrap().to_path_buf())
+        };
+        // tab 0 was the trash, which is not saved
+        assert_eq!(
+            front("tab1=/usr\ntab2=/etc\ntab3=/opt\nactive=1\n"),
+            Path::new("/usr")
+        );
+        assert_eq!(
+            front("tab1=/usr\ntab2=/etc\ntab3=/opt\nactive=2\n"),
+            Path::new("/etc")
+        );
+        // the trash itself was in front: the tab after it
+        assert_eq!(front("tab0=/usr\ntab2=/etc\nactive=1\n"), Path::new("/etc"));
+        assert_eq!(front("tab0=/usr\nactive=9\n"), Path::new("/usr"));
     }
 }

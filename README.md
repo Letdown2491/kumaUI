@@ -226,6 +226,7 @@ cargo build --release -p kuma-files --no-default-features
 
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release
 - [docs/widgets.md](docs/widgets.md): how to write a bar widget
+- [docs/file-formats.md](docs/file-formats.md): the settings and saved-state files, and what keeps working between versions
 - [CONTEXT.md](CONTEXT.md): how the code is organized, and what its terms mean
 - [docs/adr/](docs/adr/): the main technical decisions, and the reasons for them
 - [VENDORED.md](VENDORED.md): why gpui is included, and what kumaUI changes in it

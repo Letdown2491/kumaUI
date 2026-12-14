@@ -561,8 +561,9 @@ impl CustomWidgets {
         let generation = self.generation.load(Ordering::Relaxed);
         if generation != self.seen_generation {
             self.seen_generation = generation;
+            let before: Vec<String> = self.widgets.iter().map(|w| w.id.clone()).collect();
             if self.rediscover(&user_dir(), &system_dir()) {
-                self.prune(settings, cx);
+                self.prune(&before, settings, cx);
                 cx.notify();
             }
         }
@@ -590,13 +591,23 @@ impl CustomWidgets {
         }
     }
 
-    /// Drop the config's placements for widgets discovery no longer
-    /// finds: the config follows the filesystem, so deleting a widget
-    /// directory unplaces it instead of leaving an inert line behind.
-    /// A no-op when every placed id is alive.
-    fn prune(&self, settings: &Entity<crate::settings::Settings>, cx: &mut Context<Self>) {
-        let alive: Vec<String> = self.widgets.iter().map(|w| w.id.clone()).collect();
-        settings.update(cx, |settings, cx| settings.prune_custom(&alive, cx));
+    /// Drop the config's placements for the widgets discovery just lost:
+    /// deleting a widget's directory unplaces it. Not at startup, when a
+    /// placement nobody knows may belong to a newer shell, and removing
+    /// it would lose it when that version comes back (#182). It shows
+    /// nothing on the bar, and the Widgets page can remove it.
+    fn prune(
+        &self,
+        before: &[String],
+        settings: &Entity<crate::settings::Settings>,
+        cx: &mut Context<Self>,
+    ) {
+        let gone: Vec<String> = before
+            .iter()
+            .filter(|id| !self.widgets.iter().any(|widget| widget.id == **id))
+            .cloned()
+            .collect();
+        settings.update(cx, |settings, cx| settings.prune_custom(&gone, cx));
     }
 }
 
@@ -607,11 +618,9 @@ pub fn start(settings: &Entity<crate::settings::Settings>, cx: &mut App) -> Enti
     watch_dirs(generation.clone());
     let entity = cx.new(|_| CustomWidgets::new(generation));
     // the first discovery happens here so the bar's first paint already
-    // knows the widget set; the reads arrive as the first ticks land,
-    // and a config naming an uninstalled widget is pruned right away
-    entity.update(cx, |state, cx| {
+    // knows the widget set; the reads arrive as the first ticks land
+    entity.update(cx, |state, _| {
         state.rediscover(&user_dir(), &system_dir());
-        state.prune(settings, cx);
     });
     let state = entity.downgrade();
     let tick_settings = settings.clone();

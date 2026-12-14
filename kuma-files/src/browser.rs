@@ -298,6 +298,9 @@ pub(crate) struct Browser {
     /// A knob save is queued behind the debounce clock (see
     /// `save_state`).
     save_pending: bool,
+    /// The state file as it was read, so a save keeps what a newer
+    /// version wrote.
+    loaded_state: kuma_platform::config::Loaded,
     /// The first visible-order position the list window built as real
     /// elements this frame: the prepaint capture skips the window's
     /// top spacer, so painted rows stay indexed by visible position.
@@ -560,6 +563,7 @@ impl Browser {
             rescan_inflight: None,
             rescan_owed: false,
             save_pending: false,
+            loaded_state: Default::default(),
             list_window_start: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             most_built: 0,

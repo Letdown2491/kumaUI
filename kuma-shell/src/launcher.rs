@@ -139,17 +139,23 @@ fn load_usage() -> HashMap<String, u64> {
         return HashMap::new();
     }
     std::fs::read_to_string(path)
-        .ok()
-        .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
-        .and_then(|parsed| {
-            let apps = parsed.get("Applications")?.as_object()?;
-            Some(
-                apps.iter()
-                    .filter_map(|(key, count)| count.as_u64().map(|count| (key.clone(), count)))
-                    .collect(),
-            )
-        })
+        .map(|text| parse_usage(&text))
         .unwrap_or_default()
+}
+
+/// `{"Applications": {"<desktop file>": <count>}}`, skipping whatever
+/// else is there.
+fn parse_usage(text: &str) -> HashMap<String, u64> {
+    let Ok(parsed) = serde_json::from_str::<serde_json::Value>(text) else {
+        return HashMap::new();
+    };
+    parsed
+        .get("Applications")
+        .and_then(|apps| apps.as_object())
+        .into_iter()
+        .flatten()
+        .filter_map(|(key, count)| count.as_u64().map(|count| (key.clone(), count)))
+        .collect()
 }
 
 fn save_usage(usage: &HashMap<String, u64>) {
@@ -1755,6 +1761,17 @@ mod tests {
         );
         // the catalog skips the pinned apps, so nothing repeats
         assert_eq!(items[4..], [LauncherItem::Row(2), LauncherItem::Row(3)]);
+    }
+
+    #[test]
+    fn usage_skips_what_it_does_not_know() {
+        let text = r#"{"Applications":{"/a.desktop":3,"/b.desktop":"many"},"Later":{"x":1}}"#;
+        assert_eq!(
+            parse_usage(text),
+            HashMap::from([("/a.desktop".to_string(), 3)])
+        );
+        assert!(parse_usage("not json").is_empty());
+        assert!(parse_usage(r#"{"Applications":[]}"#).is_empty());
     }
 
     #[test]

@@ -242,7 +242,7 @@ fn apply_config(theme: &mut Theme, path: &Path, depth: u8) {
                 } else {
                     theme.font_fallbacks = value
                         .split(',')
-                        .map(|name| name.trim_matches('"').trim().to_string())
+                        .map(|name| name.trim().trim_matches('"').trim().to_string())
                         .filter(|name| !name.is_empty())
                         .collect();
                 }
@@ -341,6 +341,40 @@ mod tests {
         assert_eq!(theme.font_size_pt, 12.5);
         assert_eq!(theme.font_family.as_deref(), Some("JetBrains Mono"));
         assert_eq!(theme.background_opacity, 0.85);
+    }
+
+    /// Every setting of v0.10.1, the format 1.0 promises to keep reading.
+    #[test]
+    fn every_setting_of_v0_10_is_still_read() {
+        let colors: String = (0..16)
+            .map(|n| format!("color{n} #0000{n:02x}\n"))
+            .collect();
+        let text = format!(
+            "{colors}foreground #010101\nbackground #020202\ncursor #030303\n\
+             cursor_text_color #040404\nfont_family Sample Mono\nfont_size 13\n\
+             font_fallbacks One, \"Two\"\nscrollback_lines 500\nbackground_opacity 0.5\n\
+             background_opacity_unfocused 0.25\ncopy_on_select true\na_later_setting 1\n"
+        );
+        let path =
+            std::env::temp_dir().join(format!("kuma-term-every-{}.conf", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let mut theme = Theme::builtin();
+        apply_config(&mut theme, &path, 0);
+        std::fs::remove_file(&path).ok();
+        for (n, color) in theme.named.iter().take(16).enumerate() {
+            assert_eq!(*color, Rgb8(0, 0, n as u8), "color{n}");
+        }
+        assert_eq!(theme.foreground, Rgb8(1, 1, 1));
+        assert_eq!(theme.background, Rgb8(2, 2, 2));
+        assert_eq!(theme.cursor, Rgb8(3, 3, 3));
+        assert_eq!(theme.cursor_text, Rgb8(4, 4, 4));
+        assert_eq!(theme.font_family.as_deref(), Some("Sample Mono"));
+        assert_eq!(theme.font_size_pt, 13.);
+        assert_eq!(theme.font_fallbacks, ["One", "Two"]);
+        assert_eq!(theme.scrollback_lines, 500);
+        assert_eq!(theme.background_opacity, 0.5);
+        assert_eq!(theme.background_opacity_unfocused, 0.25);
+        assert!(theme.copy_on_select);
     }
 
     #[test]

@@ -1703,22 +1703,22 @@ impl Settings {
         })
     }
 
-    /// Drop the placements of custom widgets that no longer exist (the
-    /// runner calls this when discovery loses one): the config follows
-    /// the filesystem. True when anything moved.
-    pub fn prune_custom(&mut self, alive: &[String], cx: &mut Context<Self>) {
-        if self.prune_custom_impl(alive) {
+    /// Drop the placements of custom widgets whose folders just went (the
+    /// runner calls this when discovery loses one). Only those: a name
+    /// nobody has seen may be a newer version's own widget (#182).
+    pub fn prune_custom(&mut self, gone: &[String], cx: &mut Context<Self>) {
+        if self.prune_custom_impl(gone) {
             self.commit(cx);
         }
     }
 
-    fn prune_custom_impl(&mut self, alive: &[String]) -> bool {
+    fn prune_custom_impl(&mut self, gone: &[String]) -> bool {
         let mut changed = false;
         for section in SECTIONS {
             let before = self.widgets(section).len();
             self.widgets_mut(section)
                 .retain(|placement| match &placement.kind {
-                    WidgetRef::Custom(id) => alive.contains(id),
+                    WidgetRef::Custom(id) => !gone.contains(id),
                     WidgetRef::Builtin(_) => true,
                 });
             changed |= self.widgets(section).len() != before;
@@ -2146,6 +2146,90 @@ mod tests {
     }
 
     #[test]
+    fn a_config_from_v0_3_still_loads() {
+        let text = include_str!("../testdata/config-v0.3.0.toml");
+        let settings = Settings::from_text(text).unwrap();
+        // two things read another way: the dock's old list of files, and
+        // the clock, which has had modes of its own since v0.5.0
+        assert_eq!(settings.dock.pins, Some(vec!["firefox".to_string()]));
+        assert_eq!(settings.bar.center[0].mode, WidgetMode::DateTime);
+        // everything else means what it meant: nothing is left unread
+        let mut file: toml::Table = toml::from_str(text).unwrap();
+        file["dock"].as_table_mut().unwrap().remove("pinned");
+        file["bar"].as_table_mut().unwrap().remove("center");
+        assert_read(&file, &settings.table().unwrap(), "");
+    }
+
+    /// The format 1.0 promises to keep reading. A setting renamed,
+    /// dropped or given other values fails here: read the old one too.
+    #[test]
+    fn every_setting_of_v0_17_is_still_read() {
+        let text = include_str!("../testdata/config-v0.17.0.toml");
+        let settings = Settings::from_text(text).unwrap();
+        let file: toml::Table = toml::from_str(text).unwrap();
+        assert_read(&file, &settings.table().unwrap(), "");
+        assert_eq!(saved(&settings), file);
+    }
+
+    fn assert_read(file: &toml::Table, read: &toml::Table, at: &str) {
+        for (key, value) in file {
+            let name = format!("{at}{key}");
+            match (value, read.get(key)) {
+                (toml::Value::Table(file), Some(toml::Value::Table(read))) => {
+                    assert_read(file, read, &format!("{name}."))
+                }
+                (value, read) => assert_eq!(read, Some(value), "{name}"),
+            }
+        }
+    }
+
+    /// Every choice in the file, swapped for one no version knows: the
+    /// rest of the file still loads, and a save keeps the odd one out.
+    #[test]
+    fn no_unknown_choice_fails_the_file() {
+        fn texts(table: &toml::Table, at: &[String], out: &mut Vec<Vec<String>>) {
+            for (key, value) in table {
+                let mut path = at.to_vec();
+                path.push(key.clone());
+                match value {
+                    toml::Value::String(_) => out.push(path),
+                    toml::Value::Table(inner) => texts(inner, &path, out),
+                    _ => {}
+                }
+            }
+        }
+        let whole = Settings::default().table().unwrap();
+        let mut paths = Vec::new();
+        texts(&whole, &[], &mut paths);
+        assert!(paths.len() >= 8, "the choices were not found: {paths:?}");
+        for path in paths {
+            let mut file = whole.clone();
+            let (last, parents) = path.split_last().unwrap();
+            let mut table = &mut file;
+            for key in parents {
+                table = table[key].as_table_mut().unwrap();
+            }
+            table.insert(last.clone(), "from_the_future".into());
+            let text = toml::to_string_pretty(&file).unwrap();
+            let settings =
+                Settings::from_text(&text).unwrap_or_else(|err| panic!("{path:?}: {err:#}"));
+            assert_eq!(saved(&settings), file, "{path:?}");
+        }
+    }
+
+    #[test]
+    fn a_widget_this_version_does_not_know_stays_on_the_bar() {
+        let text = "[[bar.right]]\nkind = \"a_later_builtin\"\n\n[[bar.right]]\nkind = \"mine\"\n";
+        let mut settings = Settings::from_text(text).unwrap();
+        // the folder of another widget went, which says nothing about it
+        assert!(settings.prune_custom_impl(&["mine".to_string()]));
+        let saved = saved(&settings);
+        let right = saved["bar"]["right"].as_array().unwrap();
+        assert_eq!(right.len(), 1);
+        assert_eq!(right[0]["kind"].as_str(), Some("a_later_builtin"));
+    }
+
+    #[test]
     fn a_setting_cleared_leaves_the_file() {
         let mut settings = Settings::from_text("[dock]\nscreens = [\"DP-1\"]\n").unwrap();
         settings.dock.screens = None;
@@ -2557,17 +2641,18 @@ kind = \"nostr\"
 ";
         let mut settings: Settings = toml::from_str(config).unwrap();
         let custom = WidgetRef::Custom("weather-station".to_string());
-        // nothing alive yet: both customs go, both built-ins stay
-        assert!(settings.prune_custom_impl(&[]));
+        let gone = ["weather-station".to_string()];
+        // its folder went: it goes, and the built-ins stay
+        assert!(settings.prune_custom_impl(&gone));
         assert!(!settings.is_present(&custom));
         assert!(settings.is_present(&WidgetRef::Builtin(WidgetKind::Volume)));
         assert!(settings.is_present(&WidgetRef::Builtin(WidgetKind::Clock)));
         assert!(settings.is_present(&WidgetRef::Builtin(WidgetKind::Nostr)));
         // a second prune with nothing to drop is not a change
-        assert!(!settings.prune_custom_impl(&[]));
-        // the surviving custom keeps its placement
+        assert!(!settings.prune_custom_impl(&gone));
+        // another widget's folder going leaves it alone
         let mut settings: Settings = toml::from_str(config).unwrap();
-        assert!(!settings.prune_custom_impl(&["weather-station".to_string()]));
+        assert!(!settings.prune_custom_impl(&["another".to_string()]));
         assert!(settings.is_present(&custom));
     }
 

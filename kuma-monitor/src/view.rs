@@ -309,6 +309,9 @@ pub(crate) struct MonitorView {
     /// both halves dark: nothing loads, nothing saves. Tests point
     /// it at a scratch file.
     state_path: Option<PathBuf>,
+    /// The state file as it was read, so a save keeps what a newer
+    /// version wrote.
+    loaded_state: kuma_platform::config::Loaded,
     /// Whether niri has this process's own window inside the tiling
     /// layout: the titlebar folds on it. niri's xdg tiled states are
     /// a CSD hint, not a tiling signal, so the IPC is the only voice
@@ -360,12 +363,11 @@ impl MonitorView {
         // launch, not an error; a malformed line dies quietly so a
         // future key cannot break an older reader.
         let state_path = Self::state_path();
-        let saved = state_path
+        let text = state_path
             .as_deref()
             .and_then(|path| std::fs::read_to_string(path).ok())
-            .as_deref()
-            .map(parse_state)
             .unwrap_or_default();
+        let saved = parse_state(&text);
         let sort = saved.sort.unwrap_or(SortKey::Cpu);
         let mut view = Self {
             history: Vec::new(),
@@ -405,6 +407,7 @@ impl MonitorView {
             signal_flash: None,
             pending_sort: saved.sort.is_some(),
             state_path,
+            loaded_state: Default::default(),
             // the fold's niri half, seeded: a window is not in niri's
             // list until it maps, so until the first beat the best
             // answer is "tiled while niri is there"; niri tiles at
@@ -418,6 +421,7 @@ impl MonitorView {
             hists_snap: Arc::new(HashMap::new()),
             painted: true,
         };
+        view.loaded_state = kuma_platform::config::Loaded::new(&text, view.state_records());
         view.sync_palette();
 
         // The tick: sample in the background, land on the UI thread,
@@ -637,6 +641,10 @@ impl MonitorView {
     /// first `=` keeps the value's tail). The render is the platform's,
     /// the keys are this app's.
     fn state_text(&self) -> String {
+        self.loaded_state.render(&self.state_records(), |_| false)
+    }
+
+    fn state_records(&self) -> Vec<(String, String)> {
         let cards: Vec<&str> = Card::ALL
             .into_iter()
             .filter(|card| self.open_cards.contains(card))
@@ -660,7 +668,10 @@ impl MonitorView {
             ),
         ];
         records.extend(unfolded.into_iter().map(|key| ("unfolded", key)));
-        kuma_platform::config::render(records)
+        records
+            .into_iter()
+            .map(|(key, value)| (key.to_string(), value.to_string()))
+            .collect()
     }
 
     /// The knobs land through the platform's atomic write: one
@@ -4073,6 +4084,37 @@ mod tests {
         for key in [SortKey::Cpu, SortKey::Mem, SortKey::Name, SortKey::Pid] {
             assert_eq!(SortKey::from_name(key.name()), Some(key));
         }
+    }
+
+    #[test]
+    fn a_save_keeps_what_a_newer_version_wrote() {
+        use std::sync::Arc;
+
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(MonitorView::new);
+        app.run_until_parked();
+        window.update(|view, _, _| {
+            view.state_path = None;
+            let newer =
+                "sort=threads\ndirection=down\nfilter=\ncards=\nbackground=closed\nlater=1\n";
+            let saved = parse_state(newer);
+            view.sort = saved.sort.unwrap_or(SortKey::Cpu);
+            view.sort_down = true;
+            view.filter = saved.filter;
+            view.open_cards = saved.cards;
+            view.expanded_apps = saved.unfolded;
+            view.show_background = saved.background;
+            view.loaded_state = kuma_platform::config::Loaded::new(newer, view.state_records());
+            assert_eq!(view.state_text(), newer, "a save changed the file");
+            view.sort = SortKey::Name;
+            assert_eq!(
+                view.state_text(),
+                newer.replace("sort=threads", "sort=name")
+            );
+        });
     }
 
     #[test]
