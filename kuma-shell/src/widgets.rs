@@ -149,6 +149,22 @@ pub fn discover(user: &Path, system: &Path) -> Vec<CustomWidget> {
     widgets
 }
 
+/// The widgets whose folders went since `before`: their placements leave
+/// the bar. One that is still there but failed to load stays placed, since
+/// a typo or a half-written widget.toml is fixed by saving again. Not at
+/// startup either, when a placement nobody knows may belong to a newer
+/// shell, and removing it would lose it when that version comes back
+/// (#182). Such a placement shows nothing, and the Widgets page can remove
+/// it.
+fn gone(before: &[String], now: &[CustomWidget], pools: &[PathBuf]) -> Vec<String> {
+    before
+        .iter()
+        .filter(|id| !now.iter().any(|widget| widget.id == **id))
+        .filter(|id| !pools.iter().any(|pool| pool.join(id).is_dir()))
+        .cloned()
+        .collect()
+}
+
 /// Load one widget directory. `stem` is the identity the directory grants;
 /// the manifest may not contradict it.
 fn load(dir: &Path, stem: &str) -> Result<CustomWidget, String> {
@@ -562,8 +578,10 @@ impl CustomWidgets {
         if generation != self.seen_generation {
             self.seen_generation = generation;
             let before: Vec<String> = self.widgets.iter().map(|w| w.id.clone()).collect();
-            if self.rediscover(&user_dir(), &system_dir()) {
-                self.prune(&before, settings, cx);
+            let pools = [user_dir(), system_dir()];
+            if self.rediscover(&pools[0], &pools[1]) {
+                let gone = gone(&before, &self.widgets, &pools);
+                settings.update(cx, |settings, cx| settings.prune_custom(&gone, cx));
                 cx.notify();
             }
         }
@@ -589,25 +607,6 @@ impl CustomWidgets {
             })
             .detach();
         }
-    }
-
-    /// Drop the config's placements for the widgets discovery just lost:
-    /// deleting a widget's directory unplaces it. Not at startup, when a
-    /// placement nobody knows may belong to a newer shell, and removing
-    /// it would lose it when that version comes back (#182). It shows
-    /// nothing on the bar, and the Widgets page can remove it.
-    fn prune(
-        &self,
-        before: &[String],
-        settings: &Entity<crate::settings::Settings>,
-        cx: &mut Context<Self>,
-    ) {
-        let gone: Vec<String> = before
-            .iter()
-            .filter(|id| !self.widgets.iter().any(|widget| widget.id == **id))
-            .cloned()
-            .collect();
-        settings.update(cx, |settings, cx| settings.prune_custom(&gone, cx));
     }
 }
 
@@ -1029,6 +1028,28 @@ mod tests {
             run_widget(find(&widgets, "plain")).is_err(),
             "a non-executable source is an honest error, not a shell reinterpretation"
         );
+    }
+
+    #[test]
+    fn only_a_widget_whose_folder_went_leaves_the_bar() {
+        let dir = pool("gone", |dir| {
+            write_widget(dir, "deleted", "command = \"echo a\"\n");
+            write_widget(dir, "broken", "command = \"echo b\"\n");
+            write_widget(dir, "fine", "command = \"echo c\"\n");
+        });
+        let pools = [dir.clone(), PathBuf::from("/nonexistent")];
+        let before: Vec<String> = discover(&dir, &pools[1])
+            .into_iter()
+            .map(|w| w.id)
+            .collect();
+        assert_eq!(before, ["broken", "deleted", "fine"]);
+        fs::remove_dir_all(dir.join("deleted")).unwrap();
+        // half written, as an editor leaves it
+        fs::write(dir.join("broken").join("widget.toml"), "").unwrap();
+        let now = discover(&dir, &pools[1]);
+        assert_eq!(now.len(), 1);
+        assert_eq!(gone(&before, &now, &pools), ["deleted"]);
+        fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

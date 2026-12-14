@@ -678,12 +678,14 @@ impl MonitorView {
     /// rename, the bytes fsynced first, the record 0600. A crash
     /// mid-write tears the temp file, never the state the next
     /// launch restores from.
-    fn save_state(&self) {
+    fn save_state(&mut self) {
         let Some(path) = &self.state_path else {
             return;
         };
-        if let Err(err) = kuma_platform::files::write_atomic(path, self.state_text().as_bytes()) {
-            log::error!("save state: {err}");
+        let text = self.state_text();
+        match kuma_platform::files::write_atomic(path, text.as_bytes()) {
+            Ok(()) => self.loaded_state.saved(&text, self.state_records()),
+            Err(err) => log::error!("save state: {err}"),
         }
     }
 

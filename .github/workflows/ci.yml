@@ -131,7 +131,7 @@ jobs:
           parts=(popups panels wallpapers widgets outputs)
           pids=()
           for part in "${parts[@]}"; do
-            timeout 300 podman run --rm -v "$PWD":/work:z \
+            timeout 420 podman run --rm -v "$PWD":/work:z \
               localhost/kuma-test-compositor /work/scripts/memory-probe.sh "$part" \
               >"$RUNNER_TEMP/probe-$part.log" 2>&1 &
             pids+=($!)

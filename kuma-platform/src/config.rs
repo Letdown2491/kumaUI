@@ -73,6 +73,14 @@ impl Loaded {
         }
     }
 
+    /// After a save: what it wrote is the file now, and `now` the records
+    /// it was made from. Without this, a later save would compare against
+    /// the file as it was at startup, and changing a setting back would
+    /// put a newer version's value back too.
+    pub fn saved(&mut self, text: &str, now: Vec<(String, String)>) {
+        *self = Self::new(text, now);
+    }
+
     /// The text to save, given the app's records now. A key the app did
     /// not change keeps the file's own lines, so a choice this version
     /// does not know survives. A key it does not know at all is kept as
@@ -147,6 +155,18 @@ mod tests {
             "sort=size\nscale=1.0\ntab0=/b\nlater=1\nlater=2\n",
             "a closed tab stays closed"
         );
+    }
+
+    #[test]
+    fn a_setting_changed_back_stays_as_chosen() {
+        let understood = records(&[("sort", "name")]);
+        let mut loaded = Loaded::new("sort=created\nlater=1\n", understood);
+        let other = records(&[("sort", "size")]);
+        let text = loaded.render(&other, |_| false);
+        loaded.saved(&text, other);
+        // back to what this version first made of the file
+        let back = records(&[("sort", "name")]);
+        assert_eq!(loaded.render(&back, |_| false), "sort=name\nlater=1\n");
     }
 
     #[test]

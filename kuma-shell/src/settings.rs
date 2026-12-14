@@ -1465,12 +1465,22 @@ impl Settings {
         }
     }
 
-    /// The text a save writes: the file as it was read, with the
-    /// changes made since. Settings and choices this version does not
-    /// know stay as the file had them.
-    fn to_text(&self) -> anyhow::Result<String> {
+    /// The file a save writes, as a table and as text: the file as it
+    /// was read, with the changes made since. Settings and choices this
+    /// version does not know stay as the file had them.
+    fn merged(&self) -> anyhow::Result<(toml::Table, String)> {
         let merged = merge_changes(&self.loaded.file, &self.loaded.understood, &self.table()?);
-        toml::to_string_pretty(&merged).map_err(anyhow::Error::msg)
+        let text = toml::to_string_pretty(&merged).map_err(anyhow::Error::msg)?;
+        Ok((merged, text))
+    }
+
+    /// After a save: what it wrote is the file now. Without this, a later
+    /// save would compare against the file as it was read, and changing a
+    /// setting back would put a newer version's value back too.
+    fn saved_as(&mut self, file: toml::Table) -> anyhow::Result<()> {
+        let understood = self.table()?;
+        self.loaded = Loaded { file, understood };
+        Ok(())
     }
 
     /// The built-in kinds placed on the bar, first seen, all sections.
@@ -1544,7 +1554,7 @@ impl Settings {
         }
     }
 
-    pub fn save(&self) {
+    pub fn save(&mut self) {
         let path = config_path();
         if let Some(parent) = path.parent()
             && let Err(err) = fs::create_dir_all(parent)
@@ -1552,14 +1562,19 @@ impl Settings {
             error!("creating config directory failed: {err:#}");
             return;
         }
-        match self.to_text() {
-            Ok(text) => {
+        match self.merged() {
+            Ok((merged, text)) => {
                 // one atomic rename: a crash or power loss mid-write
                 // must tear the temp file, never the user's whole
                 // config (a torn config.toml loads as defaults, and
                 // the next save would seal the loss)
-                if let Err(err) = kuma_platform::files::write_atomic(&path, text.as_bytes()) {
-                    error!("writing config to {:?} failed: {err:#}", path);
+                match kuma_platform::files::write_atomic(&path, text.as_bytes()) {
+                    Ok(()) => {
+                        if let Err(err) = self.saved_as(merged) {
+                            error!("remembering the saved config failed: {err:#}");
+                        }
+                    }
+                    Err(err) => error!("writing config to {:?} failed: {err:#}", path),
                 }
             }
             Err(err) => error!("serializing config failed: {err:#}"),
@@ -2094,7 +2109,7 @@ mod tests {
     }
 
     fn saved(settings: &Settings) -> toml::Table {
-        toml::from_str(&settings.to_text().unwrap()).unwrap()
+        toml::from_str(&settings.merged().unwrap().1).unwrap()
     }
 
     #[test]
@@ -2215,6 +2230,20 @@ mod tests {
                 Settings::from_text(&text).unwrap_or_else(|err| panic!("{path:?}: {err:#}"));
             assert_eq!(saved(&settings), file, "{path:?}");
         }
+    }
+
+    #[test]
+    fn a_setting_changed_back_stays_as_chosen() {
+        let mut settings = Settings::from_text("[theme]\nflavor = \"later\"\n").unwrap();
+        settings.theme.flavor = crate::palette::Flavor::Vibrant;
+        let (merged, _) = settings.merged().unwrap();
+        settings.saved_as(merged).unwrap();
+        // back to what this version first made of the file
+        settings.theme.flavor = crate::palette::Flavor::Faithful;
+        assert_eq!(
+            saved(&settings)["theme"]["flavor"].as_str(),
+            Some("faithful")
+        );
     }
 
     #[test]

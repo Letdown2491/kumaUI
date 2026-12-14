@@ -11,18 +11,24 @@ pub(super) const TAB_RESTORE_MAX: usize = 32;
 /// rename, the bytes fsynced first, the record 0600. A crash or power
 /// loss mid-write must tear the temp file, never the state the next
 /// launch restores from.
-pub(super) fn write_state_atomically(path: PathBuf, text: String) {
-    if let Err(err) = kuma_platform::files::write_atomic(&path, text.as_bytes()) {
-        log::error!("save state: {err}");
+pub(super) fn write_state_atomically(path: PathBuf, text: &str) -> bool {
+    match kuma_platform::files::write_atomic(&path, text.as_bytes()) {
+        Ok(()) => true,
+        Err(err) => {
+            log::error!("save state: {err}");
+            false
+        }
     }
 }
 
-/// The keys that number a list: `tab0`, `place3`.
+/// The keys Koguma always writes itself: the lists, `tab0` and `place3`,
+/// and `active`, which counts the tabs as they are now numbered.
 fn listed(key: &str) -> bool {
-    ["tab", "place"].iter().any(|list| {
-        key.strip_prefix(list)
-            .is_some_and(|number| number.parse::<usize>().is_ok())
-    })
+    key == "active"
+        || ["tab", "place"].iter().any(|list| {
+            key.strip_prefix(list)
+                .is_some_and(|number| number.parse::<usize>().is_ok())
+        })
 }
 
 impl Browser {
@@ -167,7 +173,7 @@ impl Browser {
         );
     }
 
-    pub(super) fn save_state_now(&self) {
+    pub(super) fn save_state_now(&mut self) {
         let Some(path) = Self::state_path() else {
             return;
         };
@@ -177,7 +183,10 @@ impl Browser {
             log::error!("state dir: {err}");
             return;
         }
-        write_state_atomically(path, self.state_text());
+        let text = self.state_text();
+        if write_state_atomically(path, &text) {
+            self.loaded_state.saved(&text, self.state_records());
+        }
     }
 
     /// What a save writes: this version's records, over what it did not
@@ -334,5 +343,11 @@ mod tests {
         // the trash itself was in front: the tab after it
         assert_eq!(front("tab0=/usr\ntab2=/etc\nactive=1\n"), Path::new("/etc"));
         assert_eq!(front("tab0=/usr\nactive=9\n"), Path::new("/usr"));
+        // and again after a save that changed nothing: the tabs are
+        // numbered afresh, so the front one must be too
+        let mut app = app();
+        let mut window = restored(&mut app, "tab0=/opt\ntab2=/usr\ntab3=/etc\nactive=2\n");
+        let saved = window.update(|browser, _, _| browser.state_text());
+        assert_eq!(front(&saved), Path::new("/usr"), "saved as {saved:?}");
     }
 }
