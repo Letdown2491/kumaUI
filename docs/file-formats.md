@@ -10,7 +10,7 @@ From 1.0 on:
 - **Going back is safe.** A version that finds a setting or choice it doesn't know ignores it, uses the default for that setting only, and leaves it in the file. When you update again, it is still there.
 - **A broken file is never silently lost.** What happens instead is listed for each file below.
 
-Going back has limits. You need to go back to a version that has these rules: the release after 0.17.0, or any later one. kuma-shell 0.15.0 to 0.17.0 also keep settings they don't know in `config.toml`, but remove widgets they don't know. Lists are saved whole, so if you change a list in the older version, such as the widgets on one side of the bar, anything in that list the older version didn't know is lost.
+Going back has limits. You need to go back to a version that has these rules: the apps released with kumaUI 0.18.0, or any later ones. kuma-shell 0.15.0 to 0.17.0 also keep settings they don't know in `config.toml`, but remove widgets they don't know. Lists are saved whole, so if you change a list in the older version, such as the widgets on one side of the bar, anything in that list the older version didn't know is lost.
 
 ## The files
 
@@ -40,7 +40,7 @@ Comments are lost the next time the shell saves.
 
 ### widget.toml
 
-[Writing bar widgets](widgets.md) explains the settings and what a widget's script can print, and the same promise covers both. Unknown settings are ignored. A widget with a missing or wrong setting doesn't show, and the log says why. The shell only reads these files, though installing a widget from Settings copies one in.
+[Writing bar widgets](widgets.md) explains the settings and what a widget's script can print, and the same promise covers both. Unknown settings are ignored. A widget with a missing or wrong setting doesn't show, and the log says why. It keeps its place on the bar, so fixing the file brings it back. The shell only reads these files, though installing a widget from Settings copies one in.
 
 ### kuma-term.conf
 

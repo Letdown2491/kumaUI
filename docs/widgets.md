@@ -100,7 +100,7 @@ To put it on the bar, choose Add in a section of the Widgets page, then
 drag it where you want it. Your own widgets can always show their icon,
 their text, or both.
 
-Deleting a widget's directory while the shell is running also takes it off the bar and out of `config.toml`. If you install it again, add it to the bar again. If you deleted it while the shell was not running, it stays on the Widgets page until you remove it there.
+Deleting a widget's directory while the shell is running also takes it off the bar and out of `config.toml`. A widget that can't be loaded, such as while you save a change or after a typo, keeps its place, and shows again once its `widget.toml` is right. If you install it again, add it to the bar again. If you deleted it while the shell was not running, it stays on the Widgets page until you remove it there.
 
 ## An example with JSON and an icon
 

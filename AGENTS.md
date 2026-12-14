@@ -137,7 +137,7 @@ note when something changes.
 `main`. You can also start it by hand. It has two jobs:
 
 - **Scripts, workflows, and docs:** runs ShellCheck (errors only),
-  actionlint, and the docs check.
+  actionlint, the docs check, and the memory probe's self-test.
 - **Build and test:** uses `build.sh` to build everything, check the
   formatting and clippy's warnings, run all the tests, and check that
   Koguma builds without video. Then it runs the smoke

@@ -157,7 +157,7 @@ With [shell integration](docs/handoffs/kumaos-term-shell-integration.md), Higuma
 
 `kuma-term -e <command>` runs a command instead of your shell, and closes when it ends. Programs can check for `KUMA_TERM=1` to see that they are running in Higuma.
 
-Its settings are in `~/.config/kuma-term/kuma-term.conf`. The color names match kitty's, so you can paste in the colors from a kitty theme. While the shell shares its wallpaper colors, they replace the background, text, and cursor colors, but not the 16 terminal colors. Other settings include `font_family`, `font_size`, `scrollback_lines`, `background_opacity`, and `copy_on_select`.
+Its settings are in `~/.config/kuma-term/kuma-term.conf`. The color names match kitty's, so you can paste in the colors from a kitty theme. While the shell shares its wallpaper colors, they replace the background, text, and cursor colors, but not the 16 terminal colors. Other settings include `font_family`, `font_size`, `scrollback_lines`, `background_opacity`, and `copy_on_select`. [docs/file-formats.md](docs/file-formats.md#kuma-termconf) lists them all.
 
 ## Kamuy, the system monitor
 
@@ -237,7 +237,7 @@ cargo build --release -p kuma-files --no-default-features
 
 ## Status
 
-kumaUI is a personal project, developed and tested mainly on one laptop running kumaOS 45 with niri. It is not packaged for other systems yet.
+kumaUI is a personal project, developed and tested mainly on one laptop running kumaOS 45 with niri. kumaOS includes the apps. There are no packages for other systems, so build them as described above.
 
 ## License
 
