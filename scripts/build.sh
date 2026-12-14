@@ -17,7 +17,7 @@ cd "$(dirname "$0")/.."
 
 IMAGE=localhost/kuma-dev-rust
 
-if [ ! -d vendor/zed ]; then
+if [ ! -d vendor/gpui ]; then
   echo "build: gpui is missing; run ./scripts/vendor-gpui.sh first" >&2
   exit 1
 fi

@@ -237,7 +237,7 @@ fn show(state: &Entity<DisplayPrompt>, cx: &mut App) {
         return;
     };
     let view_state = state.clone();
-    let opened = cx.open_window(window_options(displays[ix].id()), |window, cx| {
+    let opened = cx.open_window_sync(window_options(displays[ix].id()), |window, cx| {
         cx.new(|cx| PromptView::new(view_state, window, cx))
     });
     match opened {

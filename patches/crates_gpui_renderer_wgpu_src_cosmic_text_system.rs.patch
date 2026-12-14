@@ -1,0 +1,46 @@
+--- a/vendor/gpui/crates/gpui_renderer_wgpu/src/cosmic_text_system.rs
++++ b/vendor/gpui/crates/gpui_renderer_wgpu/src/cosmic_text_system.rs
+@@ -129,7 +129,8 @@ impl CosmicTextSystem {
+     }
+ 
+     pub fn new(system_font_fallback: &str) -> Self {
+-        let font_system = FontSystem::new();
++        let mut font_system = FontSystem::new();
++        remove_undrawable_emoji_faces(font_system.db_mut());
+ 
+         Self(RwLock::new(CosmicTextSystemState {
+             font_system,
+@@ -1183,6 +1184,33 @@ fn face_info_into_properties(
+     }
+ }
+ 
++/// KUMA PATCH: Fedora's Noto Color Emoji is a COLRv1 font. swash cannot draw
++/// those, and paints every emoji blank. kumaOS adds the bitmap build under the
++/// same family name, and which of the two a fallback picks depends on the
++/// order the font folders are read in, so the COLRv1 one has to go before any
++/// text is laid out.
++fn remove_undrawable_emoji_faces(db: &mut cosmic_text::fontdb::Database) {
++    let undrawable = db
++        .faces()
++        .filter(|face| face.families.iter().any(|(name, _)| name.contains("Emoji")))
++        .map(|face| face.id)
++        .filter(|id| {
++            db.with_face_data(*id, |data, face_index| {
++                ttf_parser::Face::parse(data, face_index).is_ok_and(|face| {
++                    let tables = face.tables();
++                    tables.colr.is_some_and(|colr| !colr.is_simple())
++                        && tables.cbdt.is_none()
++                        && tables.sbix.is_none()
++                })
++            })
++            .unwrap_or(false)
++        })
++        .collect_vec();
++    for id in undrawable {
++        db.remove_face(id);
++    }
++}
++
+ fn has_color_glyphs(db: &cosmic_text::fontdb::Database, id: cosmic_text::fontdb::ID) -> bool {
+     db.with_face_data(id, |data, face_index| {
+         ttf_parser::Face::parse(data, face_index)

@@ -196,23 +196,26 @@ fn toggle_mark(
     toggle: Option<(crate::tray::ToggleType, crate::tray::ToggleState)>,
 ) -> gpui::AnyElement {
     let theme = crate::theme::current();
-    let (glyph, color) = match toggle {
-        Some((_, crate::tray::ToggleState::On)) => (
-            match toggle.map(|(kind, _)| kind) {
-                Some(crate::tray::ToggleType::Radio) => "●",
-                _ => "✓",
-            },
-            rgb(theme.text),
-        ),
-        Some((_, crate::tray::ToggleState::Unknown)) => ("✓", rgb(theme.text_dim)),
-        _ => ("", rgb(theme.text_dim)),
-    };
+    let (glyph, dim) = mark(toggle);
     div()
         .w(px(14.))
         .text_size(px(design::TEXT_SMALL))
-        .text_color(color)
+        .text_color(rgb(if dim { theme.text_dim } else { theme.text }))
         .child(glyph)
         .into_any_element()
+}
+
+/// A toggle's mark, and whether it is dim: its state is not known.
+fn mark(
+    toggle: Option<(crate::tray::ToggleType, crate::tray::ToggleState)>,
+) -> (&'static str, bool) {
+    use crate::tray::{ToggleState, ToggleType};
+    match toggle {
+        Some((ToggleType::Radio, ToggleState::On)) => ("●", false),
+        Some((_, ToggleState::On)) => ("✓", false),
+        Some((_, ToggleState::Unknown)) => ("✓", true),
+        Some((_, ToggleState::Off)) | None => ("", true),
+    }
 }
 
 impl Render for TrayMenuView {
@@ -225,5 +228,29 @@ impl Render for TrayMenuView {
             window,
             cx,
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::mark;
+    use crate::tray::{ToggleState, ToggleType};
+
+    #[test]
+    fn a_toggle_is_marked_only_when_it_is_or_may_be_on() {
+        assert_eq!(
+            mark(Some((ToggleType::Checkmark, ToggleState::On))),
+            ("✓", false)
+        );
+        assert_eq!(
+            mark(Some((ToggleType::Radio, ToggleState::On))),
+            ("●", false)
+        );
+        assert_eq!(
+            mark(Some((ToggleType::Checkmark, ToggleState::Unknown))),
+            ("✓", true)
+        );
+        assert_eq!(mark(Some((ToggleType::Checkmark, ToggleState::Off))).0, "");
+        assert_eq!(mark(None).0, "");
     }
 }

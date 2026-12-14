@@ -2,11 +2,13 @@ use crate::keys::KeyTarget as _;
 use kuma_platform::design;
 use std::time::Duration;
 
-use chrono::{Datelike, Local, NaiveDate, Timelike};
 use gpui::{
     App, Context, Div, Entity, FontWeight, Render, SharedString, Window, div, prelude::*, px, rgb,
 };
+use jiff::ToSpan as _;
+use jiff::civil::{Date, date};
 
+use crate::clock::{self, Locale};
 use crate::panel_kit as kit;
 use crate::settings::Settings;
 
@@ -35,7 +37,7 @@ impl CalendarView {
         cx.observe(&settings, |_, _, cx| cx.notify()).detach();
         // redraws when the minute changes, and stops with the panel
         cx.spawn(async move |this, cx| {
-            let minute = || Local::now().format("%F %H:%M").to_string();
+            let minute = || clock::now().strftime("%F %H:%M").to_string();
             let mut shown = minute();
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -60,27 +62,15 @@ impl CalendarView {
         }
     }
 
-    fn today() -> NaiveDate {
-        Local::now().date_naive()
-    }
-
-    /// (year, month) shifted by whole months without chrono's
-    /// overflow-on-month-end traps: arithmetic on the (year, month) pair.
-    fn shifted(&self) -> (i32, u32) {
-        let today = Self::today();
-        let total = today.year() * 12 + today.month() as i32 - 1 + self.month_offset;
-        (total.div_euclid(12), (total.rem_euclid(12) as u32) + 1)
+    fn today() -> Date {
+        clock::now().date()
     }
 
     /// The time, with a smaller AM or PM, over the full date.
-    fn now(&self, locale: chrono::Locale, cx: &App) -> Div {
+    fn now(&self, locale: Locale, cx: &App) -> Div {
         let theme = crate::theme::current();
-        let now = Local::now();
-        let time = crate::settings::format_time(
-            now.hour(),
-            now.minute(),
-            self.settings.read(cx).clock.twelve_hour,
-        );
+        let now = clock::now();
+        let time = clock::time_label(&now, self.settings.read(cx).clock.twelve_hour);
         let (time, half) = match time.split_once(' ') {
             Some((time, half)) => (time.to_string(), Some(half.to_string())),
             None => (time, None),
@@ -104,11 +94,11 @@ impl CalendarView {
                     )
                     .children(half.map(|half| div().text_size(px(design::TEXT_TITLE)).child(half))),
             )
-            .child(
-                div()
-                    .text_size(px(design::TEXT_HEADING))
-                    .child(now.format_localized("%A, %B %-d, %Y", locale).to_string()),
-            )
+            .child(div().text_size(px(design::TEXT_HEADING)).child(format!(
+                "{}, {}",
+                clock::long_date(now.date(), locale),
+                now.year()
+            )))
     }
 
     /// How the whole shell shows times. It lives here because the
@@ -163,22 +153,11 @@ impl CalendarView {
 impl Render for CalendarView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let today = Self::today();
-        let (year, month) = self.shifted();
-        let first = NaiveDate::from_ymd_opt(year, month, 1).expect("first of a real month");
-        // Monday-first column of the 1st
-        let lead = first.weekday().num_days_from_monday() as usize;
-        let mut days: Vec<Option<NaiveDate>> = (0..lead)
-            .map(|_| None::<NaiveDate>)
-            .chain(
-                (1..=31)
-                    .filter_map(|day| NaiveDate::from_ymd_opt(year, month, day))
-                    .map(Some),
-            )
-            .collect();
-        days.resize(GRID_CELLS, None);
+        let first = month_first(today, self.month_offset);
+        let days = month_days(first);
 
-        let locale = clock_locale();
-        let header = format!("{} {}", month_name(month, locale), year);
+        let locale = clock::locale();
+        let header = format!("{} {}", clock::month_name(first, locale), first.year());
 
         // content is intrinsic-height (no size_full): the measurement below
         // is the sum of its rows, which becomes the panel height
@@ -240,42 +219,27 @@ impl Render for CalendarView {
     }
 }
 
-/// The month's name in the system locale, via chrono's localized
-/// formatting (the bar clock's date line reads the same locale).
-fn month_name(month: u32, locale: chrono::Locale) -> String {
-    chrono::NaiveDate::from_ymd_opt(2024, month, 1)
-        .map(|first| first.format_localized("%B", locale).to_string())
-        .unwrap_or_default()
+/// The first of the month `offset` months from `day`'s. It counts whole
+/// months, as shifting the day itself would have to settle the 31st of a
+/// short month.
+fn month_first(day: Date, offset: i32) -> Date {
+    let total = i32::from(day.year()) * 12 + i32::from(day.month()) - 1 + offset;
+    date(
+        total.div_euclid(12) as i16,
+        total.rem_euclid(12) as i8 + 1,
+        1,
+    )
 }
 
-/// The system locale for date names, resolved once: `LC_ALL`, then
-/// `LC_TIME`, then `LANG` (glibc's precedence), the value cut to its
-/// language_country tag. Undetected or unknown, the English names,
-/// which is what the faces printed before this existed. The bar
-/// clock's date line reads it too.
-pub(crate) fn clock_locale() -> chrono::Locale {
-    static LOCALE: std::sync::OnceLock<chrono::Locale> = std::sync::OnceLock::new();
-    *LOCALE.get_or_init(|| {
-        let raw = ["LC_ALL", "LC_TIME", "LANG"]
-            .iter()
-            .find_map(|key| std::env::var(key).ok().filter(|value| !value.is_empty()))
-            .unwrap_or_default();
-        locale_from_name(locale_tag(&raw))
-    })
-}
-
-/// The locale tag inside a locale string: the encoding ("de_DE.UTF-8")
-/// and the modifier ("de_DE@euro") name the same date vocabulary.
-pub(crate) fn locale_tag(raw: &str) -> &str {
-    let tag = raw.split('.').next().unwrap_or(raw);
-    tag.split('@').next().unwrap_or(tag)
-}
-
-/// A locale tag to chrono's locale, English when unknown. Kept small
-/// and total so the clock can never fail on a strange value of LANG.
-pub(crate) fn locale_from_name(tag: &str) -> chrono::Locale {
-    use std::str::FromStr;
-    chrono::Locale::from_str(tag).unwrap_or(chrono::Locale::en_US)
+/// The grid's cells for the month opening on `first`, Monday first.
+fn month_days(first: Date) -> Vec<Option<Date>> {
+    let lead = first.weekday().to_monday_zero_offset() as usize;
+    let mut days = vec![None; lead];
+    days.extend(
+        (1..=first.days_in_month()).map(|day| Some(date(first.year(), first.month(), day))),
+    );
+    days.resize(GRID_CELLS, None);
+    days
 }
 
 /// One month-step button: a chevron glyph that hovers, the kit's ghost
@@ -304,20 +268,17 @@ fn nav_button(
         )
 }
 
-fn weekday_row(locale: chrono::Locale) -> Div {
+fn weekday_row(locale: Locale) -> Div {
     // Monday-first: 2024-01-01 is a Monday; each initial is the first
     // two characters of the day's abbreviated name in the locale
     // ("Mo", "Di", "Mi" for German), the shape the English const had
-    let monday = NaiveDate::from_ymd_opt(2024, 1, 1).expect("2024 opens on a Monday");
+    let monday = date(2024, 1, 1);
     div()
         .grid()
         .grid_cols(7)
         .gap_0p5()
-        .children((0..7).map(|offset| {
-            let day = monday + chrono::Duration::days(offset);
-            let name: String = day
-                .format_localized("%a", locale)
-                .to_string()
+        .children((0..7i64).map(|offset| {
+            let name: String = clock::weekday_short(monday + offset.days(), locale)
                 .chars()
                 .take(2)
                 .collect();
@@ -332,7 +293,7 @@ fn weekday_row(locale: chrono::Locale) -> Div {
         }))
 }
 
-fn day_cell(date: NaiveDate, is_today: bool) -> gpui::Stateful<Div> {
+fn day_cell(date: Date, is_today: bool) -> gpui::Stateful<Div> {
     let day = date.day().to_string();
     let cell = div()
         .id(SharedString::from(format!("day-{}", date)))
@@ -354,5 +315,37 @@ fn day_cell(date: NaiveDate, is_today: bool) -> gpui::Stateful<Div> {
             .font_weight(FontWeight::SEMIBOLD)
     } else {
         cell.hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn months_step_across_years() {
+        let day = date(2026, 12, 31);
+        assert_eq!(month_first(day, 0), date(2026, 12, 1));
+        assert_eq!(month_first(day, 1), date(2027, 1, 1));
+        assert_eq!(month_first(day, 2), date(2027, 2, 1));
+        assert_eq!(month_first(day, -12), date(2025, 12, 1));
+        assert_eq!(month_first(date(2027, 1, 15), -1), date(2026, 12, 1));
+    }
+
+    #[test]
+    fn a_month_starts_under_its_weekday() {
+        // December 2026 opens on a Tuesday
+        let days = month_days(date(2026, 12, 1));
+        assert_eq!(days.len(), GRID_CELLS);
+        assert_eq!(days[0], None);
+        assert_eq!(days[1], Some(date(2026, 12, 1)));
+        assert_eq!(days[31], Some(date(2026, 12, 31)));
+        assert_eq!(days[32], None);
+        // a Sunday start takes the last column, and fits
+        let days = month_days(date(2026, 3, 1));
+        assert_eq!(days[6], Some(date(2026, 3, 1)));
+        assert_eq!(days[36], Some(date(2026, 3, 31)));
+        // a leap day
+        assert_eq!(month_days(date(2028, 2, 1)).iter().flatten().count(), 29);
     }
 }

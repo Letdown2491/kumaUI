@@ -1,6 +1,6 @@
---- a/vendor/zed/crates/gpui_wgpu/src/wgpu_renderer.rs
-+++ b/vendor/zed/crates/gpui_wgpu/src/wgpu_renderer.rs
-@@ -309,43 +309,34 @@
+--- a/vendor/gpui/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
++++ b/vendor/gpui/crates/gpui_renderer_wgpu/src/wgpu_renderer.rs
+@@ -309,43 +309,34 @@ impl WgpuRenderer {
              .window_handle()
              .map_err(|e| anyhow::anyhow!("Failed to get window handle: {e}"))?;
  
@@ -63,7 +63,7 @@
          };
  
          let atlas = Arc::new(WgpuAtlas::from_context(context));
-@@ -2213,13 +2204,12 @@
+@@ -2227,13 +2218,12 @@ impl WgpuRenderer {
              // may need more time to come back (e.g. after suspend/resume).
              std::thread::sleep(std::time::Duration::from_millis(350));
  
@@ -81,7 +81,7 @@
              )?;
              *gpu_context.borrow_mut() = Some(new_context);
              surface
-@@ -2522,6 +2512,44 @@
+@@ -2808,6 +2798,44 @@ fn instance_range(range: Range<usize>) -> Range<u32> {
      range.start as u32..range.end as u32
  }
  

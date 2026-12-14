@@ -8,6 +8,7 @@ pub mod battery;
 pub mod bluetooth_panel;
 pub mod bluez;
 pub mod calendar;
+pub mod clock;
 pub mod controls;
 pub mod ddc;
 pub mod display_prompt;

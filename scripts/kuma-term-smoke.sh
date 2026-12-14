@@ -43,8 +43,14 @@ export SWAYSOCK="$(ls "$XDG_RUNTIME_DIR"/sway-ipc.* 2>/dev/null | head -1)"
 "$TERM_BIN" >/tmp/kuma-term.log 2>&1 &
 TERM_PID=$!
 
-# give it time to map the window, spawn the shell, and settle
-sleep 3
+# wait for its window, which takes longer on a busy machine, then give the
+# shell time to spawn and settle
+for _ in $(seq 60); do
+	swaymsg -t get_tree | grep -q '"app_id": "kuma-term"' && break
+	kill -0 "$TERM_PID" 2>/dev/null || break
+	sleep 0.25
+done
+sleep 2
 
 kill -0 "$TERM_PID" 2>/dev/null || { cat /tmp/kuma-term.log; fail "kuma-term exited early"; }
 

@@ -1,6 +1,6 @@
---- a/vendor/zed/crates/gpui_linux/src/linux/platform.rs
-+++ b/vendor/zed/crates/gpui_linux/src/linux/platform.rs
-@@ -811,6 +811,16 @@
+--- a/vendor/gpui/crates/gpui_platform_linux/src/linux/platform.rs
++++ b/vendor/gpui/crates/gpui_platform_linux/src/linux/platform.rs
+@@ -807,6 +807,16 @@ impl Platform for LinuxPlatform {
          self.connection.borrow().open_window(handle, options)
      }
  

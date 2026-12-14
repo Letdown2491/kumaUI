@@ -1708,7 +1708,7 @@ mod tests {
     fn rename_opens_with_the_name_selected_so_typing_replaces() {
         let lab = Lab::new("rename-select-all");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -1806,7 +1806,7 @@ mod tests {
         fs::write(lab.live.join("notes.txt"), "live version").unwrap();
         fs::remove_file(lab.live.join("notes.txt")).unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.live);
@@ -1843,7 +1843,7 @@ mod tests {
         // than enqueue a silent overwrite
         fs::write(lab.live.join("notes.txt"), "live version").unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.live);
@@ -1882,7 +1882,7 @@ mod tests {
     fn select_all_delete_trashes_everything_and_the_window_lives() {
         let lab = Lab::new("select-all-trash");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -1921,7 +1921,7 @@ mod tests {
     fn the_cut_set_follows_the_clipboard() {
         let lab = Lab::new("cut-set");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -1961,7 +1961,7 @@ mod tests {
     fn paste_into_folder_targets_the_given_dir() {
         let lab = Lab::new("paste-into");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -1984,7 +1984,7 @@ mod tests {
     fn conflict_dialog_keyboard_decide_and_toggle() {
         let lab = Lab::new("conflict-keys");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -2044,7 +2044,7 @@ mod rename_conflict {
         fs::write(dir.join("b.txt"), "the innocent\n").unwrap();
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
@@ -2280,7 +2280,7 @@ mod op_run {
         fs::create_dir_all(&dest).unwrap();
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = app.open_window(|window, cx| Browser::new(Some(dest.clone()), window, cx));
@@ -2365,7 +2365,7 @@ mod browser_rename {
         fs::write(dir.join("notes.txt"), "hello").unwrap();
 
         let mut app = TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
@@ -2404,7 +2404,7 @@ mod browser_rename {
         fs::write(dir.join("notes.txt"), "hello").unwrap();
 
         let mut app = TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));

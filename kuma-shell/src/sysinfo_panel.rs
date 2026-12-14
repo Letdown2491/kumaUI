@@ -124,21 +124,7 @@ impl SysPanelView {
                     ),
                     None => "n/a".into(),
                 };
-                let uptime = sysmon
-                    .uptime
-                    .map(|secs| {
-                        let days = secs / 86_400;
-                        let hours = (secs % 86_400) / 3600;
-                        let minutes = (secs % 3600) / 60;
-                        if days > 0 {
-                            format!("{days}d {hours}h")
-                        } else if hours > 0 {
-                            format!("{hours}h {minutes}m")
-                        } else {
-                            format!("{minutes}m")
-                        }
-                    })
-                    .unwrap_or_else(|| "n/a".into());
+                let uptime = sysmon.uptime.map(uptime).unwrap_or_else(|| "n/a".into());
                 div()
                     .flex()
                     .flex_col()
@@ -215,20 +201,7 @@ impl SysPanelView {
                     .child(row(stat("Mount", mount, false), div()))
             }
             SysPanel::Battery => {
-                let status = match sysmon.battery {
-                    Some(battery) => {
-                        if battery.percent >= 100 {
-                            "full"
-                        } else if battery.charging {
-                            "charging"
-                        } else if battery.on_ac {
-                            "on AC (held)"
-                        } else {
-                            "discharging"
-                        }
-                    }
-                    None => "n/a",
-                };
+                let status = sysmon.battery.map_or("n/a", battery_status);
                 div().flex().flex_col().gap_2().child(row(
                     stat(
                         "Charge",
@@ -318,5 +291,60 @@ impl Render for SysPanelView {
             window,
             cx,
         )
+    }
+}
+
+/// The two largest units, which is as close as anyone reads it.
+fn uptime(secs: u64) -> String {
+    let days = secs / 86_400;
+    let hours = (secs % 86_400) / 3600;
+    let minutes = (secs % 3600) / 60;
+    if days > 0 {
+        format!("{days}d {hours}h")
+    } else if hours > 0 {
+        format!("{hours}h {minutes}m")
+    } else {
+        format!("{minutes}m")
+    }
+}
+
+fn battery_status(battery: crate::sysmon::Battery) -> &'static str {
+    if battery.percent >= 100 {
+        "full"
+    } else if battery.charging {
+        "charging"
+    } else if battery.on_ac {
+        "on AC (held)"
+    } else {
+        "discharging"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uptime_reads_in_its_two_largest_units() {
+        assert_eq!(uptime(59), "0m");
+        assert_eq!(uptime(3599), "59m");
+        assert_eq!(uptime(3600), "1h 0m");
+        assert_eq!(uptime(86_399), "23h 59m");
+        assert_eq!(uptime(90_000), "1d 1h");
+    }
+
+    #[test]
+    fn a_battery_held_below_full_is_not_discharging() {
+        let status = |percent, charging, on_ac| {
+            battery_status(crate::sysmon::Battery {
+                percent,
+                charging,
+                on_ac,
+            })
+        };
+        assert_eq!(status(80, false, true), "on AC (held)");
+        assert_eq!(status(80, true, true), "charging");
+        assert_eq!(status(80, false, false), "discharging");
+        assert_eq!(status(100, false, true), "full");
     }
 }

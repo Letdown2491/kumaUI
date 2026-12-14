@@ -390,7 +390,7 @@ pub fn step(step: Step, cx: &mut App) {
         ..Default::default()
     });
     let view_host = host.clone();
-    match cx.open_window(options, |window, cx| {
+    match cx.open_window_sync(options, |window, cx| {
         cx.new(|cx| SwitcherView::new(view_host, window, cx))
     }) {
         Ok(window) => host.update(cx, |host, _| host.window = Some(window)),

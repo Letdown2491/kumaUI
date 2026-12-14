@@ -49,7 +49,7 @@ pub(crate) fn ensure_browser(cx: &mut App) -> Option<gpui::WindowHandle<Browser>
         return Some(handle);
     }
     let bounds = Bounds::centered(None, size(px(960.), px(640.)), cx);
-    match cx.open_window(
+    match cx.open_window_sync(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             app_id: Some("kuma-files".into()),
@@ -91,7 +91,7 @@ pub(crate) fn open_or_focus(path: PathBuf, cx: &mut App) {
         return;
     }
     let bounds = Bounds::centered(None, size(px(1200.), px(800.)), cx);
-    match cx.open_window(
+    match cx.open_window_sync(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             app_id: Some("kuma-files".into()),
@@ -1086,7 +1086,7 @@ mod tests {
         )
         .unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(crate::icons::Assets),
         );
         let mut window = open_viewer(&mut app, &clip);
@@ -1142,7 +1142,7 @@ mod tests {
         )
         .unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(crate::icons::Assets),
         );
         let mut window = open_viewer(&mut app, &clip);
@@ -1168,7 +1168,7 @@ mod tests {
         fs::write(lab.dir.join("b.jpg"), png_bytes(8, 8)).unwrap();
         fs::write(lab.dir.join("note.txt"), b"not an image").unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(crate::icons::Assets),
         );
         let mut window = open_viewer(&mut app, &lab.dir.join("a.png"));
@@ -1197,7 +1197,7 @@ mod tests {
         fs::write(lab.dir.join("b.jpg"), png_bytes(8, 8)).unwrap();
         fs::write(lab.dir.join("note.txt"), b"text between images").unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(crate::icons::Assets),
         );
         let mut window = open_viewer(&mut app, &lab.dir.join("a.png"));
@@ -1219,7 +1219,7 @@ mod tests {
         let lab = Lab::new("rotate");
         fs::write(lab.dir.join("photo.png"), png_bytes(20, 10)).unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(crate::icons::Assets),
         );
         let mut window = open_viewer(&mut app, &lab.dir.join("photo.png"));
@@ -1252,7 +1252,7 @@ mod tests {
         fs::write(lab.dir.join("doc.pdf"), two_page_pdf()).unwrap();
         fs::write(lab.dir.join("doc2.pdf"), two_page_pdf()).unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(crate::icons::Assets),
         );
         let mut window = open_viewer(&mut app, &lab.dir.join("doc.pdf"));
@@ -1291,7 +1291,7 @@ mod tests {
         // a NUL in the head: the binary smell the text rung reads
         fs::write(lab.dir.join("blob.dat"), b"bin\0ary").unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(crate::icons::Assets),
         );
         let mut window = open_viewer(&mut app, &lab.dir.join("blob.dat"));
@@ -1313,7 +1313,7 @@ mod tests {
         // it to the editor; only a direct CLI call lands here
         assert!(!is_openable("notes.txt"));
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(crate::icons::Assets),
         );
         let mut window = open_viewer(&mut app, &lab.dir.join("notes.txt"));

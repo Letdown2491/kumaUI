@@ -1,6 +1,6 @@
 # kumaUI
 
-kumaUI is a Wayland desktop: a shell, a file manager, a terminal, and a system monitor. It is written in Rust with [gpui](https://github.com/zed-industries/zed), the UI framework from the Zed editor.
+kumaUI is a Wayland desktop: a shell, a file manager, a terminal, and a system monitor. It is written in Rust with [gpui](https://github.com/zed-industries/gpui), the UI framework from the Zed editor.
 
 It is made for [kumaOS](https://github.com/Letdown2491/kumaOS), a Fedora-based atomic system that runs the [niri](https://github.com/YaLTeR/niri) compositor. The shell also works on sway, and the apps do not need kumaOS.
 
@@ -157,7 +157,7 @@ With [shell integration](docs/handoffs/kumaos-term-shell-integration.md), Higuma
 
 `kuma-term -e <command>` runs a command instead of your shell, and closes when it ends. Programs can check for `KUMA_TERM=1` to see that they are running in Higuma.
 
-Its settings are in `~/.config/kuma-term/kuma-term.conf`. The color names match kitty's, so you can paste in the colors from a kitty theme. While the shell shares its wallpaper colors, they replace the background, text, and cursor colors, but not the 16 terminal colors. Other settings include `font_family`, `font_size`, `scrollback_lines`, `background_opacity`, and `copy_on_select`.
+Its settings are in `~/.config/kuma-term/kuma-term.conf`. The color names match kitty's, so you can paste in the colors from a kitty theme. While the shell shares its wallpaper colors, they replace the background, text, and cursor colors, but not the 16 terminal colors. Other settings include `font_family`, `font_size`, `scrollback_lines`, `background_opacity`, and `copy_on_select`. [docs/file-formats.md](docs/file-formats.md#kuma-termconf) lists them all.
 
 ## Kamuy, the system monitor
 
@@ -226,6 +226,7 @@ cargo build --release -p kuma-files --no-default-features
 
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release
 - [docs/widgets.md](docs/widgets.md): how to write a bar widget
+- [docs/file-formats.md](docs/file-formats.md): the settings and saved-state files, and what keeps working between versions
 - [CONTEXT.md](CONTEXT.md): how the code is organized, and what its terms mean
 - [docs/adr/](docs/adr/): the main technical decisions, and the reasons for them
 - [VENDORED.md](VENDORED.md): why gpui is included, and what kumaUI changes in it
@@ -236,7 +237,7 @@ cargo build --release -p kuma-files --no-default-features
 
 ## Status
 
-kumaUI is a personal project, developed and tested mainly on one laptop running kumaOS 45 with niri. It is not packaged for other systems yet.
+kumaUI is a personal project, developed and tested mainly on one laptop running kumaOS 45 with niri. kumaOS includes the apps. There are no packages for other systems, so build them as described above.
 
 ## License
 

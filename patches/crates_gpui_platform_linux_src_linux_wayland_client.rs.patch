@@ -1,6 +1,6 @@
---- a/vendor/zed/crates/gpui_linux/src/linux/wayland/client.rs
-+++ b/vendor/zed/crates/gpui_linux/src/linux/wayland/client.rs
-@@ -59,6 +59,9 @@
+--- a/vendor/gpui/crates/gpui_platform_linux/src/linux/wayland/client.rs
++++ b/vendor/gpui/crates/gpui_platform_linux/src/linux/wayland/client.rs
+@@ -60,6 +60,9 @@ use wayland_protocols::wp::text_input::zv3::client::zwp_text_input_v3::{
  use wayland_protocols::wp::text_input::zv3::client::{
      zwp_text_input_manager_v3, zwp_text_input_v3,
  };
@@ -10,7 +10,7 @@
  use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
  use wayland_protocols::xdg::activation::v1::client::{xdg_activation_token_v1, xdg_activation_v1};
  use wayland_protocols::xdg::decoration::zv1::client::{
-@@ -255,6 +258,8 @@
+@@ -256,6 +259,8 @@ pub struct Globals {
          Option<wp_fractional_scale_manager_v1::WpFractionalScaleManagerV1>,
      pub decoration_manager: Option<zxdg_decoration_manager_v1::ZxdgDecorationManagerV1>,
      pub layer_shell: Option<zwlr_layer_shell_v1::ZwlrLayerShellV1>,
@@ -19,7 +19,7 @@
      pub kde_blur_manager: Option<org_kde_kwin_blur_manager::OrgKdeKwinBlurManager>,
      pub background_effects_manager:
          Option<ext_background_effect_manager_v1::ExtBackgroundEffectManagerV1>,
-@@ -307,6 +312,7 @@
+@@ -308,6 +313,7 @@ impl Globals {
              fractional_scale_manager: globals.bind(&qh, 1..=1, ()).ok(),
              decoration_manager: globals.bind(&qh, 1..=1, ()).ok(),
              layer_shell: globals.bind(&qh, 1..=5, ()).ok(),
@@ -27,7 +27,7 @@
              kde_blur_manager: globals.bind(&qh, 1..=1, ()).ok(),
              background_effects_manager: globals.bind(&qh, 1..=1, ()).ok(),
              text_input_manager: globals.bind(&qh, 1..=1, ()).ok(),
-@@ -320,6 +326,19 @@
+@@ -321,6 +327,19 @@ impl Globals {
      }
  }
  
@@ -47,7 +47,7 @@
  #[derive(Default, Debug, Clone, PartialEq, Eq, Hash)]
  pub struct InProgressOutput {
      name: Option<String>,
-@@ -384,6 +403,7 @@
+@@ -386,6 +405,7 @@ pub(crate) struct WaylandClientState {
      wl_outputs: FxHashMap<ObjectId, wl_output::WlOutput>,
      // Registry global names of the outputs, for `global_remove`.
      output_globals: FxHashMap<u32, ObjectId>,
@@ -55,7 +55,7 @@
      keyboard_layout: LinuxKeyboardLayout,
      keymap_state: Option<xkb::State>,
      compose_state: Option<xkb::compose::State>,
-@@ -520,9 +540,216 @@
+@@ -522,9 +542,216 @@ pub(crate) enum DataSourceKind {
  pub(crate) struct ExternalDrag {
      source: wl_data_source::WlDataSource,
      bytes: Vec<u8>,
@@ -272,7 +272,7 @@
  fn file_uri_list(paths: &FileDragPaths) -> String {
      paths
          .entries()
-@@ -698,12 +925,45 @@
+@@ -700,12 +927,45 @@ impl WaylandClientStatePtr {
          let source =
              data_device_manager.create_data_source(&state.globals.qh, DataSourceKind::Drag);
          source.offer(FILE_LIST_MIME_TYPE.to_string());
@@ -320,7 +320,7 @@
              window,
          });
          true
-@@ -1083,6 +1343,7 @@
+@@ -1086,6 +1346,7 @@ impl WaylandConnection {
              in_progress_outputs,
              output_globals,
              wl_outputs,
@@ -328,7 +328,7 @@
              windows: FxHashMap::default(),
              common,
              keyboard_layout: LinuxKeyboardLayout::new(UNKNOWN_KEYBOARD_LAYOUT_NAME),
-@@ -1347,6 +1608,25 @@
+@@ -1350,6 +1611,25 @@ impl WaylandConnection {
                  .map(|(_, output)| output.clone())
          });
  
@@ -354,7 +354,7 @@
          let appearance = state.common.borrow().appearance;
          let compositor_gpu = state.compositor_gpu.take();
  
-@@ -1361,6 +1641,7 @@
+@@ -1364,6 +1644,7 @@ impl WaylandConnection {
              parent,
              popup_grab,
              target_output,
@@ -362,7 +362,7 @@
          )?;
  
          if window.0.toplevel().is_some() {
-@@ -1371,6 +1652,42 @@
+@@ -1374,6 +1655,42 @@ impl WaylandConnection {
          Ok(Box::new(window))
      }
  
@@ -405,7 +405,7 @@
      pub(crate) fn set_cursor_style(&self, style: CursorStyle) {
          let mut state = self.0.borrow_mut();
  
-@@ -1667,8 +1984,19 @@
+@@ -1670,8 +1987,19 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
                  {
                      output.release();
                  }
@@ -426,7 +426,7 @@
                      this.report_displays_changed();
                  }
              }
-@@ -1678,6 +2006,7 @@
+@@ -1681,6 +2009,7 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStat
  }
  
  delegate_noop!(WaylandClientStatePtr: ignore xdg_activation_v1::XdgActivationV1);
@@ -434,11 +434,10 @@
  delegate_noop!(WaylandClientStatePtr: ignore xdg_system_bell_v1::XdgSystemBellV1);
  delegate_noop!(WaylandClientStatePtr: ignore wl_compositor::WlCompositor);
  delegate_noop!(WaylandClientStatePtr: ignore wp_cursor_shape_device_v1::WpCursorShapeDeviceV1);
-@@ -1884,6 +2213,91 @@
-         }
+@@ -1888,6 +2217,91 @@ impl Dispatch<zwlr_layer_surface_v1::ZwlrLayerSurfaceV1, ObjectId> for WaylandCl
      }
  }
-+
+ 
 +/// Sends what is waiting now: a lock or an unlock must not be lost to
 +/// whatever happens before the event loop's next pass.
 +fn flush(lock: &ext_session_lock_v1::ExtSessionLockV1) {
@@ -523,6 +522,7 @@
 +        }
 +    }
 +}
- 
++
  impl Dispatch<xdg_popup::XdgPopup, ObjectId> for WaylandClientStatePtr {
      fn event(
+         this: &mut Self,

@@ -1,6 +1,17 @@
---- a/vendor/zed/crates/gpui/src/app.rs
-+++ b/vendor/zed/crates/gpui/src/app.rs
-@@ -1834,6 +1834,24 @@
+--- a/vendor/gpui/crates/gpui/src/app.rs
++++ b/vendor/gpui/crates/gpui/src/app.rs
+@@ -1783,7 +1783,9 @@ impl App {
+         })
+     }
+ 
+-    pub(crate) fn open_window_sync<V: 'static + Render>(
++    /// Opens a new window before returning, where [`Self::open_window`] opens
++    /// it on a later tick. Every platform kumaUI runs on can do this.
++    pub fn open_window_sync<V: 'static + Render>(
+         &mut self,
+         options: crate::WindowOptions,
+         build_root_view: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+@@ -1846,6 +1848,24 @@ impl App {
          self.platform.unhide_other_apps();
      }
  
@@ -25,7 +36,7 @@
      /// Returns the list of currently active displays.
      pub fn displays(&self) -> Vec<Rc<dyn PlatformDisplay>> {
          self.platform.displays()
-@@ -2615,7 +2633,7 @@
+@@ -2627,7 +2647,7 @@ impl App {
                  drop(result.take());
              }
          });
@@ -34,7 +45,7 @@
      }
  
      /// Creates an `AsyncApp`, which can be cloned and has a static lifetime
-@@ -3536,6 +3554,7 @@
+@@ -3560,6 +3580,7 @@ impl App {
              }
              fn trail(window_id: WindowId, window: Box<Window>, cx: &mut App) -> Option<()> {
                  if window.removed {

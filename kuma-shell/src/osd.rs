@@ -377,7 +377,7 @@ impl Osd {
                         (bar.position, bar.bar_edge)
                     })
                     .unwrap_or((crate::settings::BarPosition::default(), 0.));
-                match cx.open_window(osd_window_options(edge + 8., position), |_, cx| {
+                match cx.open_window_sync(osd_window_options(edge + 8., position), |_, cx| {
                     cx.new(|_| OsdView {
                         content: Some(content.clone()),
                         height: OSD_HEIGHT,

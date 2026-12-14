@@ -1107,7 +1107,7 @@ mod tests {
         std::fs::write(lab.dir.join("photo.png"), b"x").unwrap();
         std::fs::write(lab.dir.join("doc.pdf"), b"x").unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -1142,7 +1142,7 @@ mod tests {
     fn the_menus_draw_and_the_calendar_applies_a_range() {
         let lab = Lab::new("filter-menus");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);

@@ -15,6 +15,7 @@ use gpui::{
     App, AppContext, Context, FocusHandle, Focusable, KeyDownEvent, Render, Window, WindowOptions,
     div, prelude::*, px, rgb, rgba,
 };
+use kuma_shell::clock;
 use kuma_shell::greeter::{self, GreetdClient, LoginOutcome};
 use kuma_shell::icons::KumaAssets;
 use kuma_shell::lock::AuthNote;
@@ -59,7 +60,7 @@ fn main() {
         let state = cx.new(GreeterState::new);
         // a failed window must not panic: greetd holds the VT and the
         // service decides whether to retry; exiting nonzero is honest
-        match cx.open_window(window_options(), |window, cx| {
+        match cx.open_window_sync(window_options(), |window, cx| {
             cx.new(|cx| GreeterView::new(state, window, cx))
         }) {
             Ok(_) => {}
@@ -204,7 +205,7 @@ impl GreeterState {
 
         let sessions =
             greeter::wayland_sessions(std::path::Path::new("/usr/share/wayland-sessions"));
-        let clock = chrono::Local::now().format("%H:%M").to_string();
+        let clock = clock::hhmm(&clock::now());
 
         // minute tick: the clock stays honest without repainting per frame
         cx.spawn(async move |this, cx| {
@@ -214,7 +215,7 @@ impl GreeterState {
                     .await;
                 let alive = this
                     .update(cx, |this, cx| {
-                        this.clock = chrono::Local::now().format("%H:%M").to_string();
+                        this.clock = clock::hhmm(&clock::now());
                         cx.notify();
                         true
                     })

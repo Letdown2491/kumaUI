@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use chrono::{Local, Timelike};
 use futures_lite::StreamExt;
 use gpui::{
     App, AppContext, Context, DisplayId, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
@@ -799,13 +798,9 @@ impl Render for LockView {
         let wallpaper = state.wallpaper.clone();
         let caps_on = window.capslock().on;
 
-        let now = Local::now();
-        let time = crate::settings::format_time(
-            now.hour(),
-            now.minute(),
-            state.settings.read(cx).clock.twelve_hour,
-        );
-        let date = now.format("%A, %B %e").to_string();
+        let now = crate::clock::now();
+        let time = crate::clock::time_label(&now, state.settings.read(cx).clock.twelve_hour);
+        let date = now.strftime("%A, %B %e").to_string();
 
         let theme = crate::theme::current();
         let name = state.name.clone();
@@ -1093,7 +1088,7 @@ pub fn ensure_surfaces(state: &Entity<LockState>, cx: &mut App) {
     let covered: Vec<DisplayId> = surfaces.iter().map(|(display, _)| *display).collect();
     let displays: Vec<DisplayId> = cx.displays().iter().map(|display| display.id()).collect();
     for display in uncovered(&displays, &covered) {
-        match cx.open_window(lock_window_options(display, session), |window, cx| {
+        match cx.open_window_sync(lock_window_options(display, session), |window, cx| {
             cx.new(|cx| LockView::new(state.clone(), window, cx))
         }) {
             Ok(handle) => surfaces.push((display, handle)),

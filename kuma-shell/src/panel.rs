@@ -909,7 +909,7 @@ fn open_panel(kind: PanelKind, target: Option<String>, cx: &mut App) {
     let mut close_steps: Vec<Box<dyn Fn(&mut App)>> = Vec::new();
     let mut windows: Vec<gpui::AnyWindowHandle> = Vec::new();
 
-    match cx.open_window(scrim_options(display_id), |_, cx| cx.new(|_| ScrimView)) {
+    match cx.open_window_sync(scrim_options(display_id), |_, cx| cx.new(|_| ScrimView)) {
         Ok(handle) => {
             windows.push(*handle);
             close_steps.push(Box::new(move |cx| {
@@ -921,7 +921,7 @@ fn open_panel(kind: PanelKind, target: Option<String>, cx: &mut App) {
         Err(err) => log::error!("failed to open {namespace} scrim: {err:#}"),
     }
 
-    let panel_close: Box<dyn Fn(&mut App)> = match cx.open_window(
+    let panel_close: Box<dyn Fn(&mut App)> = match cx.open_window_sync(
         panel_window_options(namespace, keyboard, display_id),
         |window, cx| {
             let view = kind.open_view(

@@ -16,7 +16,6 @@
 use std::process::Command;
 use std::sync::Arc;
 
-use chrono::Local;
 use gpui::{App, AppContext, Context, Entity};
 use serde::Deserialize;
 
@@ -484,7 +483,7 @@ fn named_notification(body: &str) -> Notification {
         body: body.into(),
         actions: Vec::new(),
         urgency: crate::notifications::Urgency::Normal,
-        received_at: Local::now(),
+        received_at: jiff::Timestamp::now(),
         expire_timeout: -1,
         closed: false,
     }
@@ -539,7 +538,7 @@ fn host_of(url: &str) -> Option<String> {
 /// A relative time, the list's second line: paired and last asked as
 /// ago-words, not unix numbers.
 pub fn relative(ts: u64) -> String {
-    let now = Local::now().timestamp().max(0) as u64;
+    let now = jiff::Timestamp::now().as_second().max(0) as u64;
     let delta = now.saturating_sub(ts);
     match delta {
         0..=59 => "just now".into(),
@@ -650,7 +649,7 @@ mod tests {
 
     #[test]
     fn relative_time_speaks_ago_words() {
-        let now = Local::now().timestamp() as u64;
+        let now = jiff::Timestamp::now().as_second() as u64;
         assert_eq!(relative(now), "just now");
         assert_eq!(relative(now - 120), "2m ago");
         assert_eq!(relative(now - 7200), "2h ago");

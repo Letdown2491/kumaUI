@@ -1213,7 +1213,7 @@ mod connect_tests {
     fn connect_dialog_paste_fills_the_form_from_a_uri() {
         let lab = Lab::new("connect-dialog-paste");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -1261,7 +1261,7 @@ mod connect_tests {
     fn connect_dialog_ctrl_a_selects_all() {
         let lab = Lab::new("connect-dialog-ctrl-a");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -1293,7 +1293,7 @@ mod connect_tests {
     fn clicking_a_connect_field_moves_the_caret_there() {
         let lab = Lab::new("connect-dialog-click-focus");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -1452,7 +1452,7 @@ mod connect_tests {
         }
         let lab = Lab::new("connect-dialog");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -1505,7 +1505,7 @@ mod connect_tests {
     fn connect_dialog_password_field_answers_the_first_prompt() {
         let lab = Lab::new("connect-dialog-password");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);

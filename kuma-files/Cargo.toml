@@ -14,7 +14,7 @@ log = "0.4"
 env_logger = "0.11"
 trash = "5"
 dirs = "7"
-image = "0.25"
+image = { workspace = true }
 smallvec = "1"
 anyhow = "1"
 notify = "8"
@@ -59,7 +59,7 @@ video = ["dep:ffmpeg-sys-next"]
 # only test builds pull this in; the release binary stays lean
 gpui = { workspace = true, features = ["test-support"] }
 # real font shaping so text-driven hitboxes have real bounds in tests
-gpui_wgpu = { workspace = true }
+gpui_renderer_wgpu = { workspace = true }
 
 [lints]
 workspace = true

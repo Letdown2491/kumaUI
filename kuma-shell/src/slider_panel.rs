@@ -438,11 +438,7 @@ impl Render for SliderPanelView {
                         let id = stream.id;
                         let stream_percent = stream.percent;
                         let icon = self.stream_icon(stream);
-                        let label = if stream.name.is_empty() || stream.name == stream.binary {
-                            stream.binary.clone()
-                        } else {
-                            format!("{} ({})", stream.name, stream.binary)
-                        };
+                        let label = stream_label(stream);
                         div()
                             .id(gpui::SharedString::from(format!("stream-{id}")))
                             .flex()
@@ -553,4 +549,54 @@ impl Render for SliderPanelView {
 fn nudged(percent: u8, event: &KeyDownEvent) -> Option<u8> {
     let way = crate::keys::slide(&event.keystroke)?;
     Some((i32::from(percent) + 5 * way).clamp(0, 100) as u8)
+}
+
+/// What is playing and the program playing it, once when they match.
+fn stream_label(stream: &Stream) -> String {
+    if stream.name.is_empty() || stream.name == stream.binary {
+        stream.binary.clone()
+    } else {
+        format!("{} ({})", stream.name, stream.binary)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_arrows_move_a_slider_within_its_ends() {
+        let press = |percent, key| {
+            let event = KeyDownEvent {
+                keystroke: gpui::Keystroke::parse_with_os(key, gpui::OperatingSystem::Linux)
+                    .unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            nudged(percent, &event)
+        };
+        assert_eq!(press(50, "right"), Some(55));
+        assert_eq!(press(50, "left"), Some(45));
+        assert_eq!(press(98, "right"), Some(100));
+        assert_eq!(press(3, "left"), Some(0));
+        // the panel moves between rows with these
+        assert_eq!(press(50, "down"), None);
+        assert_eq!(press(50, "tab"), None);
+    }
+
+    #[test]
+    fn a_stream_says_its_program_once() {
+        let label = |name: &str, binary: &str| {
+            stream_label(&Stream {
+                id: 1,
+                name: name.into(),
+                binary: binary.into(),
+                percent: 50,
+                muted: false,
+            })
+        };
+        assert_eq!(label("A song", "mpv"), "A song (mpv)");
+        assert_eq!(label("mpv", "mpv"), "mpv");
+        assert_eq!(label("", "mpv"), "mpv");
+    }
 }

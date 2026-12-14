@@ -2156,7 +2156,7 @@ mod tests {
             fs::write(lab.dir.join(format!("bulk{i:02}.txt")), "x").unwrap();
         }
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -2213,7 +2213,7 @@ mod browser_scroll_repro {
         }
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
@@ -2292,7 +2292,7 @@ mod browser_scroll_repro {
 
         for mode in [ViewMode::List, ViewMode::Icons] {
             let mut app = gpui::TestApp::with_text_system_and_assets(
-                Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+                Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
                 Arc::new(icons::Assets),
             );
             let mut window = app.open_window(|window, cx| {
@@ -2338,7 +2338,7 @@ mod browser_scroll_repro {
         }
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
@@ -2447,7 +2447,7 @@ mod browser_scroll_repro {
         }
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &dir);
@@ -2493,7 +2493,7 @@ mod browser_scroll_repro {
         }
 
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &dir);

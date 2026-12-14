@@ -39,3 +39,4 @@ IPC backwards-compatibility contract in the niri wiki.
   for #111. The switch remains cheap if this ever changes: all wire
   parsing concentrates in `parse_event` plus the request helpers, and the
   neutral `SessionEvent` surface would not move.
+- Update 2026-12-13: the Orchard Flatpaks were dropped (#109, closed as not planned). kumaOS ships binaries built from this source, and other people build their own, so the licence reason above still holds.

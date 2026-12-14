@@ -910,7 +910,7 @@ mod tests {
             body: String::new(),
             actions: Vec::new(),
             urgency: crate::notifications::Urgency::Normal,
-            received_at: chrono::Local::now(),
+            received_at: jiff::Timestamp::now(),
             expire_timeout: -1,
             closed: false,
         }

@@ -298,6 +298,9 @@ pub(crate) struct Browser {
     /// A knob save is queued behind the debounce clock (see
     /// `save_state`).
     save_pending: bool,
+    /// The state file as it was read, so a save keeps what a newer
+    /// version wrote.
+    loaded_state: kuma_platform::config::Loaded,
     /// The first visible-order position the list window built as real
     /// elements this frame: the prepaint capture skips the window's
     /// top spacer, so painted rows stay indexed by visible position.
@@ -560,6 +563,7 @@ impl Browser {
             rescan_inflight: None,
             rescan_owed: false,
             save_pending: false,
+            loaded_state: Default::default(),
             list_window_start: Arc::new(AtomicUsize::new(0)),
             #[cfg(test)]
             most_built: 0,
@@ -1509,7 +1513,7 @@ mod tests {
         let lab = SnapLab::new("readonly");
         fs::write(lab.live.join("notes.txt"), "live version").unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.live);
@@ -1552,7 +1556,7 @@ mod tests {
             .unwrap();
         fs::write(lab.dir.join("a.png"), &png).unwrap();
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);
@@ -1605,7 +1609,7 @@ mod tests {
     fn enter_on_an_unclaimed_type_still_hands_off() {
         let lab = Lab::new("enter-unclaimed");
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window = open_browser(&mut app, &lab.dir);

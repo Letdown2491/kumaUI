@@ -1,7 +1,6 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use chrono::Local;
 use gpui::{
     AnyElement, AnyView, App, Bounds, Context, Div, Entity, MouseMoveEvent, Pixels, Point, Render,
     SharedString, Window, div, img, point, prelude::*, px, rgb, rgba, size, svg,
@@ -10,7 +9,7 @@ use kuma_platform::design;
 use log::error;
 
 use crate::bar_fit::{Room, Side, TITLE_ROOM, fit};
-use crate::calendar::clock_locale;
+use crate::clock;
 use crate::scroll::{ScrollSteps, Swipe};
 use crate::session::{Cast, CastTarget, SessionState};
 use crate::settings::{
@@ -108,7 +107,7 @@ impl ShellBar {
 
         cx.spawn(async move |this, cx| {
             loop {
-                let now = Local::now().format("%H:%M").to_string();
+                let now = clock::hhmm(&clock::now());
                 let alive = this
                     .update(cx, |this, cx| {
                         if this.clock != now {
@@ -288,10 +287,9 @@ impl Render for ShellBar {
             // niri kills the surface with a wp_viewport protocol error if we
             // resize before the first configure reports a real width
             if viewport.width > px(0.) {
-                window.resize(size(
-                    viewport.width,
-                    px(bar.height + bar.offset_top + TOOLTIP_ROOM),
-                ));
+                // a width of 0 keeps the bar stretched: sending the
+                // current one would fix it there when the display changes
+                window.resize(size(px(0.), px(bar.height + bar.offset_top + TOOLTIP_ROOM)));
                 // panels center on the bar content's center line and sit
                 // flush against the bar's inner face, measured from the
                 // edge the bar hangs from
@@ -1410,10 +1408,9 @@ impl ShellBar {
                 )
             }
             WidgetKind::Clock => {
-                let locale = clock_locale();
-                let date = Local::now()
-                    .format_localized("%A, %B %-e", locale)
-                    .to_string();
+                let locale = clock::locale();
+                let today = clock::now().date();
+                let date = clock::long_date(today, locale);
                 // the dial is what the clock says: the fuller face
                 // carries the compact day beside the time, the bare
                 // face the time alone, the date face the day alone,
@@ -1426,14 +1423,8 @@ impl ShellBar {
                     .unwrap_or_default();
                 let text = match widget.mode {
                     WidgetMode::Time => time,
-                    WidgetMode::Date => Local::now()
-                        .format_localized("%a %b %-e", locale)
-                        .to_string(),
-                    _ => format!(
-                        "{} · {}",
-                        Local::now().format_localized("%a %b %-e", locale),
-                        time
-                    ),
+                    WidgetMode::Date => clock::short_date(today, locale),
+                    _ => format!("{} · {time}", clock::short_date(today, locale)),
                 };
                 Some(
                     sys_widget(
@@ -2621,7 +2612,6 @@ fn updates_tooltip(state: &crate::updates::UpdatesState) -> String {
 #[cfg(test)]
 mod tests {
     use super::{TOOLTIP_ROOM, first_letter, space_off_bar, workspace_after, workspace_output};
-    use crate::calendar::{locale_from_name, locale_tag};
     use crate::session::Workspace;
 
     #[test]
@@ -2677,20 +2667,5 @@ mod tests {
         assert_eq!(first_letter("noscat", ""), "N");
         assert_eq!(first_letter("", "(élan)"), "É");
         assert_eq!(first_letter("", ""), "?");
-    }
-
-    #[test]
-    fn locale_tags_cut_encoding_and_modifier() {
-        assert_eq!(locale_tag("de_DE.UTF-8"), "de_DE");
-        assert_eq!(locale_tag("fr_FR@euro"), "fr_FR");
-        assert_eq!(locale_tag("pt_BR.utf8"), "pt_BR");
-        assert_eq!(locale_tag("C"), "C");
-    }
-
-    #[test]
-    fn locale_names_resolve_and_unknown_falls_back_to_english() {
-        assert_eq!(locale_from_name("de_DE"), chrono::Locale::de_DE);
-        assert_eq!(locale_from_name("nonsense"), chrono::Locale::en_US);
-        assert_eq!(locale_from_name("C"), chrono::Locale::en_US);
     }
 }

@@ -1,0 +1,73 @@
+# What v0.3.0 saved, with every setting it had. The values are made up.
+
+[bar]
+height = 40.0
+offset_top = 4.0
+width = "half"
+align = "left"
+position = "bottom"
+radius = "lg"
+
+[bar.corners]
+top_left = false
+top_right = true
+bottom_left = false
+bottom_right = true
+
+[[bar.left]]
+kind = "apps"
+mode = "icon"
+
+[[bar.left]]
+kind = "workspaces"
+mode = "icon_text"
+
+[[bar.center]]
+kind = "clock"
+mode = "text"
+
+[[bar.right]]
+kind = "battery"
+mode = "icon_text"
+
+[background]
+folder = "/home/sample/Walls"
+current = "hills.jpg"
+rotate_minutes = 30
+
+[theme]
+wallpaper_derived = false
+
+[night_light]
+enabled = true
+kelvin = 4000
+window_start = "21:00"
+window_end = "07:00"
+
+[notifications]
+dnd = true
+quiet_from = 22
+quiet_to = 7
+quiet_urgent = true
+
+[dock]
+enabled = true
+position = "left"
+pinned = ["/usr/share/applications/firefox.desktop"]
+
+[idle]
+lock_timeout = 300
+screen_off_timeout = 360
+lock_before_suspend = false
+
+[sysinfo]
+disk_mount = "/home"
+
+[weather]
+query = "Springfield"
+fahrenheit = false
+
+[weather.resolved]
+label = "Springfield"
+lat = "1.0"
+lon = "2.0"

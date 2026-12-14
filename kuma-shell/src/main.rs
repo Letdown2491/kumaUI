@@ -10,6 +10,20 @@ use gpui_platform::application;
 /// How many heap arenas glibc may spread the Shell's threads over.
 const ARENA_MAX: libc::c_int = 2;
 
+/// Blocks this large, such as decoded pictures, go back to the system as
+/// soon as they are freed. Left alone, glibc raises the size to 32 MB as
+/// such blocks are freed, then keeps up to 50 MB of them at the end of an
+/// arena, where the 30 s trim does not reach (ADR-0011).
+const LARGE_BLOCK: libc::c_int = 2 * 1024 * 1024;
+
+fn return_large_blocks() -> bool {
+    // SAFETY: as in cap_arenas.
+    unsafe {
+        libc::mallopt(libc::M_MMAP_THRESHOLD, LARGE_BLOCK) == 1
+            && libc::mallopt(libc::M_TRIM_THRESHOLD, 2 * LARGE_BLOCK) == 1
+    }
+}
+
 /// Cap glibc's arenas, before any thread exists to claim one. Its
 /// default is eight per core, and what a burst of image decodes leaves
 /// behind in them mostly stays: the 30 s trim alone did not get it back
@@ -26,7 +40,11 @@ fn cap_arenas() -> bool {
 
 fn main() {
     let arenas_capped = cap_arenas();
+    let large_blocks_return = return_large_blocks();
     kuma_platform::logging::init();
+    if !large_blocks_return {
+        log::warn!("glibc refused the large block size; expect a larger footprint");
+    }
     if !arenas_capped {
         log::warn!("glibc refused the arena cap; expect a larger footprint");
     }
@@ -265,7 +283,7 @@ fn main() {
                             // where a dbus client's does: same push,
                             // same queue, same DND gate. Normal urgency:
                             // neither OSC spelling carries one.
-                            let received_at = chrono::Local::now();
+                            let received_at = jiff::Timestamp::now();
                             msg_notifications.update(cx, |_, cx| {
                                 cx.spawn(async move |this, cx| {
                                     let icon = cx

@@ -909,7 +909,7 @@ mod tests {
         // listing's end (three crashes in the journal, each the
         // instant before a relaunch).
         let mut app = gpui::TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         // 7 entries at 4 per line: the last row holds three, so

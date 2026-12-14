@@ -625,7 +625,7 @@ mod browser_search {
     fn filter_change_lands_deep_rows_and_escape_clears() {
         let tree = Tree::new("live");
         let mut app = TestApp::with_text_system_and_assets(
-            Arc::new(gpui_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
             Arc::new(icons::Assets),
         );
         let mut window =

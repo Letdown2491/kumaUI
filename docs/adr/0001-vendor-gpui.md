@@ -23,3 +23,4 @@ the pin lives in `VENDORED.md`.
 - If gpui ever publishes a crates.io release with layer-shell + the sizing
   fixes, revisit: the vendored tree is ~600MB on disk and this ADR exists to
   be retired.
+- Update 2026-12-13: gpui has its own repository now, and 0.3.0 is on crates.io with layer-shell. We still vendor, because our other patches, such as the session lock (ADR-0020), are not upstream. The source is now that repository at the 0.3.0 commit, in `vendor/gpui/`, which takes about 16 MB instead of about 100 MB. Retire this ADR once every patch in `VENDORED.md` is upstream or no longer needed.
