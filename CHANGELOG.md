@@ -6,6 +6,13 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+## v0.18.0 (2026-12-13)
+
+kuma-shell 0.18.0
+kuma-files 0.13.0
+kuma-term 0.11.0
+kuma-monitor 0.9.0
+
 ### Added
 
 - Your settings and saved state come with a promise. [docs/file-formats.md](docs/file-formats.md) lists every file kumaUI keeps, what you can rely on when you update or go back, and what happens to a value an app doesn't know. Koguma and Kamuy now keep what a newer version saved, as the shell does with its settings, and the shell keeps bar widgets that only a newer version has. Going back works this way to this release or a later one.
