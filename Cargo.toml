@@ -4,6 +4,10 @@ exclude = ["vendor"]
 resolver = "2"
 
 [workspace.dependencies]
+# The crate's default formats, without saving AVIF and without OpenEXR:
+# nothing here uses them, and both bring in the unmaintained `paste` (#169).
+# `rayon` would list both in Cargo.lock again, and is not used either
+image = { version = "0.25", default-features = false, features = ["bmp", "dds", "ff", "gif", "hdr", "ico", "jpeg", "png", "pnm", "qoi", "tga", "tiff", "webp"] }
 kuma-platform = { path = "kuma-platform" }
 term-tap = { path = "term-tap" }
 gpui = { path = "vendor/gpui/crates/gpui" }

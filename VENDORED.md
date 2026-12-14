@@ -119,6 +119,7 @@ To move to a newer version of gpui:
 - `crates/gpui_renderer_wgpu/src/cosmic_text_system.rs`: COLRv1 emoji fonts are removed as soon as the system's fonts are loaded. swash cannot draw them and paints every emoji blank, and Fedora's Noto Color Emoji has been one since April 2025. kumaOS vendors the bitmap (CBDT) build into its image under the same family name (kuma repo, `assets/noto-emoji/`), and which of the two is used depends on the order the font folders are read in. An earlier version of this patch removed the face only when an app asked for an emoji font by name, as Higuma does, so emoji in the shell could still be blank.
 - `crates/gpui/src/elements/div.rs`: `debug_selector` records selectors in every build with `test-support`, as before Zed #65056, which limited it to debug builds. kumaUI's tests run with `--release`, and Koguma's and Kamuy's tests find elements by their selectors. Only the apps' dev-dependencies turn on `test-support`, so the apps themselves never pay for it.
 - `crates/gpui_platform_linux/src/linux/wayland/window.rs`: `request_attention` asks for an xdg-activation token with no serial and passes it to `activate`. Upstream does nothing on Wayland. niri reads a token without a serial as a request for attention and marks the window urgent instead of focusing it. Higuma calls it when the bell rings in an unfocused window (#207).
+- `Cargo.toml`: gpui no longer turns on OpenEXR and `rayon` in the `image` crate. OpenEXR brings in the unmaintained `paste` (#169). `rayon` speeds up nothing that gpui or kumaUI uses, and lists `paste` in `Cargo.lock` even when OpenEXR is off.
 
 ## Good to know
 
@@ -143,3 +144,14 @@ These are not changes to gpui, but they affect how the apps are written.
   toplevel app needs; drag-out and drop-in ride the same
   `start_external_drag` / `FileDragPaths` plumbing the shell never
   touches.
+
+## Unmaintained libraries
+
+These libraries in `Cargo.lock` are marked as unmaintained in the RustSec database. None had a known vulnerability when last checked, on 2026-11-30. They all come in through other libraries, so each has to wait for those to move (#169).
+
+| Library | Comes in through | Goes away when |
+|---|---|---|
+| `ttf-parser` | gpui, and `fontdb` 0.23 through `cosmic-text` | gpui stops using it, and `cosmic-text` moves to `fontdb` 0.24 |
+| `zbus_names`, `zvariant`, `zvariant_derive` | `zbus` 5, which gpui's accessibility libraries (`accesskit_unix` and `atspi`) and kuma-shell use | those libraries move to `zbus` 6. Moving only kuma-shell would keep both versions |
+
+Check them again whenever gpui is updated. gpui 0.3.0 removed `rustybuzz`. In 0.18.0, kuma-shell moved from `chrono` to `jiff`, and turning off two image formats removed `paste` (see `image` in `Cargo.toml`).

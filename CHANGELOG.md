@@ -10,6 +10,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 - Emoji show in notifications and everywhere else in the shell again. On computers with both of kumaOS's emoji fonts, the shell could pick the one it can't draw and leave a blank space.
 - A Higuma tab with a long title shows its dot when the bell rings or a program reports its status. The title used to push the dot out of sight.
+- Koguma's Trash copes with entries written by other apps: lines it doesn't know no longer stop it from reading the Trash, and a `=` in a file's path no longer cuts the path short. Files in a folder you can open but not list can now go to the Trash.
 
 ## v0.17.0 (2026-12-12)
 

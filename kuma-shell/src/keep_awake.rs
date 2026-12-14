@@ -7,7 +7,6 @@ use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::time::{Duration, SystemTime};
 
-use chrono::{DateTime, Local, Timelike};
 use gpui::{App, AppContext, Context, Entity, Task};
 use smol::Async;
 
@@ -69,7 +68,7 @@ impl KeepAwake {
             Some(On { until: None, .. }) => "On".into(),
             Some(On {
                 until: Some(until), ..
-            }) => until_label((*until).into(), twelve_hour),
+            }) => until_label(*until, twelve_hour),
         }
     }
 
@@ -124,8 +123,9 @@ impl KeepAwake {
     }
 }
 
-fn until_label(until: DateTime<Local>, twelve_hour: bool) -> String {
-    let time = crate::settings::format_time(until.hour(), until.minute(), twelve_hour);
+fn until_label(until: SystemTime, twelve_hour: bool) -> String {
+    let until = jiff::Timestamp::try_from(until).unwrap_or_else(|_| jiff::Timestamp::now());
+    let time = crate::clock::time_label(&crate::clock::local(until), twelve_hour);
     format!("Until {time}")
 }
 
@@ -202,7 +202,6 @@ impl EndTimer {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
 
     #[test]
     fn lengths_have_their_limits() {
@@ -212,7 +211,13 @@ mod tests {
 
     #[test]
     fn the_end_follows_the_clock_setting() {
-        let until = Local.with_ymd_and_hms(2026, 11, 30, 15, 5, 0).unwrap();
+        let until = crate::clock::now()
+            .with()
+            .date(jiff::civil::date(2026, 11, 30))
+            .time(jiff::civil::time(15, 5, 0, 0))
+            .build()
+            .unwrap();
+        let until = SystemTime::from(until);
         assert_eq!(until_label(until, true), "Until 3:05 PM");
         assert_eq!(until_label(until, false), "Until 15:05");
     }

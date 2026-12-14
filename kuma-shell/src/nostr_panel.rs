@@ -15,7 +15,6 @@ use crate::keys::KeyTarget as _;
 use kuma_platform::design;
 use std::collections::{HashMap, HashSet};
 
-use chrono::{Local, Timelike};
 use gpui::{
     AppContext, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, IntoElement,
     KeyDownEvent, ObjectFit, Render, SharedString, Window, div, img, prelude::*, px, rgb, rgba,
@@ -745,7 +744,7 @@ fn export_default_path() -> String {
 }
 
 fn export_path_in(home: &str) -> String {
-    let date = Local::now().format("%Y-%m-%d");
+    let date = crate::clock::now().date();
     format!("{home}/kuma-nostr-{date}.ncryptsec")
 }
 
@@ -1282,11 +1281,11 @@ fn log_row(
     } else {
         crate::theme::current().text_dim
     };
-    let when = chrono::DateTime::from_timestamp(entry.at as i64, 0)
+    let when = jiff::Timestamp::from_second(entry.at as i64)
         .map(|t| {
-            let t = t.with_timezone(&Local);
-            let time = crate::settings::format_time(t.hour(), t.minute(), twelve_hour);
-            format!("{} {time}", t.format("%Y-%m-%d"))
+            let t = crate::clock::local(t);
+            let time = crate::clock::time_label(&t, twelve_hour);
+            format!("{} {time}", t.date())
         })
         .unwrap_or_default();
     kit::card(format!("log-{index}-{}", entry.at))

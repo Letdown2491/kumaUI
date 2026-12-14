@@ -265,7 +265,7 @@ fn main() {
                             // where a dbus client's does: same push,
                             // same queue, same DND gate. Normal urgency:
                             // neither OSC spelling carries one.
-                            let received_at = chrono::Local::now();
+                            let received_at = jiff::Timestamp::now();
                             msg_notifications.update(cx, |_, cx| {
                                 cx.spawn(async move |this, cx| {
                                     let icon = cx

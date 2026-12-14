@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local};
 use gpui::{App, AppContext, Context, Entity};
+use jiff::Timestamp;
 use smol::channel::{Receiver, Sender, unbounded};
 use zbus::object_server::SignalEmitter;
 use zbus::zvariant::{OwnedValue, Str};
@@ -52,7 +52,7 @@ pub struct Notification {
     /// (key, label) pairs, straight from the client.
     pub actions: Vec<(String, String)>,
     pub urgency: Urgency,
-    pub received_at: DateTime<Local>,
+    pub received_at: Timestamp,
     /// The client's expire hint, milliseconds: -1 = our default, 0 = never.
     pub expire_timeout: i32,
     /// Closed signals fire once per notification; the toast timing a second
@@ -133,7 +133,7 @@ impl KumaDaemon {
             body,
             actions: parse_actions(&actions),
             urgency: urgency_from_hints(&hints),
-            received_at: Local::now(),
+            received_at: Timestamp::now(),
             expire_timeout,
             closed: false,
         };
@@ -973,9 +973,8 @@ fn unused_images(gone: &Notification, list: &[Notification]) -> Vec<Arc<gpui::Re
 }
 
 /// "now", "3m", "2h", "1d" (the list's timestamps).
-pub fn time_ago(received_at: DateTime<Local>) -> String {
-    let elapsed = Local::now() - received_at;
-    let minutes = elapsed.num_minutes();
+pub fn time_ago(received_at: Timestamp) -> String {
+    let minutes = Timestamp::now().duration_since(received_at).as_mins();
     if minutes < 1 {
         "now".to_string()
     } else if minutes < 60 {
@@ -989,9 +988,8 @@ pub fn time_ago(received_at: DateTime<Local>) -> String {
 
 /// Minutes since local midnight: the quiet-hours check's "now".
 fn now_minutes() -> u32 {
-    use chrono::Timelike;
-    let now = Local::now().time();
-    now.hour() * 60 + now.minute()
+    let now = crate::clock::now();
+    now.hour() as u32 * 60 + now.minute() as u32
 }
 
 /// Start the daemon and hand back the state it feeds. The daemon runs on the
@@ -1087,7 +1085,7 @@ mod tests {
             body: String::new(),
             actions: Vec::new(),
             urgency: Urgency::Normal,
-            received_at: Local::now(),
+            received_at: Timestamp::now(),
             expire_timeout: -1,
             closed: false,
         }
@@ -1296,7 +1294,7 @@ mod tests {
                 .map(|key| (key.to_string(), key.to_string()))
                 .collect(),
             urgency: Urgency::Normal,
-            received_at: Local::now(),
+            received_at: Timestamp::now(),
             expire_timeout,
             closed,
         };
@@ -1361,10 +1359,10 @@ mod tests {
 
     #[test]
     fn time_ago_buckets() {
-        let now = Local::now();
+        let now = Timestamp::now();
         assert_eq!(time_ago(now), "now");
-        assert_eq!(time_ago(now - chrono::Duration::minutes(3)), "3m");
-        assert_eq!(time_ago(now - chrono::Duration::hours(2)), "2h");
-        assert_eq!(time_ago(now - chrono::Duration::days(1)), "1d");
+        assert_eq!(time_ago(now - jiff::SignedDuration::from_mins(3)), "3m");
+        assert_eq!(time_ago(now - jiff::SignedDuration::from_hours(2)), "2h");
+        assert_eq!(time_ago(now - jiff::SignedDuration::from_hours(24)), "1d");
     }
 }

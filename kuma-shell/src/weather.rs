@@ -12,7 +12,6 @@
 use std::time::{Duration, Instant};
 
 use anyhow::Context as _;
-use chrono::Datelike as _;
 use gpui::{App, AppContext, Context, Entity};
 use serde::Deserialize;
 
@@ -390,11 +389,8 @@ fn fetch_weather(location: &ResolvedLocation) -> anyhow::Result<(Current, Vec<Fo
             };
             // "2026-10-03" lands in local time (timezone=auto); the
             // weekday comes from the date alone
-            let day = chrono::NaiveDate::parse_from_str(&daily.time[index], "%Y-%m-%d")
-                .map(|date| {
-                    let weekday = date.weekday().to_string();
-                    weekday[..3].to_string()
-                })
+            let day = jiff::civil::Date::strptime("%Y-%m-%d", &daily.time[index])
+                .map(|date| date.strftime("%a").to_string())
                 .unwrap_or_default();
             forecast.push(ForecastDay {
                 day,

@@ -21,7 +21,6 @@
 
 use std::time::Duration;
 
-use chrono::Local;
 use gpui::{App, AppContext, BackgroundExecutor, Entity};
 
 use crate::notifications::{Notification, NotificationState, Urgency};
@@ -110,7 +109,7 @@ fn notice_notification(notice: Notice) -> Notification {
         body,
         actions: Vec::new(),
         urgency,
-        received_at: Local::now(),
+        received_at: jiff::Timestamp::now(),
         expire_timeout: -1,
         closed: false,
     }

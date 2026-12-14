@@ -18,7 +18,6 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use chrono::{Local, Timelike};
 use futures_lite::StreamExt;
 use gpui::{
     App, AppContext, Context, DisplayId, Entity, FocusHandle, Focusable, FontWeight, KeyDownEvent,
@@ -799,13 +798,9 @@ impl Render for LockView {
         let wallpaper = state.wallpaper.clone();
         let caps_on = window.capslock().on;
 
-        let now = Local::now();
-        let time = crate::settings::format_time(
-            now.hour(),
-            now.minute(),
-            state.settings.read(cx).clock.twelve_hour,
-        );
-        let date = now.format("%A, %B %e").to_string();
+        let now = crate::clock::now();
+        let time = crate::clock::time_label(&now, state.settings.read(cx).clock.twelve_hour);
+        let date = now.strftime("%A, %B %e").to_string();
 
         let theme = crate::theme::current();
         let name = state.name.clone();

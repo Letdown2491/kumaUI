@@ -15,6 +15,7 @@ use gpui::{
     App, AppContext, Context, FocusHandle, Focusable, KeyDownEvent, Render, Window, WindowOptions,
     div, prelude::*, px, rgb, rgba,
 };
+use kuma_shell::clock;
 use kuma_shell::greeter::{self, GreetdClient, LoginOutcome};
 use kuma_shell::icons::KumaAssets;
 use kuma_shell::lock::AuthNote;
@@ -204,7 +205,7 @@ impl GreeterState {
 
         let sessions =
             greeter::wayland_sessions(std::path::Path::new("/usr/share/wayland-sessions"));
-        let clock = chrono::Local::now().format("%H:%M").to_string();
+        let clock = clock::hhmm(&clock::now());
 
         // minute tick: the clock stays honest without repainting per frame
         cx.spawn(async move |this, cx| {
@@ -214,7 +215,7 @@ impl GreeterState {
                     .await;
                 let alive = this
                     .update(cx, |this, cx| {
-                        this.clock = chrono::Local::now().format("%H:%M").to_string();
+                        this.clock = clock::hhmm(&clock::now());
                         cx.notify();
                         true
                     })
