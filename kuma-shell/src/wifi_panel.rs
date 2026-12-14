@@ -158,9 +158,7 @@ impl WifiPanelView {
 
     fn ap_row(&mut self, point: &AccessPoint, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let ssid = point.ssid.clone();
-        // a network nmcli can join blind (open, or remembered): press
-        // connects. A secured stranger asks for its password instead.
-        let joins_blind = point.known || !point.secured;
+        let joins_blind = joins_blind(point);
         let joining = self.sysmon.read(cx).connecting_ssid.as_ref() == Some(&ssid);
 
         let mut row = div()
@@ -488,9 +486,7 @@ impl Render for WifiPanelView {
             );
         }
 
-        let mut points = network.access_points.clone();
-        points.sort_by_key(|point| std::cmp::Reverse(point.strength));
-        points.dedup_by(|a, b| a.ssid == b.ssid);
+        let points = networks(&network.access_points);
 
         content = content
             .child(
@@ -571,5 +567,139 @@ impl Render for WifiPanelView {
         }
 
         self.measured(content, window, cx)
+    }
+}
+
+/// The list's rows: one for each network, strongest first. A network
+/// with several access points is listed once, at its strongest.
+fn networks(points: &[AccessPoint]) -> Vec<AccessPoint> {
+    let mut points = points.to_vec();
+    points.sort_by_key(|point| std::cmp::Reverse(point.strength));
+    let mut listed: Vec<AccessPoint> = Vec::new();
+    for point in points {
+        match listed.iter_mut().find(|row| row.ssid == point.ssid) {
+            // the one in use may not be the strongest
+            Some(row) => row.active |= point.active,
+            None => listed.push(point),
+        }
+    }
+    listed
+}
+
+/// A network nmcli can join as it is (open, or remembered): a press
+/// connects. A secured stranger asks for its password instead.
+fn joins_blind(point: &AccessPoint) -> bool {
+    point.known || !point.secured
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn point(ssid: &str, strength: u8) -> AccessPoint {
+        AccessPoint {
+            ssid: ssid.into(),
+            strength,
+            secured: true,
+            active: false,
+            known: false,
+        }
+    }
+
+    #[test]
+    fn a_network_with_several_access_points_is_listed_once() {
+        let mut far = point("Home", 40);
+        // connected through the weaker one, as after walking away
+        far.active = true;
+        let listed = networks(&[point("Cafe", 60), far, point("Home", 80)]);
+        let names: Vec<_> = listed
+            .iter()
+            .map(|p| (p.ssid.as_str(), p.strength))
+            .collect();
+        assert_eq!(names, [("Home", 80), ("Cafe", 60)]);
+        assert!(listed[0].active, "the network in use lost its mark");
+        assert!(!listed[1].active);
+        assert!(networks(&[]).is_empty());
+    }
+
+    #[test]
+    fn only_a_secured_stranger_asks_for_a_password() {
+        let mut network = point("Home", 80);
+        assert!(!joins_blind(&network));
+        network.known = true;
+        assert!(joins_blind(&network));
+        network.known = false;
+        network.secured = false;
+        assert!(joins_blind(&network));
+    }
+
+    fn view(cx: &mut Context<WifiPanelView>) -> WifiPanelView {
+        WifiPanelView {
+            // as a page: a panel of its own needs the shell around it
+            on_back: Some(std::rc::Rc::new(|_, _, _| {})),
+            geometry: crate::panel::PanelGeometry {
+                width: 300.,
+                height: 300.,
+                cove: 0.,
+            },
+            sysmon: cx.new(|_| SysMon::default()),
+            password: None,
+            armed_forget: None,
+            forget_arm: 0,
+            follow: Follow::default(),
+        }
+    }
+
+    #[test]
+    fn a_forget_click_waits_for_its_own_second_click() {
+        let mut app = gpui::TestApp::new();
+        let mut window = app.open_window(|_, cx| view(cx));
+        let armed = |window: &mut gpui::TestAppWindow<WifiPanelView>| {
+            window.update(|view, _, _| view.armed_forget.clone())
+        };
+        window.update(|view, _, cx| view.forget_clicked("Home", cx));
+        app.run_until_parked();
+        app.advance_clock(kit::CONFIRM_DISARM / 2);
+        // another network takes the question over, with its full time
+        window.update(|view, _, cx| view.forget_clicked("Cafe", cx));
+        app.run_until_parked();
+        app.advance_clock(kit::CONFIRM_DISARM * 3 / 4);
+        app.run_until_parked();
+        assert_eq!(armed(&mut window).as_deref(), Some("Cafe"));
+        app.advance_clock(kit::CONFIRM_DISARM / 2);
+        app.run_until_parked();
+        assert_eq!(armed(&mut window), None);
+    }
+
+    #[test]
+    fn escape_drops_the_selection_before_the_password() {
+        let mut app = gpui::TestApp::new();
+        let mut window = app.open_window(|_, cx| view(cx));
+        let mut press = |key: &str| {
+            let event = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse_with_os(key, gpui::OperatingSystem::Linux)
+                    .unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            window.update(|view, window, cx| {
+                if key == "ctrl-a" {
+                    view.password = Some(PasswordEdit {
+                        ssid: "Home".into(),
+                        text: "secret".into(),
+                        selected: false,
+                        focus: cx.focus_handle(),
+                    });
+                }
+                view.password_key(&event, window, cx);
+                view.password
+                    .as_ref()
+                    .map(|edit| (edit.text.clone(), edit.selected))
+            })
+        };
+        assert_eq!(press("ctrl-a"), Some(("secret".into(), true)));
+        assert_eq!(press("escape"), Some(("secret".into(), false)));
+        assert_eq!(press("left"), Some(("secret".into(), false)));
+        assert_eq!(press("escape"), None);
     }
 }

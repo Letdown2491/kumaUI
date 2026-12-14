@@ -103,6 +103,14 @@ impl WeatherPanelView {
         cx.notify();
     }
 
+    /// The place Enter takes: the one found, when it is the only one.
+    fn only_match(&self) -> Option<&Place> {
+        match &self.search {
+            Search::Found(places) if places.len() == 1 => places.first(),
+            _ => None,
+        }
+    }
+
     fn choose(&mut self, place: Place, cx: &mut Context<Self>) {
         let query = self.text.trim().to_string();
         self.settings.update(cx, |settings, cx| {
@@ -126,16 +134,10 @@ impl WeatherPanelView {
             }
         }
         match event.keystroke.key.as_str() {
-            "enter" => {
-                // Enter on the only match takes it
-                match &self.search {
-                    Search::Found(places) if places.len() == 1 => {
-                        let place = places[0].clone();
-                        self.choose(place, cx);
-                    }
-                    _ => self.find(cx),
-                }
-            }
+            "enter" => match self.only_match().cloned() {
+                Some(place) => self.choose(place, cx),
+                None => self.find(cx),
+            },
             // back to the weather, rather than closing the panel
             "escape" if self.changing => {
                 self.set_changing(false, cx);
@@ -535,4 +537,114 @@ fn pin_icon() -> gpui::Svg {
         .size(px(18.))
         .flex_none()
         .text_color(rgb(crate::theme::current().text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::ResolvedLocation;
+
+    /// Draws nothing: a panel needs the shell around it.
+    struct Host(Entity<WeatherPanelView>);
+
+    impl Render for Host {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::Empty
+        }
+    }
+
+    fn place(label: &str) -> Place {
+        Place {
+            detail: "Somewhere".into(),
+            location: ResolvedLocation {
+                label: label.into(),
+                lat: "1.0".into(),
+                lon: "2.0".into(),
+            },
+        }
+    }
+
+    /// A panel that already has a place, after `keys`.
+    fn after(
+        keys: &[&str],
+        setup: impl Fn(&mut WeatherPanelView, &mut Context<WeatherPanelView>),
+        check: impl Fn(&WeatherPanelView),
+    ) {
+        let mut app = gpui::TestApp::new();
+        let mut window = app.open_window(|window, cx| {
+            let mut settings = Settings::default();
+            settings.weather.query = "Springfield".into();
+            settings.weather.resolved = Some(place("Springfield").location);
+            let settings = cx.new(|_| settings);
+            let weather = cx.new(|_| WeatherState::default());
+            let geometry = crate::panel::PanelGeometry {
+                width: 300.,
+                height: 300.,
+                cove: 0.,
+            };
+            Host(cx.new(|cx| WeatherPanelView::new(weather, settings, window, cx, geometry)))
+        });
+        window.update(|host, window, cx| {
+            host.0.update(cx, |panel, cx| {
+                setup(panel, cx);
+                for key in keys {
+                    let event = KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse_with_os(
+                            key,
+                            gpui::OperatingSystem::Linux,
+                        )
+                        .unwrap(),
+                        is_held: false,
+                        prefer_character_input: false,
+                    };
+                    panel.key(&event, window, cx);
+                }
+                check(panel);
+            });
+        });
+    }
+
+    #[test]
+    fn enter_takes_a_place_only_when_it_is_the_only_one_found() {
+        let found = |count: usize| {
+            move |panel: &mut WeatherPanelView, cx: &mut Context<WeatherPanelView>| {
+                panel.set_changing(true, cx);
+                panel.search = Search::Found(vec![place("Springfield"); count]);
+            }
+        };
+        after(&[], found(1), |panel| {
+            assert!(panel.only_match().is_some());
+        });
+        after(&[], found(2), |panel| {
+            assert!(panel.only_match().is_none());
+        });
+        // and not once the text says something else
+        after(&["backspace"], found(1), |panel| {
+            assert_eq!(panel.text, "Springfiel");
+            assert!(panel.only_match().is_none());
+        });
+    }
+
+    #[test]
+    fn escape_drops_the_selection_then_goes_back_to_the_weather() {
+        let change = |panel: &mut WeatherPanelView, cx: &mut Context<WeatherPanelView>| {
+            panel.set_changing(true, cx)
+        };
+        after(&["ctrl-a", "escape"], change, |panel| {
+            assert!(panel.changing && !panel.text_selected);
+            assert_eq!(panel.text, "Springfield");
+        });
+        after(&["ctrl-a", "escape", "escape"], change, |panel| {
+            assert!(!panel.changing && panel.text.is_empty());
+        });
+    }
+
+    #[test]
+    fn keys_over_the_weather_do_not_type() {
+        after(
+            &["ctrl-a", "backspace"],
+            |panel, _| panel.text = "kept".into(),
+            |panel| assert_eq!(panel.text, "kept"),
+        );
+    }
 }

@@ -395,26 +395,7 @@ impl UpdatesPanelView {
              an image built here, which can take a while. After that, kumaOS releases are built \
              here too."
         };
-        let stay = match state.release.as_ref() {
-            Some(release) if known && release.status == ReleaseStatus::Behind => Some(
-                release
-                    .latest
-                    .as_ref()
-                    .map(|v| {
-                        format!(
-                            "To stay on the published image, install {v} and wait for the next release instead."
-                        )
-                    })
-                    .unwrap_or_else(|| {
-                        "To stay on the published image, install the new release and wait for the next one instead."
-                            .to_string()
-                    }),
-            ),
-            _ if known => {
-                Some("To stay on the published image, wait for the next release instead.".to_string())
-            }
-            _ => None,
-        };
+        let stay = stay_note(state.release.as_ref());
         let cancel = {
             let view = this.clone();
             move |_: &gpui::ClickEvent, _: &mut Window, cx: &mut gpui::App| {
@@ -888,6 +869,23 @@ impl UpdatesPanelView {
     }
 }
 
+/// How to stay on the published image instead, when this computer is
+/// known to use it: with a release waiting, that comes first.
+fn stay_note(release: Option<&ReleaseCheck>) -> Option<String> {
+    let release = release.filter(|release| release.lane == Lane::Fetch)?;
+    Some(match (release.status, release.latest.as_ref()) {
+        (ReleaseStatus::Behind, Some(v)) => format!(
+            "To stay on the published image, install {v} and wait for the next release instead."
+        ),
+        (ReleaseStatus::Behind, None) => {
+            "To stay on the published image, install the new release and wait for the next one \
+             instead."
+                .to_string()
+        }
+        _ => "To stay on the published image, wait for the next release instead.".to_string(),
+    })
+}
+
 /// What an action ended with, other than staging: nothing new,
 /// cancelled, or kuma's error.
 fn outcome_view(job: Job, outcome: &ApplyOutcome) -> AnyElement {
@@ -1203,7 +1201,7 @@ fn severity_badge(ix: usize, severity: Option<&str>) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::short_version;
+    use super::{Lane, ReleaseCheck, ReleaseStatus, short_version, stay_note};
 
     #[test]
     fn a_version_drops_its_fedora_ending() {
@@ -1213,5 +1211,38 @@ mod tests {
         // not a Fedora ending: left as it is
         assert_eq!(short_version("2.0.fcx-1"), "2.0.fcx-1");
         assert_eq!(short_version("3.1-1.el9"), "3.1-1.el9");
+    }
+
+    #[test]
+    fn staying_on_the_published_image_is_offered_only_where_it_is_used() {
+        let note = |lane, status, latest: Option<&str>| {
+            stay_note(Some(&ReleaseCheck {
+                lane,
+                status,
+                running: None,
+                latest: latest.map(str::to_string),
+            }))
+        };
+        // a release waiting comes before the wait for the next one
+        assert!(
+            note(Lane::Fetch, ReleaseStatus::Behind, Some("1.2.0"))
+                .unwrap()
+                .contains("install 1.2.0")
+        );
+        assert!(
+            note(Lane::Fetch, ReleaseStatus::Behind, None)
+                .unwrap()
+                .contains("install the new release")
+        );
+        assert!(
+            !note(Lane::Fetch, ReleaseStatus::Current, Some("1.2.0"))
+                .unwrap()
+                .contains("install")
+        );
+        assert_eq!(
+            note(Lane::Delta, ReleaseStatus::Behind, Some("1.2.0")),
+            None
+        );
+        assert_eq!(stay_note(None), None);
     }
 }

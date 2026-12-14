@@ -54,14 +54,22 @@ pub fn spawn(state: gpui::WeakEntity<SysMon>, refresh: Receiver<()>, cx: &mut gp
             if !land(&state, None, cx) {
                 break;
             }
-            if started.elapsed() >= RECONNECT_RESET {
-                backoff = RECONNECT_AFTER;
-            }
-            cx.background_executor().timer(backoff).await;
-            backoff = (backoff * 2).min(RECONNECT_MAX);
+            let wait = reconnect_wait(backoff, started.elapsed());
+            cx.background_executor().timer(wait).await;
+            backoff = (wait * 2).min(RECONNECT_MAX);
         }
     })
     .detach();
+}
+
+/// How long to wait before watching again: `backoff`, unless the watch
+/// that ended had `lasted` long enough to be healthy.
+fn reconnect_wait(backoff: Duration, lasted: Duration) -> Duration {
+    if lasted >= RECONNECT_RESET {
+        RECONNECT_AFTER
+    } else {
+        backoff
+    }
 }
 
 /// One connection's worth of watching. Ok means the entity is gone.
@@ -213,4 +221,100 @@ fn land(
             }
         })
         .is_ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::os::unix::net::UnixStream;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use super::*;
+
+    /// The bus, as far as a read asks it.
+    struct Bus {
+        running: bool,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.DBus")]
+    impl Bus {
+        #[zbus(name = "NameHasOwner")]
+        fn name_has_owner(&self, name: &str) -> bool {
+            assert_eq!(name, SERVICE);
+            self.running
+        }
+    }
+
+    /// The daemon. `asked` counts its reads, since on a real bus a read
+    /// is what starts it.
+    struct Daemon {
+        profile: &'static str,
+        asked: Arc<AtomicU32>,
+    }
+
+    #[zbus::interface(name = "org.freedesktop.UPower.PowerProfiles")]
+    impl Daemon {
+        #[zbus(property)]
+        fn active_profile(&self) -> &str {
+            self.asked.fetch_add(1, Ordering::SeqCst);
+            self.profile
+        }
+    }
+
+    /// What a read finds, and how often it asked the daemon. No daemon
+    /// is one that is not installed.
+    fn read(
+        running: bool,
+        may_start: bool,
+        profile: Option<&'static str>,
+    ) -> (Option<PowerProfile>, u32) {
+        smol::block_on(async {
+            let asked = Arc::new(AtomicU32::new(0));
+            let (ours, theirs) = UnixStream::pair().unwrap();
+            let guid = zbus::Guid::generate();
+            let mut server = zbus::connection::Builder::async_io_unix_stream(theirs)
+                .server(guid)
+                .unwrap()
+                .p2p()
+                .serve_at("/org/freedesktop/DBus", Bus { running })
+                .unwrap();
+            if let Some(profile) = profile {
+                let asked = asked.clone();
+                server = server.serve_at(PATH, Daemon { profile, asked }).unwrap();
+            }
+            let client = zbus::connection::Builder::async_io_unix_stream(ours).p2p();
+            let (_server, client) = smol::future::try_zip(server.build(), client.build())
+                .await
+                .unwrap();
+            let found = timed(read_profile(&client, may_start)).await.unwrap();
+            (found, asked.load(Ordering::SeqCst))
+        })
+    }
+
+    #[test]
+    fn a_stopped_daemon_stays_stopped() {
+        // only the first read may start it
+        assert_eq!(read(false, false, Some("balanced")), (None, 0));
+        assert_eq!(
+            read(false, true, Some("balanced")),
+            (Some(PowerProfile::Balanced), 1)
+        );
+        assert_eq!(
+            read(true, false, Some("power-saver")),
+            (Some(PowerProfile::PowerSaver), 1)
+        );
+    }
+
+    #[test]
+    fn no_daemon_or_a_profile_without_a_name_reads_as_unknown() {
+        assert_eq!(read(false, true, None), (None, 0));
+        assert_eq!(read(true, false, Some("turbo")), (None, 1));
+    }
+
+    #[test]
+    fn only_a_healthy_watch_starts_the_waits_over() {
+        let long = Duration::from_secs(16);
+        assert_eq!(reconnect_wait(long, Duration::from_secs(2)), long);
+        assert_eq!(reconnect_wait(long, RECONNECT_RESET), RECONNECT_AFTER);
+    }
 }
