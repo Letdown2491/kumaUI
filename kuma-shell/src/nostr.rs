@@ -278,9 +278,10 @@ impl NostrState {
     /// keeping the last-known answer on failure.
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
         for field in Field::ALL {
-            let fetch = fetch_cli(field);
+            // the CLI runs off the UI thread: a slow or hung daemon
+            // must not stall the shell's frames
             cx.spawn(async move |this, cx| {
-                if let Some(doc) = cx.background_spawn(async move { fetch }).await {
+                if let Some(doc) = cx.background_spawn(async move { fetch_cli(field) }).await {
                     let _ = this.update(cx, |this, cx| {
                         this.apply(field, doc);
                         // an answer in the panel settles the bell now,
@@ -526,7 +527,7 @@ pub fn display_name(app: &PairedApp) -> String {
     short(&app.pubkey)
 }
 
-fn host_of(url: &str) -> Option<String> {
+pub fn host_of(url: &str) -> Option<String> {
     let after_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
     let host = after_scheme
         .split(['/', ':', '?', '#'])

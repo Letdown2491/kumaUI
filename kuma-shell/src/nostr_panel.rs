@@ -1,15 +1,14 @@
-//! The signer's panel: the bunker's face, built like the shell's own
-//! panels: a rail of tabs on the left, the pane's content on the
-//! right, cards where a decision happens, glyphs wherever a word would
-//! shout.
+//! The signer's panel: the bunker's face. A header that always says
+//! whose key this is and whether it is unlocked, three tabs under it
+//! (Requests, Apps, Your key), and cards where a decision happens.
 //!
-//! The port of the noctalia plugin's panel, one surface over: the
-//! rail (Requests, Paired apps, Activity, Pair), the ask cards with
-//! their three answers (approve, approve for an hour, deny), the app
-//! list whose cards are reads and whose detail view is where the acts
-//! live, the activity log, and the Pair pane that mints and copies a
-//! fresh URI. The daemon stays the policy, the CLI stays the
-//! transport, and this file is only the shape the answers wear.
+//! The words are the panel's, not the daemon's: a request reads as
+//! what the app wants ("wants to post a note"), a log line as what
+//! happened ("Posted a note", "Allowed"), and an app's trust level as
+//! what it may do without asking. The daemon stays the policy, the CLI
+//! stays the transport, and this file is only the shape the answers
+//! wear. When the key is locked, or there is none yet, that one task
+//! takes the whole panel, since nothing else works until it is done.
 
 use crate::keys::KeyTarget as _;
 use kuma_platform::design;
@@ -31,58 +30,177 @@ use crate::panel_kit::{self as kit, ButtonVariant};
 /// polls nothing, which is exactly the frame-tick contract it ports.
 const POLL: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// How many log lines Requests shows under the waiting cards before
+/// "Show all".
+const EARLIER: usize = 5;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Tab {
-    Asks,
+    Requests,
     Apps,
-    Log,
-    Pair,
-    Vault,
+    Key,
 }
 
 impl Tab {
-    fn key(self) -> &'static str {
-        match self {
-            Tab::Asks => "asks",
-            Tab::Apps => "apps",
-            Tab::Log => "log",
-            Tab::Pair => "pair",
-            Tab::Vault => "vault",
-        }
-    }
+    const ALL: [Tab; 3] = [Tab::Requests, Tab::Apps, Tab::Key];
 
-    /// The tab the panel opens on. A pairing link was just followed, so
-    /// it comes first. Then requests, which wait for an answer.
-    fn opening(offered: bool, requests: bool) -> Tab {
-        if requests && !offered {
-            Tab::Asks
+    /// The tab the panel opens on: a pairing link that was just
+    /// followed goes to Apps, where it waits to be answered, and so
+    /// does a signer with no apps yet, where pairing one starts.
+    /// Otherwise Requests, which shows what happened when nothing is
+    /// waiting.
+    fn opening(offered: bool, paired: bool) -> Tab {
+        if offered || !paired {
+            Tab::Apps
         } else {
-            Tab::Pair
+            Tab::Requests
         }
     }
 
     fn title(self) -> &'static str {
         match self {
-            Tab::Asks => "Requests",
-            Tab::Apps => "Paired apps",
-            Tab::Log => "Activity",
-            Tab::Pair => "Pair",
-            Tab::Vault => "Vault",
-        }
-    }
-
-    fn icon(self) -> &'static str {
-        match self {
-            Tab::Asks => "icons/bell.svg",
-            Tab::Apps => "icons/apps.svg",
-            Tab::Log => "icons/history.svg",
-            Tab::Pair => "icons/link.svg",
-            Tab::Vault => "icons/shield.svg",
+            Tab::Requests => "Requests",
+            Tab::Apps => "Apps",
+            Tab::Key => "Your key",
         }
     }
 }
 
-/// The Vault tab's form state: the one place the panel holds secret
+/// A request in words: what the app wants, what it did once it was
+/// allowed, and a caution for the ones that change who you are to
+/// everyone else. Keyed by the daemon's summary, which names the
+/// method and the event kind; a summary this table doesn't know reads
+/// as the daemon's own words.
+struct AskWords {
+    wants: String,
+    done: String,
+    caution: Option<&'static str>,
+}
+
+fn ask_words(summary: &str) -> AskWords {
+    let (wants, done, caution) = match summary {
+        "Update profile" => (
+            "wants to change your profile",
+            "Changed your profile",
+            Some("This changes what everyone sees about you."),
+        ),
+        "Sign a note" => ("wants to post a note", "Posted a note", None),
+        "Update contacts" => (
+            "wants to change who you follow",
+            "Changed who you follow",
+            Some("This replaces your whole follow list."),
+        ),
+        "Send DM" => (
+            "wants to send a direct message",
+            "Sent a direct message",
+            None,
+        ),
+        "Delete event" => ("wants to delete a post", "Deleted a post", None),
+        "Repost" => ("wants to repost", "Reposted", None),
+        "Sign a reaction" => ("wants to react to a post", "Reacted to a post", None),
+        "Sign chat message" => ("wants to send a chat message", "Sent a chat message", None),
+        "Sign zap request" => ("wants to send a zap", "Sent a zap", None),
+        "Sign zap" => ("wants to sign a zap", "Signed a zap", None),
+        "Update relay list" => (
+            "wants to change your relay list",
+            "Changed your relay list",
+            Some("This changes where your posts go and where apps look for them."),
+        ),
+        "Sign http auth" => (
+            "wants to sign you in to a website",
+            "Signed you in to a website",
+            None,
+        ),
+        "Sign article" => ("wants to publish an article", "Published an article", None),
+        "Get public key" => ("wants to know who you are", "Learned who you are", None),
+        "Ping" => (
+            "is checking that the signer is there",
+            "Checked the signer",
+            None,
+        ),
+        other if other.starts_with("Encrypt message") => (
+            "wants to write a private message",
+            "Wrote a private message",
+            None,
+        ),
+        other if other.starts_with("Decrypt message") => (
+            "wants to read a private message",
+            "Read a private message",
+            None,
+        ),
+        other => {
+            return AskWords {
+                wants: format!("asks: {other}"),
+                done: other.to_string(),
+                caution: None,
+            };
+        }
+    };
+    AskWords {
+        wants: wants.to_string(),
+        done: done.to_string(),
+        caution,
+    }
+}
+
+/// How a log line's verdict reads, and its weight.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tone {
+    Good,
+    Bad,
+    Quiet,
+}
+
+fn verdict_words(verdict: &str) -> (String, Tone) {
+    let (words, tone) = match verdict {
+        "allowed" | "approved" | "served" => ("Allowed", Tone::Good),
+        "allowed (remembered)" => ("Allowed, as you chose", Tone::Good),
+        "allowed (basic)" | "allowed (trust)" => ("Allowed by its setting", Tone::Good),
+        "expired unanswered" => ("Not answered in time", Tone::Bad),
+        "refused" => ("Refused, too many requests", Tone::Bad),
+        "paired at ask" => ("Paired", Tone::Quiet),
+        "named" => ("Renamed", Tone::Quiet),
+        "tombstoned" => ("Blocked", Tone::Bad),
+        "cleared" => ("Unblocked", Tone::Quiet),
+        "removed" => ("Forgotten", Tone::Quiet),
+        other if other.starts_with("denied") => ("Denied", Tone::Bad),
+        other => return (capital(other), Tone::Quiet),
+    };
+    (words.to_string(), tone)
+}
+
+fn capital(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// An app's trust level as what it may do without asking.
+const LEVELS: [(&str, &str, &str); 3] = [
+    ("ask", "Nothing", "It asks every time."),
+    (
+        "basic",
+        "Everyday things",
+        "Posts, reactions and private messages. It still asks to change your profile or who you follow.",
+    ),
+    (
+        "trust",
+        "Everything",
+        "It never asks. Only for an app you run yourself.",
+    ),
+];
+
+fn level_name(level: &str) -> &'static str {
+    match level {
+        "basic" => "Signs everyday things",
+        "trust" => "Signs everything",
+        _ => "Asks each time",
+    }
+}
+
+/// The Your key tab's form state: the one place the panel holds secret
 /// text, and only while a person is mid-form. Every secret String is
 /// zeroized on drop; a completed or cancelled form leaves no heap
 /// copy behind (the lock screen's discipline; a panel runs beside
@@ -148,7 +266,7 @@ impl Drop for VaultForm {
 /// view; the state that outlives it (the snapshot, the offer) lives on
 /// the entity.
 /// How tall a tab's body grows before it scrolls.
-const BODY_MAX: f32 = 440.;
+const BODY_MAX: f32 = 460.;
 
 pub struct NostrSignerView {
     geometry: PanelGeometry,
@@ -180,6 +298,12 @@ pub struct NostrSignerView {
     /// The keyboard: the form's fields take the typing while a form
     /// is open; without one nothing in this panel wants keys.
     focus_handle: FocusHandle,
+    /// Requests shows every log line, not only the last few.
+    show_all_log: bool,
+    /// The Apps tab's pairing card is open.
+    pairing: bool,
+    /// A pairing link was just copied: the card says so.
+    copied: bool,
 }
 
 impl NostrSignerView {
@@ -195,7 +319,7 @@ impl NostrSignerView {
         nostr.update(cx, |state, _| state.touch());
         let tab = {
             let state = nostr.read(cx);
-            Tab::opening(state.offered_uri.is_some(), !state.prompts.is_empty())
+            Tab::opening(state.offered_uri.is_some(), !state.apps.is_empty())
         };
 
         // While the panel is open it polls; the loop dies with the view.
@@ -228,15 +352,18 @@ impl NostrSignerView {
             form_note: None,
             form_selected: false,
             focus_handle: cx.focus_handle(),
+            show_all_log: false,
+            pairing: false,
+            copied: false,
         }
     }
 
-    /// The person tapped Pair: the clipboard is read once per open,
+    /// The person opened Apps: the clipboard is read once per open,
     /// most web apps ship a copy button, not a clickable link, so the
     /// copied URI is the common case and the paste step is a toll.
     /// Only the prefix is matched, nothing is stored beyond the offer,
     /// and the offer card it fills is still the person's question to
-    /// answer; the tap on Pair remains the approval.
+    /// answer; the tap on its Pair button remains the approval.
     fn check_clipboard(&mut self, cx: &mut Context<Self>) {
         if self.clipboard_checked || self.nostr.read(cx).offered_uri.is_some() {
             return;
@@ -251,7 +378,7 @@ impl NostrSignerView {
     }
 
     /// An arriving offer (the scheme handler, or the clipboard read)
-    /// lands on Pair; a click is not an approval, and the person's tap
+    /// lands on Apps; a click is not an approval, and the person's tap
     /// on Pair is. Watched at render so an offer reaching an open panel
     /// lands live, the `panel-open`-not-toggle contract.
     fn watch_offer(&mut self, cx: &mut Context<Self>) {
@@ -261,7 +388,8 @@ impl NostrSignerView {
         }
         self.seen_offer = offered.clone();
         if offered.is_some() {
-            self.tab = Tab::Pair;
+            self.tab = Tab::Apps;
+            self.selected_app = None;
             cx.notify();
         }
     }
@@ -412,15 +540,16 @@ impl NostrSignerView {
         let nostr = self.nostr.clone();
         cx.spawn(async move |this, cx| {
             let doc = cx.background_spawn(async { mint_cli() }).await;
-            let _ = this.update(cx, |_state, cx| {
+            let _ = this.update(cx, |this, cx| {
                 match doc.as_ref().and_then(|doc| doc["uri"].as_str()) {
                     Some(uri) => {
-                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(uri.to_string()))
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(uri.to_string()));
+                        this.copied = true;
                     }
                     None => {
                         let why = match doc {
-                            Some(_) => "the mint answered without a URI",
-                            None => "the mint failed",
+                            Some(_) => "The signer answered without a pairing link",
+                            None => "Couldn't make a pairing link",
                         };
                         notifications.update(cx, |state, cx| {
                             state.push(crate::nostr::error_notification(why), cx);
@@ -445,89 +574,60 @@ impl Render for NostrSignerView {
         let vault = state.vault.clone();
         let offered_uri = state.offered_uri.clone();
 
-        // ── the rail ─────────────────────────────────────────────────
-        let rail = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .w(px(48.))
-            .flex_shrink_0()
-            .children(
-                [Tab::Asks, Tab::Apps, Tab::Log, Tab::Pair, Tab::Vault].map(|tab| {
-                    let active = self.tab == tab;
-                    let count = (tab == Tab::Asks && !prompts.is_empty()).then_some(prompts.len());
-                    kit::rail_tab(
-                        format!("rail-{}", tab.key()),
-                        tab.icon(),
-                        tab.title(),
-                        active,
-                        count,
-                        cx.listener(move |this, _, _, cx| {
-                            this.tab = tab;
-                            if tab == Tab::Pair {
-                                this.check_clipboard(cx);
-                            }
-                            cx.notify();
-                        }),
+        let header = header(vault.as_ref(), cx);
+
+        // No key yet, or a locked one: that task is the whole panel,
+        // since nothing on the tabs works until it is done.
+        let body = match vault.as_ref() {
+            Some(vault) if !vault.exists => setup_pane(self, cx).into_any_element(),
+            Some(vault) if !vault.unlocked => locked_pane(prompts.len(), cx).into_any_element(),
+            // unlocked, or not heard from yet: the tabs, as the signer
+            // may still answer
+            _ => {
+                if self.tab == Tab::Apps {
+                    self.check_clipboard(cx);
+                }
+                let pane = match self.tab {
+                    Tab::Requests => requests_pane(&prompts, &apps, &log, self, cx),
+                    Tab::Apps => apps_pane(&apps, &log, &offered_uri, self, cx),
+                    Tab::Key => match vault.as_ref() {
+                        Some(vault) => key_pane(vault, self, cx),
+                        None => div()
+                            .child(kit::card("nostr-reading").child(dim("Checking the signer…"))),
+                    },
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(tab_strip(self.tab, prompts.len(), cx))
+                    .child(
+                        div()
+                            .id("nostr-pane")
+                            .flex()
+                            .flex_col()
+                            .gap_3()
+                            .max_h(px(BODY_MAX))
+                            .overflow_y_scroll()
+                            .child(pane),
                     )
-                }),
-            );
-
-        // ── the pane header: title, badge, the vault's lock state ───
-        let unlocked = vault.as_ref().map(|vault| vault.unlocked);
-        let badge = (self.tab == Tab::Asks && !prompts.is_empty()).then_some(prompts.len());
-        let header = kit::pane_header(self.tab.title())
-            .children(badge.map(kit::count_badge))
-            .child(
-                gpui::svg()
-                    .path(if unlocked == Some(true) {
-                        "icons/shield-lock.svg"
-                    } else {
-                        "icons/lock.svg"
-                    })
-                    .size(px(16.))
-                    .text_color(rgb(if unlocked == Some(true) {
-                        crate::theme::current().accent
-                    } else {
-                        crate::theme::current().text_dim
-                    })),
-            );
-
-        // ── the pane body ────────────────────────────────────────────
-        let body = match self.tab {
-            Tab::Asks => asks_pane(&prompts, &apps, self, cx),
-            Tab::Apps => apps_pane(&apps, self, cx),
-            Tab::Log => log_pane(&log, &apps, crate::panel::twelve_hour(cx)),
-            Tab::Pair => pair_pane(&vault, &offered_uri, cx),
-            Tab::Vault => vault_pane(vault.as_ref(), self, cx),
-        }
-        .into_any_element();
-
-        let pane = kit::tabbed_pane(
-            header,
-            div()
-                .id("nostr-pane")
-                .flex()
-                .flex_col()
-                .gap_3()
-                .max_h(px(BODY_MAX))
-                .overflow_y_scroll()
-                .child(body),
-        );
+                    .into_any_element()
+            }
+        };
 
         let content = div()
             .flex()
-            .flex_row()
+            .flex_col()
             .gap_3()
-            .p(px(14.))
-            // the Vault form's fields take the typing while a form is
+            .p(px(16.))
+            // the key forms' fields take the typing while a form is
             // open; focus rides the handle, the keys ride the bubble
             .track_focus(&self.focus_handle)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.vault_key(event, cx);
             }))
-            .child(rail)
-            .child(pane);
+            .child(header)
+            .child(body);
 
         crate::panel::measured_chrome(
             self.geometry,
@@ -537,6 +637,118 @@ impl Render for NostrSignerView {
             cx,
         )
     }
+}
+
+/// The header: the panel's name, whose key this is, and whether it is
+/// unlocked, with Lock one click away.
+fn header(vault: Option<&VaultFact>, cx: &mut Context<NostrSignerView>) -> Div {
+    let theme = crate::theme::current();
+    let exists = vault.is_some_and(|vault| vault.exists);
+    let unlocked = vault.is_some_and(|vault| vault.unlocked);
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_size(px(design::TEXT_HEADING + 1.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(theme.text))
+                .child("Nostr Signer"),
+        )
+        .children(vault.and_then(|vault| vault.pubkey.as_deref()).map(|npub| {
+            div()
+                .text_size(px(design::TEXT_SMALL))
+                .text_color(rgb(theme.text_dim))
+                .font_family("monospace")
+                .child(nostr::short(npub))
+        }))
+        .when(exists, |el| {
+            el.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(5.))
+                    .h(px(22.))
+                    .px_2()
+                    .rounded_full()
+                    .bg(rgb(theme.surface))
+                    .text_size(px(design::TEXT_SMALL))
+                    .text_color(rgb(if unlocked { theme.text } else { theme.text_dim }))
+                    .child(div().size(px(7.)).rounded_full().bg(rgb(if unlocked {
+                        theme.accent
+                    } else {
+                        theme.text_dim
+                    })))
+                    .child(if unlocked { "Unlocked" } else { "Locked" }),
+            )
+        })
+        .when(unlocked, |el| {
+            el.child(link("nostr-lock", "Lock", cx, |this, cx| {
+                this.nostr
+                    .update(cx, |state, cx| state.act(vec!["lock".into()], cx));
+            }))
+        })
+}
+
+/// The three tabs, Requests with its waiting count.
+fn tab_strip(current: Tab, waiting: usize, cx: &mut Context<NostrSignerView>) -> Div {
+    let theme = crate::theme::current();
+    div()
+        .flex()
+        .gap(px(design::SPACE_XS))
+        .p(px(3.))
+        .rounded(px(design::RADIUS_CONTROL + 2.))
+        .bg(rgb(theme.inset))
+        .children(Tab::ALL.map(|tab| {
+            let on = tab == current;
+            let badge = (tab == Tab::Requests && waiting > 0).then(|| {
+                div()
+                    .min_w(px(18.))
+                    .h(px(18.))
+                    .px(px(5.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgb(if on { theme.accent_text } else { theme.accent }))
+                    .text_size(px(design::TEXT_LABEL))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(if on { theme.accent } else { theme.accent_text }))
+                    .child(waiting.to_string())
+            });
+            div()
+                .id(SharedString::from(format!("nostr-tab-{}", tab.title())))
+                .flex_1()
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .gap(px(6.))
+                .rounded(px(design::RADIUS_CONTROL - 1.))
+                .text_size(px(design::TEXT_BODY))
+                .map(|el| {
+                    if on {
+                        el.bg(rgb(theme.accent))
+                            .text_color(rgb(theme.accent_text))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    } else {
+                        el.text_color(rgb(theme.text_dim))
+                            .cursor_pointer()
+                            .hover(|el| el.bg(rgb(crate::theme::current().surface)))
+                    }
+                })
+                .child(tab.title())
+                .children(badge)
+                .key_stop()
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.tab = tab;
+                    this.selected_app = None;
+                    cx.notify();
+                }))
+        }))
 }
 
 // ── the vault form's keyboard and roads ─────────────────────────────
@@ -635,12 +847,12 @@ impl NostrSignerView {
                 // must not clone a secret into a String the early
                 // return drops un-scrubbed
                 if secret.trim().is_empty() {
-                    self.form_note = Some("paste or type the secret to import");
+                    self.form_note = Some("Paste or type the key to add.");
                     cx.notify();
                     return;
                 }
                 if secret.starts_with("ncryptsec1") && passphrase.trim().is_empty() {
-                    self.form_note = Some("an ncryptsec needs the passphrase it was wrapped with");
+                    self.form_note = Some("An ncryptsec needs the passphrase it was saved with.");
                     cx.notify();
                     return;
                 }
@@ -662,17 +874,17 @@ impl NostrSignerView {
                 };
                 // same discipline: validate before anything copies
                 if passphrase.trim().is_empty() {
-                    self.form_note = Some("choose a passphrase for the exported file");
+                    self.form_note = Some("Choose a passphrase for the file.");
                     cx.notify();
                     return;
                 }
                 if passphrase.trim() != confirm.trim() {
-                    self.form_note = Some("the two passphrases do not match");
+                    self.form_note = Some("The two passphrases don't match.");
                     cx.notify();
                     return;
                 }
                 if path.trim().is_empty() {
-                    self.form_note = Some("name the file the backup lands in");
+                    self.form_note = Some("Name the file for the backup.");
                     cx.notify();
                     return;
                 }
@@ -712,13 +924,15 @@ impl NostrSignerView {
                     doc["would"].as_str().map(str::to_string)
                 })
                 .await;
-            let _ = this.update(cx, |this, _cx| match would {
-                Some(would) => {
-                    this.form = VaultForm::DestroyConfirm { would };
+            let _ = this.update(cx, |this, cx| {
+                match would {
+                    Some(would) => this.form = VaultForm::DestroyConfirm { would },
+                    None => {
+                        this.form_note =
+                            Some("Couldn't check what removing would do. Nothing was removed.");
+                    }
                 }
-                None => {
-                    this.form_note = Some("the dry run could not run; nothing is confirmed yet");
-                }
+                cx.notify();
             });
         })
         .detach();
@@ -750,54 +964,57 @@ fn export_path_in(home: &str) -> String {
 
 // ── the panes ────────────────────────────────────────────────────────
 
-fn asks_pane(
+/// Waiting requests first, then what happened before, so the tab is
+/// never empty once anything has happened.
+fn requests_pane(
     prompts: &[Prompt],
     apps: &[PairedApp],
+    log: &[nostr::LogEntry],
     view: &mut NostrSignerView,
     cx: &mut Context<NostrSignerView>,
-) -> gpui::Div {
+) -> Div {
+    let mut pane = div().flex().flex_col().gap_3();
     if prompts.is_empty() {
-        return kit::empty_state(
-            "icons/check.svg",
-            "Nothing is waiting on you",
-            "Sign-in and signing asks land here",
+        pane = pane.child(
+            kit::card("asks-none")
+                .items_center()
+                .py_4()
+                .child(title("Nothing is waiting"))
+                .child(dim(
+                    "When an app wants to post or sign for you, it asks here.",
+                )),
         );
     }
-    let cards = div().flex().flex_col().gap_3().children(
+    pane = pane.children(
         prompts
             .iter()
             .map(|prompt| ask_card(prompt, apps, view, cx)),
     );
-    wrap_pane(cards)
+    pane.children(earlier(log, apps, None, view, cx))
 }
 
-/// One ask: who, the ask in words, the decision's material, three
-/// answers.
+/// One request: who, what it wants in words, what would be signed,
+/// and the three answers, Deny on the left and Allow on the right.
 fn ask_card(
     prompt: &Prompt,
     apps: &[PairedApp],
     view: &mut NostrSignerView,
     cx: &mut Context<NostrSignerView>,
 ) -> gpui::Stateful<Div> {
+    let theme = crate::theme::current();
     let known = apps.iter().find(|app| app.pubkey == prompt.app);
     let label = match known {
         Some(app) => nostr::display_name(app),
-        None if prompt.app.is_empty() => "?".to_string(),
+        None if prompt.app.is_empty() => "An unknown app".to_string(),
         None => nostr::short(&prompt.app),
     };
+    let words = ask_words(&prompt.summary);
     let id = prompt.id.clone();
+    let deny = answer(&id, &["deny"], cx);
+    let hour = answer(&id, &["approve", "--remember", "1"], cx);
+    let allow = answer(&id, &["approve"], cx);
 
-    // The ask in words: the daemon's label table says what the
-    // signature would do, and this line is that sentence, not a method
-    // name. A retrying client adds its count here instead of stacking
-    // a second card.
-    let summary = if prompt.retries > 1 {
-        format!("asked {}× · {}", prompt.retries, prompt.summary)
-    } else {
-        prompt.summary.clone()
-    };
-
-    let mut block = kit::card(format!("ask-{id}"))
+    kit::card(format!("ask-{id}"))
         .child(
             div()
                 .flex()
@@ -806,9 +1023,422 @@ fn ask_card(
                 .child(view.avatar(
                     &prompt.app,
                     known.and_then(|app| app.image.as_deref()),
-                    38.,
+                    34.,
                     cx,
                 ))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(design::TEXT_BODY))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(theme.text))
+                                        .truncate()
+                                        .child(label),
+                                )
+                                // a client asking again adds its count
+                                // here instead of a second card
+                                .when(prompt.retries > 1, |el| {
+                                    el.child(chip(
+                                        format!("Asked {} times", prompt.retries),
+                                        crate::theme::WARNING,
+                                    ))
+                                }),
+                        )
+                        .child(dim(words.wants)),
+                ),
+        )
+        // the daemon's own flag, or one of the kinds that changes you
+        // for everyone: one line says why it deserves the read
+        .children(
+            words
+                .caution
+                .or(prompt
+                    .sensitive
+                    .then_some("Read this one carefully before you allow it."))
+                .map(|caution| {
+                    div()
+                        .px(px(10.))
+                        .py(px(7.))
+                        .rounded(px(design::RADIUS_CONTROL))
+                        .bg(rgba((crate::theme::WARNING << 8) | 0x22))
+                        .text_size(px(design::TEXT_BODY))
+                        .text_color(rgb(crate::theme::WARNING))
+                        .child(caution)
+                }),
+        )
+        .children(
+            prompt
+                .content
+                .clone()
+                .filter(|c| !c.trim().is_empty())
+                .map(|content| {
+                    div()
+                        .px(px(10.))
+                        .py(px(8.))
+                        .rounded(px(design::RADIUS_CONTROL))
+                        .bg(rgb(theme.inset))
+                        .border_l_2()
+                        .border_color(rgb(theme.surface))
+                        .text_size(px(design::TEXT_BODY))
+                        .text_color(rgb(theme.text))
+                        .child(content)
+                }),
+        )
+        .children(prompt.detail.clone().map(small))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(kit::button(
+                    format!("deny-{id}"),
+                    "Deny",
+                    None,
+                    ButtonVariant::Ghost,
+                    deny,
+                ))
+                .child(div().flex_1())
+                .child(kit::button(
+                    format!("hour-{id}"),
+                    "Allow for an hour",
+                    None,
+                    ButtonVariant::Ghost,
+                    hour,
+                ))
+                .child(kit::button(
+                    format!("approve-{id}"),
+                    "Allow",
+                    None,
+                    ButtonVariant::Primary,
+                    allow,
+                )),
+        )
+}
+
+/// One answer to a request: the verb, the request's id, and any
+/// more arguments, as the CLI takes them.
+fn answer(
+    id: &str,
+    args: &'static [&'static str],
+    cx: &mut Context<NostrSignerView>,
+) -> impl Fn(&ClickEvent, &mut Window, &mut gpui::App) + 'static {
+    let id = id.to_string();
+    cx.listener(move |this, _: &ClickEvent, _, cx| {
+        let mut argv: Vec<String> = vec![args[0].into(), id.clone()];
+        argv.extend(args[1..].iter().map(|arg| arg.to_string()));
+        this.nostr.update(cx, |state, cx| state.act(argv, cx));
+    })
+}
+
+/// What happened before, newest first: the last few, or all of them.
+/// With `only`, one app's lines, as its detail shows them.
+fn earlier(
+    log: &[nostr::LogEntry],
+    apps: &[PairedApp],
+    only: Option<&str>,
+    view: &mut NostrSignerView,
+    cx: &mut Context<NostrSignerView>,
+) -> Option<Div> {
+    let theme = crate::theme::current();
+    let twelve_hour = crate::panel::twelve_hour(cx);
+    let lines: Vec<&nostr::LogEntry> = log
+        .iter()
+        .rev()
+        .filter(|entry| only.is_none_or(|app| entry.app == app))
+        .collect();
+    if lines.is_empty() {
+        return None;
+    }
+    let all = view.show_all_log || only.is_some();
+    let more = lines.len() > EARLIER;
+    let shown = if all { lines.len() } else { EARLIER };
+    Some(
+        div()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .px_0p5()
+            .pt_1()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .h(px(22.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .text_size(px(design::TEXT_LABEL))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.text_dim))
+                            .child(if only.is_some() {
+                                "WHAT IT DID"
+                            } else {
+                                "EARLIER"
+                            }),
+                    )
+                    .when(more && only.is_none(), |el| {
+                        el.child(link(
+                            "nostr-log-all",
+                            if view.show_all_log {
+                                "Show fewer"
+                            } else {
+                                "Show all"
+                            },
+                            cx,
+                            |this, cx| {
+                                this.show_all_log = !this.show_all_log;
+                                cx.notify();
+                            },
+                        ))
+                    }),
+            )
+            .children(lines.into_iter().take(shown).map(|entry| {
+                let (verdict, tone) = verdict_words(&entry.verdict);
+                let who = match apps.iter().find(|app| app.pubkey == entry.app) {
+                    Some(app) => nostr::display_name(app),
+                    None => nostr::short(&entry.app),
+                };
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .h(px(26.))
+                    .text_size(px(design::TEXT_SMALL))
+                    .child(
+                        div()
+                            .w(px(76.))
+                            .flex_shrink_0()
+                            .text_color(rgb(theme.text_dim))
+                            .truncate()
+                            .child(when_label(entry.at, twelve_hour)),
+                    )
+                    .when(only.is_none(), |el| {
+                        el.child(
+                            div()
+                                .w(px(96.))
+                                .flex_shrink_0()
+                                .text_color(rgb(theme.text))
+                                .truncate()
+                                .child(who),
+                        )
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_color(rgb(theme.text_dim))
+                            .truncate()
+                            .child(ask_words(&entry.summary).done),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_color(rgb(match tone {
+                                Tone::Good => theme.accent,
+                                Tone::Bad => crate::theme::URGENT,
+                                Tone::Quiet => theme.text_dim,
+                            }))
+                            .child(verdict),
+                    )
+            })),
+    )
+}
+
+/// "10:41" today, "Yesterday", or the date.
+fn when_label(at: u64, twelve_hour: bool) -> String {
+    let Ok(stamp) = jiff::Timestamp::from_second(at as i64) else {
+        return String::new();
+    };
+    let then = crate::clock::local(stamp);
+    let today = crate::clock::now().date();
+    let day = then.date();
+    if day == today {
+        crate::clock::time_label(&then, twelve_hour)
+    } else if day.tomorrow().ok() == Some(today) {
+        "Yesterday".to_string()
+    } else {
+        day.strftime("%-d %b").to_string()
+    }
+}
+
+/// The paired apps, the pairing card, and a link that was just opened
+/// on top. An app's detail replaces the list.
+fn apps_pane(
+    apps: &[PairedApp],
+    log: &[nostr::LogEntry],
+    offered_uri: &Option<String>,
+    view: &mut NostrSignerView,
+    cx: &mut Context<NostrSignerView>,
+) -> Div {
+    if let Some(selected) = view.selected_app.clone() {
+        if let Some(app) = apps.iter().find(|app| app.pubkey == selected) {
+            return app_detail(app, log, view, cx);
+        }
+        view.selected_app = None; // the app was forgotten under the open view
+    }
+    let mut pane = div().flex().flex_col().gap_3();
+    pane = pane.children(offered_uri.clone().map(|uri| offer_card(uri, cx)));
+    if view.pairing || (apps.is_empty() && offered_uri.is_none()) {
+        pane = pane.child(pair_card(view, cx));
+    }
+    pane = pane.children(apps.iter().map(|app| app_card(app, view, cx)));
+    if !view.pairing && !apps.is_empty() {
+        pane = pane.child(div().flex().child(kit::button(
+            "nostr-pair-open",
+            "Pair another app",
+            Some("icons/link.svg"),
+            ButtonVariant::Ghost,
+            cx.listener(|this, _: &ClickEvent, _, cx| {
+                this.pairing = true;
+                this.copied = false;
+                cx.notify();
+            }),
+        )));
+    }
+    pane
+}
+
+/// Pairing in two steps, with one link to copy. Each link pairs one
+/// app, so the copy makes a fresh one every time.
+fn pair_card(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> gpui::Stateful<Div> {
+    let step = |number: &'static str, text: &'static str| {
+        let theme = crate::theme::current();
+        div()
+            .flex()
+            .items_start()
+            .gap_2()
+            .child(
+                div()
+                    .size(px(20.))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_full()
+                    .bg(rgb(theme.accent))
+                    .text_size(px(design::TEXT_SMALL))
+                    .font_weight(FontWeight::BOLD)
+                    .text_color(rgb(theme.accent_text))
+                    .child(number),
+            )
+            .child(
+                div()
+                    .text_size(px(design::TEXT_BODY))
+                    .text_color(rgb(theme.text))
+                    .child(text),
+            )
+    };
+    kit::card("nostr-pair")
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .child(div().flex_1().child(title("Pair an app")))
+                .when(view.pairing, |el| {
+                    el.child(link("nostr-pair-close", "Close", cx, |this, cx| {
+                        this.pairing = false;
+                        cx.notify();
+                    }))
+                }),
+        )
+        .child(step(
+            "1",
+            "In the app, choose to sign in with a remote signer, sometimes called a bunker.",
+        ))
+        .child(step("2", "Copy a pairing link here and paste it there."))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(kit::button(
+                    "mint-uri",
+                    if view.copied {
+                        "Copy another link"
+                    } else {
+                        "Copy pairing link"
+                    },
+                    Some("icons/copy.svg"),
+                    ButtonVariant::Primary,
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.mint_uri(cx);
+                    }),
+                ))
+                .when(view.copied, |el| {
+                    el.child(dim("Copied. Each link pairs one app."))
+                }),
+        )
+        .child(small(
+            "Got a link from the app instead? Open it, or copy it and come back here.",
+        ))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_2()
+                .child(small("Links you copied but haven't used can be cancelled."))
+                .child(link("rotate", "Cancel unused links", cx, |this, cx| {
+                    this.copied = false;
+                    this.nostr
+                        .update(cx, |state, cx| state.act(vec!["rotate".into()], cx));
+                })),
+        )
+}
+
+/// An app in the list: who it is and when it was last used. The whole
+/// card opens its detail.
+fn app_card(
+    app: &PairedApp,
+    view: &mut NostrSignerView,
+    cx: &mut Context<NostrSignerView>,
+) -> gpui::Stateful<Div> {
+    let theme = crate::theme::current();
+    let pubkey = app.pubkey.clone();
+    let blocked = app.revoked_at.is_some();
+    let mut facts = Vec::new();
+    if let Some(host) = app.url.as_deref().and_then(nostr::host_of) {
+        facts.push(host);
+    }
+    facts.push(match app.last_used_at {
+        Some(last) => format!("used {}", nostr::relative(last)),
+        None => format!("paired {}", nostr::relative(app.paired_at)),
+    });
+    let (level, level_color) = if blocked {
+        ("Blocked", crate::theme::URGENT)
+    } else {
+        (
+            level_name(&app.level),
+            match app.level.as_str() {
+                "trust" => crate::theme::URGENT,
+                "basic" => theme.accent,
+                _ => theme.text_dim,
+            },
+        )
+    };
+    kit::card(format!("app-{pubkey}"))
+        .cursor_pointer()
+        .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+            this.selected_app = Some(pubkey.clone());
+            cx.notify();
+        }))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap_3()
+                .child(view.avatar(&app.pubkey, app.image.as_deref(), 34., cx))
                 .child(
                     div()
                         .flex()
@@ -818,155 +1448,119 @@ fn ask_card(
                         .gap_0p5()
                         .child(
                             div()
-                                .text_size(px(design::TEXT_BODY))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(rgb(crate::theme::current().text))
-                                .truncate()
-                                .child(label),
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .min_w_0()
+                                        .text_size(px(design::TEXT_BODY))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(if blocked {
+                                            theme.text_dim
+                                        } else {
+                                            theme.text
+                                        }))
+                                        .truncate()
+                                        .child(nostr::display_name(app)),
+                                )
+                                .child(chip(level, level_color)),
                         )
-                        .child(
-                            div()
-                                .text_size(px(design::TEXT_BODY))
-                                .text_color(rgb(crate::theme::current().text_dim))
-                                .child(summary),
-                        ),
+                        .child(small(facts.join(" · "))),
+                )
+                .child(
+                    gpui::svg()
+                        .path("icons/chevron-right.svg")
+                        .size(px(14.))
+                        .text_color(rgb(theme.text_dim)),
                 ),
         )
-        // Signet's cue: the kinds that change identity, spend privacy
-        // or carry weight wear a warning, so the glance knows which
-        // asks deserve the read.
-        .when(prompt.sensitive, |el| {
-            el.child(
-                div()
-                    .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(crate::theme::URGENT))
-                    .child("⚠ Sensitive action: review carefully before approving"),
-            )
-        })
-        .children(prompt.kind.map(|kind| {
-            div()
-                .text_size(px(design::TEXT_SMALL))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child(match &prompt.kind_label {
-                    Some(label) => format!("kind: {kind} ({label})"),
-                    None => format!("kind: {kind}"),
-                })
-        }))
-        .children(prompt.content.clone().map(|content| {
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .text_color(rgb(crate::theme::current().text))
-                .child(content)
-        }))
-        .children(prompt.detail.clone().map(|detail| {
-            div()
-                .text_size(px(design::TEXT_SMALL))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child(detail)
-        }));
-
-    block = block.child(
-        div()
-            .flex()
-            .gap_2()
-            .child(kit::button(
-                format!("approve-{id}"),
-                "Approve",
-                Some("icons/check.svg"),
-                ButtonVariant::Primary,
-                cx.listener({
-                    let id = id.clone();
-                    move |this, _: &ClickEvent, _, cx| {
-                        let id = id.clone();
-                        this.nostr
-                            .update(cx, |state, cx| state.act(vec!["approve".into(), id], cx));
-                    }
-                }),
-            ))
-            .child(kit::button(
-                format!("hour-{id}"),
-                "An hour",
-                None,
-                ButtonVariant::Ghost,
-                cx.listener({
-                    let id = id.clone();
-                    move |this, _: &ClickEvent, _, cx| {
-                        let id = id.clone();
-                        this.nostr.update(cx, |state, cx| {
-                            state.act(
-                                vec!["approve".into(), id, "--remember".into(), "1".into()],
-                                cx,
-                            )
-                        });
-                    }
-                }),
-            ))
-            .child(kit::button(
-                format!("deny-{id}"),
-                "Deny",
-                Some("icons/x.svg"),
-                ButtonVariant::Ghost,
-                cx.listener({
-                    let id = id.clone();
-                    move |this, _: &ClickEvent, _, cx| {
-                        let id = id.clone();
-                        this.nostr
-                            .update(cx, |state, cx| state.act(vec!["deny".into(), id], cx));
-                    }
-                }),
-            )),
-    );
-    block
 }
 
-fn apps_pane(
-    apps: &[PairedApp],
+/// One app: what it may do without asking, what it did, and Block or
+/// Forget.
+fn app_detail(
+    app: &PairedApp,
+    log: &[nostr::LogEntry],
     view: &mut NostrSignerView,
     cx: &mut Context<NostrSignerView>,
-) -> gpui::Div {
-    // The detail view: where the acts live. The list's card opened
-    // this; the acts are one tap deeper than the list, which is the
-    // whole reason the list can stay clean.
-    if let Some(selected) = view.selected_app.clone() {
-        if let Some(app) = apps.iter().find(|app| app.pubkey == selected) {
-            return app_detail(app, view, cx);
-        }
-        view.selected_app = None; // the app was deleted under the open view
+) -> Div {
+    let theme = crate::theme::current();
+    let pubkey = app.pubkey.clone();
+    let blocked = app.revoked_at.is_some();
+    let mut facts = Vec::new();
+    if let Some(host) = app.url.as_deref().and_then(nostr::host_of) {
+        facts.push(host);
     }
-    if apps.is_empty() {
-        return kit::empty_state(
-            "icons/apps.svg",
-            "No apps paired yet",
-            "Pair one from the Pair tab",
-        );
+    facts.push(format!("paired {}", nostr::relative(app.paired_at)));
+    match app.request_count {
+        0 => {}
+        1 => facts.push("1 request".into()),
+        count => facts.push(format!("{count} requests")),
     }
-    let cards = div()
+
+    let levels = LEVELS.map(|(level, name, about)| {
+        let on = app.level == level;
+        let pubkey = pubkey.clone();
+        let ring = if on {
+            theme.accent
+        } else {
+            theme.surface_hover
+        };
+        div()
+            .id(SharedString::from(format!("level-{level}")))
+            .flex()
+            .items_start()
+            .gap(px(10.))
+            .py_1()
+            .px_1()
+            .rounded(px(design::RADIUS_CONTROL))
+            .cursor_pointer()
+            .hover(|el| el.bg(rgb(crate::theme::current().surface)))
+            .child(
+                div()
+                    .mt(px(1.))
+                    .size(px(16.))
+                    .flex_shrink_0()
+                    .rounded_full()
+                    .border(px(if on { 5. } else { 2. }))
+                    .border_color(rgb(ring)),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_0p5()
+                    .child(
+                        div()
+                            .text_size(px(design::TEXT_BODY))
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(rgb(if on && level == "trust" {
+                                crate::theme::URGENT
+                            } else {
+                                theme.text
+                            }))
+                            .child(name),
+                    )
+                    .child(small(about)),
+            )
+            .key_stop()
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                let key = pubkey.clone();
+                this.nostr.update(cx, |state, cx| {
+                    state.act(vec!["level".into(), key, level.into()], cx)
+                });
+            }))
+    });
+
+    div()
         .flex()
         .flex_col()
         .gap_3()
-        .children(apps.iter().map(|app| app_card(app, view, cx)));
-    wrap_pane(cards)
-}
-
-/// The list's card is a read, not a write: two lines (who the app is
-/// and what it has been doing), and a tap opens the detail where the
-/// acts live. The tap is a chevron, deliberately not a clickable card:
-/// the card keeps its width that way.
-fn app_card(
-    app: &PairedApp,
-    view: &mut NostrSignerView,
-    cx: &mut Context<NostrSignerView>,
-) -> gpui::Stateful<Div> {
-    let pubkey = app.pubkey.clone();
-    let revoked = app.revoked_at.is_some();
-    let mut line2 = vec![format!("paired {}", nostr::relative(app.paired_at))];
-    if app.request_count > 0 {
-        line2.push(format!("{} asks", app.request_count));
-    }
-    if let Some(last) = app.last_used_at {
-        line2.push(format!("last {}", nostr::relative(last)));
-    }
-    kit::card(format!("app-{pubkey}"))
+        .child(div().flex().child(link("back-to-apps", "‹ Apps", cx, |this, cx| {
+            this.selected_app = None;
+            cx.notify();
+        })))
         .child(
             div()
                 .flex()
@@ -975,566 +1569,107 @@ fn app_card(
                 .child(view.avatar(&app.pubkey, app.image.as_deref(), 40., cx))
                 .child(
                     div()
+                        .flex()
+                        .flex_col()
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(design::TEXT_BODY))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(if revoked {
-                            crate::theme::current().text_dim
-                        } else {
-                            crate::theme::current().text
-                        }))
-                        .truncate()
-                        .child(nostr::display_name(app)),
-                )
-                .child(level_badge(&app.level))
-                .child(
-                    div()
-                        .id(SharedString::from(format!("open-{pubkey}")))
-                        .flex()
-                        .items_center()
-                        .px_1()
-                        .py_0p5()
-                        .rounded_sm()
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .key_stop()
-                        .cursor_pointer()
-                        .hover(|el| el.bg(rgb(crate::theme::current().surface_hover)))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            this.selected_app = Some(pubkey.clone());
-                            cx.notify();
-                        }))
-                        .child(
-                            gpui::svg()
-                                .path("icons/chevron-right.svg")
-                                .size(px(14.))
-                                .text_color(rgb(crate::theme::current().text_dim)),
-                        ),
-                ),
-        )
-        .child(
-            div()
-                .text_size(px(design::TEXT_SMALL))
-                .text_color(rgb(if revoked {
-                    crate::theme::URGENT
-                } else {
-                    crate::theme::current().text_dim
-                }))
-                .child(format!(
-                    "{}{}",
-                    if revoked { "revoked · " } else { "" },
-                    line2.join(" · ")
-                )),
-        )
-}
-
-/// The detail view: identity, the trust level's three roads, the acts.
-fn app_detail(
-    app: &PairedApp,
-    view: &mut NostrSignerView,
-    cx: &mut Context<NostrSignerView>,
-) -> gpui::Div {
-    let pubkey = app.pubkey.clone();
-    let revoked = app.revoked_at.is_some();
-
-    let mut facts = vec![format!("paired {}", nostr::relative(app.paired_at))];
-    facts.push(format!("{} asks", app.request_count));
-    if let Some(last) = app.last_used_at {
-        facts.push(format!("last {}", nostr::relative(last)));
-    }
-
-    let pane = div()
-        .flex()
-        .flex_col()
-        .gap_2p5()
-        .child(
-            // back to the list
-            div()
-                .id("back-to-apps")
-                .flex()
-                .items_center()
-                .gap_1()
-                .px_1()
-                .py_0p5()
-                .rounded_sm()
-                .text_size(px(design::TEXT_SMALL))
-                .text_color(rgb(crate::theme::current().accent))
-                .key_stop()
-                .cursor_pointer()
-                .hover(|el| el.bg(rgb(crate::theme::current().surface)))
-                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.selected_app = None;
-                    cx.notify();
-                }))
-                .child(
-                    gpui::svg()
-                        .path("icons/arrow-left.svg")
-                        .size(px(12.))
-                        .text_color(rgb(crate::theme::current().accent)),
-                )
-                .child("Paired apps"),
-        )
-        .child(
-            kit::card("detail-head")
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .child(view.avatar(&app.pubkey, app.image.as_deref(), 48., cx))
+                        .gap_0p5()
                         .child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .text_size(px(design::TEXT_BODY))
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(rgb(crate::theme::current().text))
-                                        .truncate()
-                                        .child(nostr::display_name(app)),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(px(design::TEXT_SMALL))
-                                        .text_color(rgb(crate::theme::current().text_dim))
-                                        .truncate()
-                                        .child(app.pubkey.clone()),
-                                ),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_SMALL))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .child(facts.join(" · ")),
+                                .text_size(px(design::TEXT_HEADING + 1.))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(rgb(theme.text))
+                                .truncate()
+                                .child(nostr::display_name(app)),
+                        )
+                        .child(small(facts.join(" · "))),
                 ),
         )
+        .when(blocked, |el| {
+            el.child(
+                div()
+                    .text_size(px(design::TEXT_BODY))
+                    .text_color(rgb(crate::theme::URGENT))
+                    .child("Blocked: everything it asks is refused."),
+            )
+        })
         .child(
             kit::card("detail-level")
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_HEADING))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(crate::theme::current().text))
-                        .child("Trust level"),
-                )
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_SMALL))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .child(
-                            "ask confirms every act, basic signs the everyday safe list, and \
-                             trust signs everything unattended; the doctor grades it Warn",
-                        ),
-                )
-                .child({
-                    let mut row = div().flex().gap_2();
-                    for level in ["ask", "basic", "trust"] {
-                        let pubkey = pubkey.clone();
-                        let active = app.level == level;
-                        // trust is the loudest thing in the layer: its
-                        // pill wears the alarm whether resting or set.
-                        row = row.child(kit::button(
-                            format!("level-{level}"),
-                            level,
-                            None,
-                            match (level, active) {
-                                ("trust", _) => ButtonVariant::Destructive,
-                                (_, true) => ButtonVariant::Primary,
-                                (_, false) => ButtonVariant::Ghost,
-                            },
-                            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                let name = level.to_string();
-                                let key = pubkey.clone();
-                                this.nostr.update(cx, |state, cx| {
-                                    state.act(vec!["level".into(), key, name], cx)
-                                });
-                            }),
-                        ));
-                    }
-                    row
-                }),
+                .gap_1()
+                .child(title("What it can do without asking"))
+                .children(levels),
         )
-        .children(app.perms.clone().map(|perms| {
-            kit::card("detail-perms").child(
-                div()
-                    .text_size(px(design::TEXT_SMALL))
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .child(format!("asks for: {perms}")),
-            )
-        }))
-        .child(
-            kit::card("detail-acts")
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_HEADING))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(crate::theme::current().text))
-                        .child("This app"),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child({
-                            let pubkey = pubkey.clone();
-                            if revoked {
-                                kit::button(
-                                    "unrevoke",
-                                    "Un-revoke",
-                                    Some("icons/undo.svg"),
-                                    ButtonVariant::Ghost,
-                                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        let key = pubkey.clone();
-                                        this.nostr.update(cx, |state, cx| {
-                                            state.act(vec!["unrevoke".into(), key], cx)
-                                        });
-                                    }),
-                                )
-                            } else {
-                                kit::button(
-                                    "revoke",
-                                    "Revoke",
-                                    Some("icons/shield-off.svg"),
-                                    ButtonVariant::Ghost,
-                                    cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                        let key = pubkey.clone();
-                                        this.nostr.update(cx, |state, cx| {
-                                            state.act(vec!["revoke".into(), key], cx)
-                                        });
-                                    }),
-                                )
-                            }
-                        })
-                        .child({
-                            let pubkey = pubkey.clone();
-                            kit::button(
-                                "delete",
-                                "Delete",
-                                Some("icons/trash.svg"),
-                                ButtonVariant::Destructive,
-                                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    let key = pubkey.clone();
-                                    this.nostr.update(cx, |state, cx| {
-                                        state.act(vec!["delete".into(), key], cx)
-                                    });
-                                    this.selected_app = None;
-                                }),
-                            )
-                        }),
-                )
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_SMALL))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .child(if revoked {
-                            "a revoked app is refused whatever it carries; delete forgets it outright"
-                        } else {
-                            "revoke is the ban; delete forgets outright, and a fresh URI pairs again"
-                        }),
-                ),
-        );
-    wrap_pane(pane)
-}
-
-fn log_pane(entries: &[nostr::LogEntry], apps: &[PairedApp], twelve_hour: bool) -> gpui::Div {
-    if entries.is_empty() {
-        return kit::empty_state(
-            "icons/history.svg",
-            "Nothing has happened yet",
-            "Asks, approvals and pairings land here as they happen",
-        );
-    }
-    // Newest first: the last thing that happened is the thing to read.
-    let rows = div().flex().flex_col().gap_2().children(
-        entries
-            .iter()
-            .enumerate()
-            .rev()
-            .map(|(index, entry)| log_row(entry, apps, index, twelve_hour)),
-    );
-    wrap_pane(rows)
-}
-
-fn log_row(
-    entry: &nostr::LogEntry,
-    apps: &[PairedApp],
-    index: usize,
-    twelve_hour: bool,
-) -> gpui::Stateful<Div> {
-    let known = apps.iter().find(|app| app.pubkey == entry.app);
-    let who = match known {
-        Some(app) => nostr::display_name(app),
-        None => nostr::short(&entry.app),
-    };
-    // The verdict wears its weight: a refusal or an expiry is the
-    // alarm, an allowance the accent, anything else stays quiet.
-    let verdict_color = if entry.verdict.starts_with("denied") || entry.verdict.contains("expired")
-    {
-        crate::theme::URGENT
-    } else if entry.verdict.starts_with("allowed") {
-        crate::theme::current().accent
-    } else {
-        crate::theme::current().text_dim
-    };
-    let when = jiff::Timestamp::from_second(entry.at as i64)
-        .map(|t| {
-            let t = crate::clock::local(t);
-            let time = crate::clock::time_label(&t, twelve_hour);
-            format!("{} {time}", t.date())
-        })
-        .unwrap_or_default();
-    kit::card(format!("log-{index}-{}", entry.at))
+        .children(app.perms.clone().map(|perms| small(format!("It asked for: {perms}"))))
+        .children(earlier(log, &[], Some(&app.pubkey), view, cx))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(design::TEXT_BODY))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(crate::theme::current().text))
-                        .truncate()
-                        .child(who),
-                )
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_LABEL))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .child(when),
-                ),
+                .child({
+                    let pubkey = pubkey.clone();
+                    let (id, label, verb) = if blocked {
+                        ("unrevoke", "Unblock", "unrevoke")
+                    } else {
+                        ("revoke", "Block", "revoke")
+                    };
+                    kit::button(
+                        id,
+                        label,
+                        Some(if blocked { "icons/undo.svg" } else { "icons/shield-off.svg" }),
+                        ButtonVariant::Ghost,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let key = pubkey.clone();
+                            this.nostr
+                                .update(cx, |state, cx| state.act(vec![verb.into(), key], cx));
+                        }),
+                    )
+                })
+                .child({
+                    let pubkey = pubkey.clone();
+                    kit::button(
+                        "delete",
+                        "Forget this app",
+                        Some("icons/trash.svg"),
+                        ButtonVariant::Ghost,
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            let key = pubkey.clone();
+                            this.nostr
+                                .update(cx, |state, cx| state.act(vec!["delete".into(), key], cx));
+                            this.selected_app = None;
+                        }),
+                    )
+                }),
         )
-        .child(
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child(entry.summary.clone()),
-        )
-        .child(
-            div()
-                .text_size(px(design::TEXT_SMALL))
-                .text_color(rgb(verdict_color))
-                .child(entry.verdict.clone()),
-        )
+        .child(small(
+            "Block refuses everything it asks. Forget removes it, and it can pair again with a new link.",
+        ))
 }
 
-fn pair_pane(
-    vault: &Option<VaultFact>,
-    offered_uri: &Option<String>,
-    cx: &mut Context<NostrSignerView>,
-) -> gpui::Div {
-    let Some(vault) = vault else {
-        // The status has not landed yet this open; the mint's own
-        // gates below will say what is wrong if the person acts fast.
-        return pair_ready(offered_uri, None, cx);
-    };
-    if !vault.exists {
-        // The fresh machine: no identity yet. Setup's roads moved into
-        // the panel (the Vault tab): a fresh key is one act, and an
-        // import is a form whose fields ride stdin.
-        return wrap_pane(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2p5()
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_BODY))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(crate::theme::current().text))
-                        .child("No identity yet."),
-                )
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_BODY))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .child(
-                            "Generate a key or import one on the Vault tab; pairing waits on an \
-                             identity.",
-                        ),
-                ),
-        );
-    }
-    if !vault.unlocked {
-        return wrap_pane(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2p5()
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_BODY))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(crate::theme::current().text))
-                        .child("The bunker is locked."),
-                )
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_BODY))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .child(
-                            "Unlock it on the Vault tab. The keyring is open in this session, so \
-                             it costs nothing, and the pairing URI comes with the unlock.",
-                        ),
-                ),
-        );
-    }
-    pair_ready(
-        offered_uri,
-        vault.inactivity.as_ref().map(|fact| fact.remaining_secs),
-        cx,
-    )
-}
-
-fn pair_ready(
-    offered_uri: &Option<String>,
-    inactivity: Option<u64>,
-    cx: &mut Context<NostrSignerView>,
-) -> gpui::Div {
-    let pane = div().flex().flex_col().gap_2p5();
-    let pane = pane.children(offered_uri.clone().map(|uri| offer_card(uri, cx)));
-    let pane = pane
-        .child(
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child(
-                    "Copy a fresh URI into any NIP-46 app. It pairs one app once; the connect \
-                     burns it, so mint another for the next app.",
-                ),
-        )
-        .child(
-            div()
-                .flex()
-                .gap_2()
-                .child(kit::button(
-                    "mint-uri",
-                    "Copy fresh URI",
-                    Some("icons/copy.svg"),
-                    ButtonVariant::Primary,
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.mint_uri(cx);
-                    }),
-                ))
-                .child(kit::button(
-                    "rotate",
-                    "Rotate",
-                    Some("icons/refresh.svg"),
-                    ButtonVariant::Ghost,
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.nostr
-                            .update(cx, |state, cx| state.act(vec!["rotate".into()], cx));
-                    }),
-                )),
-        )
-        .child(
-            div()
-                .text_size(px(design::TEXT_SMALL))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child(
-                    "Rotation retires every outstanding URI at once; apps holding old copies \
-                     need a fresh one.",
-                ),
-        );
-    let pane = pane.children(inactivity.map(|remaining| {
-        div()
-            .text_size(px(design::TEXT_SMALL))
-            .text_color(rgb(crate::theme::current().text_dim))
-            .child(format!(
-                "the vault locks itself after {remaining}s of no unlock and no keep-alive; \
-                 this panel keeps it alive while you are here"
-            ))
-    }));
-    wrap_pane(pane)
-}
-
-/// The Vault tab: the whole vault's life in one pane, the roads the
-/// CLI held alone before this. The state machine reads off the vault
-/// fact: not yet known (the status has not landed), no vault (setup's
-/// two roads), locked (unlock), unlocked (identity, session, backup,
-/// danger). A mid-form render wins over all of it: the form's card
-/// replaces the body until it is sent or cancelled.
-fn vault_pane(
-    vault: Option<&VaultFact>,
-    view: &mut NostrSignerView,
-    cx: &mut Context<NostrSignerView>,
-) -> gpui::Div {
-    if let Some(note) = view.form_note {
-        return wrap_pane(
-            div()
-                .flex()
-                .flex_col()
-                .gap_2p5()
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_BODY))
-                        .text_color(rgb(crate::theme::URGENT))
-                        .child(note),
-                )
-                .child(cancel_button(view, cx)),
-        );
-    }
-    let Some(vault) = vault else {
-        // the status has not landed this open; the poll brings it
-        return wrap_pane(
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child("Reading the vault's state."),
-        );
-    };
-    if !vault.exists {
-        return setup_pane(view, cx);
-    }
-    if !vault.unlocked {
-        return locked_pane(vault, view, cx);
-    }
-    unlocked_pane(vault, view, cx)
-}
-
-/// The fresh machine: setup's two roads live here instead of a
-/// terminal detour. Generate is one act; import opens the form whose
-/// fields ride stdin.
-fn setup_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> gpui::Div {
+/// No key yet: what the signer is for, in one line, and two ways in.
+fn setup_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> Div {
     if let VaultForm::Import { .. } = view.form {
         return import_form_pane(view, cx);
     }
-    wrap_pane(
-        div()
-            .flex()
-            .flex_col()
-            .gap_2p5()
-            .child(
-                div()
-                    .text_size(px(design::TEXT_BODY))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(crate::theme::current().text))
-                    .child("No identity yet."),
-            )
-            .child(
-                div()
-                    .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .child(
-                        "Generate a fresh key, or import one you already hold: an nsec, a hex \
-                     key, a recovery phrase, or an ncryptsec file and its passphrase.",
-                    ),
-            )
+    div().child(
+        kit::card("vault-setup")
+            .items_center()
+            .py_4()
+            .gap_2()
+            .child(title("Sign in to Nostr apps without giving them your key"))
+            .child(dim(
+                "Your key stays on this computer. Apps ask here before they post or sign for you.",
+            ))
+            .children(view.form_note.map(note))
             .child(
                 div()
                     .flex()
                     .gap_2()
+                    .pt_1()
                     .child(kit::button(
                         "vault-generate",
-                        "Generate a new identity",
-                        Some("icons/shield.svg"),
+                        "Make a new key",
+                        None,
                         ButtonVariant::Primary,
                         cx.listener(|this, _: &ClickEvent, _, cx| {
                             this.nostr
@@ -1543,7 +1678,7 @@ fn setup_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> 
                     ))
                     .child(kit::button(
                         "vault-import-open",
-                        "Import one you hold",
+                        "I have a key",
                         None,
                         ButtonVariant::Ghost,
                         cx.listener(|this, _: &ClickEvent, window, cx| {
@@ -1552,6 +1687,7 @@ fn setup_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> 
                                 passphrase: String::new(),
                                 field: 0,
                             };
+                            this.form_note = None;
                             this.focus_handle.focus(window, cx);
                             cx.notify();
                         }),
@@ -1560,41 +1696,25 @@ fn setup_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> 
     )
 }
 
-/// The vault is there and locked: one act gets it back, and the
-/// identity is named so the person knows which vault they hold.
-fn locked_pane(
-    vault: &VaultFact,
-    _view: &mut NostrSignerView,
-    cx: &mut Context<NostrSignerView>,
-) -> gpui::Div {
-    wrap_pane(
-        div()
-            .flex()
-            .flex_col()
-            .gap_2p5()
-            .child(
-                div()
-                    .text_size(px(design::TEXT_BODY))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(crate::theme::current().text))
-                    .child("The vault is locked."),
-            )
-            .children(vault.pubkey.as_deref().map(|npub| {
-                div()
-                    .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .child(format!("identity {}", nostr::short(npub)))
+/// The key is locked: unlocking is the one thing to do. The session's
+/// keyring holds the secret, so it takes no password.
+fn locked_pane(waiting: usize, cx: &mut Context<NostrSignerView>) -> Div {
+    div().child(
+        kit::card("vault-locked")
+            .items_center()
+            .py_4()
+            .gap_2()
+            .child(title("Unlock to answer apps"))
+            .child(dim(match waiting {
+                0 => "Apps can't sign anything while it is locked.".to_string(),
+                1 => {
+                    "1 request is waiting. Apps can't sign anything while it is locked.".to_string()
+                }
+                n => format!(
+                    "{n} requests are waiting. Apps can't sign anything while it is locked."
+                ),
             }))
-            .child(
-                div()
-                    .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .child(
-                        "Signing, pairing and export all wait on the unlock. The keyring is open \
-                     in this session, so it costs nothing.",
-                    ),
-            )
-            .child(kit::button(
+            .child(div().pt_1().child(kit::button(
                 "vault-unlock",
                 "Unlock",
                 Some("icons/shield-lock.svg"),
@@ -1603,158 +1723,154 @@ fn locked_pane(
                     this.nostr
                         .update(cx, |state, cx| state.act(vec!["unlock".into()], cx));
                 }),
-            )),
+            ))),
     )
 }
 
-/// The unlocked vault: the identity, the session with its inactivity
-/// switch, the backup that makes destroy survivable, and the danger
-/// zone that quotes the dry run.
-fn unlocked_pane(
+/// Your key: who you are, when it locks, the backup, and removal. A
+/// form, while open, takes the tab's place.
+fn key_pane(
     vault: &VaultFact,
     view: &mut NostrSignerView,
     cx: &mut Context<NostrSignerView>,
-) -> gpui::Div {
-    // a form mid-flight replaces the body: the fields are the pane
-    // until they are sent or cancelled
+) -> Div {
     match &view.form {
         VaultForm::Export { .. } => return export_form_pane(view, cx),
         VaultForm::DestroyConfirm { .. } => return destroy_confirm_pane(view, cx),
         _ => {}
     }
+    let heading = |text: &'static str, color: u32| {
+        div()
+            .flex_1()
+            .text_size(px(design::TEXT_BODY))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(color))
+            .child(text)
+    };
+    let theme = crate::theme::current();
+    let npub = vault.pubkey.clone();
 
     let identity = kit::card("vault-identity")
         .child(
             div()
-                .text_size(px(design::TEXT_BODY))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(crate::theme::current().text))
-                .child("Identity"),
+                .flex()
+                .items_center()
+                .child(heading("Your public key", theme.text))
+                .children(npub.clone().map(|npub| {
+                    link("vault-copy-npub", "Copy", cx, move |_, cx| {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(npub.clone()));
+                    })
+                })),
         )
-        .children(vault.pubkey.as_deref().map(|npub| {
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .truncate()
-                .child(npub.to_string())
-        }))
-        .child(
+        .children(npub.map(|npub| {
             div()
                 .text_size(px(design::TEXT_SMALL))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child(format!(
-                    "{} relays configured, {} connected",
-                    vault.relays.len(),
-                    vault.connected.len()
-                )),
-        );
+                .font_family("monospace")
+                .text_color(rgb(theme.text_dim))
+                .truncate()
+                .child(npub)
+        }))
+        .child(dim(match (vault.connected.len(), vault.relays.len()) {
+            (_, 0) => "No relays set up.".to_string(),
+            (connected, total) if connected == total => {
+                format!("Connected to all {total} relays.")
+            }
+            (connected, total) => format!("Connected to {connected} of {total} relays."),
+        }));
 
     let session = kit::card("vault-session")
         .child(
             div()
-                .text_size(px(design::TEXT_BODY))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(crate::theme::current().text))
-                .child("Session"),
+                .flex()
+                .items_center()
+                .child(heading("Stays unlocked", theme.text))
+                .child(link("vault-lock", "Lock now", cx, |this, cx| {
+                    this.nostr
+                        .update(cx, |state, cx| state.act(vec!["lock".into()], cx));
+                })),
         )
-        .children(vault.inactivity.as_ref().map(|switch| {
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child(format!(
-                    "self-locks in {}s of its {}s window; this panel being here keeps it alive",
-                    switch.remaining_secs, switch.window_secs
-                ))
-        }))
-        .child(kit::button(
-            "vault-lock",
-            "Lock now",
-            Some("icons/lock.svg"),
-            ButtonVariant::Ghost,
-            cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.nostr
-                    .update(cx, |state, cx| state.act(vec!["lock".into()], cx));
-            }),
-        ));
+        .child(dim(match &vault.inactivity {
+            Some(switch) => format!(
+                "Locks by itself after {} without a request. {} left.",
+                minutes(switch.window_secs),
+                minutes(switch.remaining_secs)
+            ),
+            None => "Until you lock it or log out.".to_string(),
+        }));
 
     let backup = kit::card("vault-backup")
         .child(
             div()
-                .text_size(px(design::TEXT_BODY))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(crate::theme::current().text))
-                .child("Backup"),
+                .flex()
+                .items_center()
+                .child(heading("Backup", theme.text))
+                .child(kit::button(
+                    "vault-export-open",
+                    "Save a backup…",
+                    Some("icons/download.svg"),
+                    ButtonVariant::Ghost,
+                    cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.form = VaultForm::Export {
+                            passphrase: String::new(),
+                            confirm: String::new(),
+                            path: export_default_path(),
+                            field: 0,
+                        };
+                        this.form_note = None;
+                        this.focus_handle.focus(window, cx);
+                        cx.notify();
+                    }),
+                )),
         )
-        .child(
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child(
-                    "Wrap the key under a passphrase you choose and write the ncryptsec file. \
-                 The file is created private and never overwritten; importing it back is \
-                 the import road on any machine.",
-                ),
-        )
-        .child(kit::button(
-            "vault-export-open",
-            "Export a backup",
-            Some("icons/download.svg"),
-            ButtonVariant::Primary,
-            cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.form = VaultForm::Export {
-                    passphrase: String::new(),
-                    confirm: String::new(),
-                    path: export_default_path(),
-                    field: 0,
-                };
-                this.focus_handle.focus(window, cx);
-                cx.notify();
-            }),
+        .child(dim(
+            "A file locked with a passphrase you choose. Keep it somewhere safe: without it, a lost key is lost for good.",
         ));
 
     let danger = kit::card("vault-danger")
         .child(
             div()
-                .text_size(px(design::TEXT_BODY))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(crate::theme::URGENT))
-                .child("Danger zone"),
+                .flex()
+                .items_center()
+                .child(heading("Remove this key", crate::theme::URGENT))
+                .child(kit::button(
+                    "vault-destroy-dry",
+                    "Remove…",
+                    None,
+                    ButtonVariant::Destructive,
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.form_note = None;
+                        this.dry_destroy(cx);
+                    }),
+                )),
         )
-        .child(
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child(
-                    "Delete the vault outright. The key is unrecoverable afterwards; the dry \
-                 run names the cost before anything is asked twice.",
-                ),
-        )
-        .child(kit::button(
-            "vault-destroy-dry",
-            "Destroy the vault",
-            None,
-            ButtonVariant::Destructive,
-            cx.listener(|this, _: &ClickEvent, _, cx| {
-                this.dry_destroy(cx);
-            }),
+        .child(dim(
+            "Deletes the key from this computer. Apps can't sign in until you add one again.",
         ));
 
-    wrap_pane(
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(identity)
-            .child(session)
-            .child(backup)
-            .child(danger),
-    )
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .children(view.form_note.map(note))
+        .child(identity)
+        .child(session)
+        .child(backup)
+        .child(danger)
 }
 
-/// The import form: the secret, masked, and the ncryptsec's
-/// passphrase when the secret says it needs one. Both leave through
-/// stdin, one line each; neither ever touches a command line.
-fn import_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> gpui::Div {
+/// "15 minutes", "1 minute", "less than a minute".
+fn minutes(secs: u64) -> String {
+    match secs / 60 {
+        0 => "less than a minute".to_string(),
+        1 => "1 minute".to_string(),
+        n => format!("{n} minutes"),
+    }
+}
+
+/// Adding a key you hold: the secret, masked, and an ncryptsec's
+/// passphrase when the secret is one. Both leave through stdin, one
+/// line each; neither ever touches a command line.
+fn import_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> Div {
     let VaultForm::Import {
         secret,
         passphrase,
@@ -1764,20 +1880,14 @@ fn import_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
         unreachable!("the import pane renders the import form")
     };
     let is_ncryptsec = secret.starts_with("ncryptsec1");
-    let mut card = kit::card("vault-import-form")
-        .child(
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(crate::theme::current().text))
-                .child("Import an identity"),
-        )
+    let card = kit::card("vault-import-form")
+        .child(title("Add your key"))
         .child(vault_field(
             "vault-import-secret",
             secret,
             field == &0,
             view.form_selected,
-            "nsec, hex key, or recovery phrase (an ncryptsec works too)",
+            "nsec, hex key, recovery phrase, or ncryptsec",
             true,
         ))
         .when(is_ncryptsec, |el| {
@@ -1786,40 +1896,35 @@ fn import_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
                 passphrase,
                 field == &1,
                 view.form_selected,
-                "the passphrase the ncryptsec was wrapped with",
+                "The passphrase it was saved with",
                 true,
             ))
         })
+        .children(view.form_note.map(note))
+        .child(small(
+            "Tab moves to the next field. The key is handed to the signer directly, never on a command line.",
+        ))
         .child(
             div()
-                .text_size(px(design::TEXT_SMALL))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child(
-                    "Tab moves between the fields; the secret rides stdin, never a command line.",
-                ),
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(cancel_button(view, cx))
+                .child(kit::button(
+                    "vault-import-send",
+                    "Add key",
+                    None,
+                    ButtonVariant::Primary,
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.submit_form(cx);
+                    }),
+                )),
         );
-    card = card.child(
-        div()
-            .flex()
-            .gap_2()
-            .child(kit::button(
-                "vault-import-send",
-                "Import",
-                Some("icons/check.svg"),
-                ButtonVariant::Primary,
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.submit_form(cx);
-                }),
-            ))
-            .child(cancel_button(view, cx)),
-    );
-    wrap_pane(div().child(card))
+    div().child(card)
 }
 
-/// The export form: the fresh passphrase twice, the file's road, and
-/// the CLI's honesty carried onto the card (0600 at write, never an
-/// overwrite).
-fn export_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> gpui::Div {
+/// Saving a backup: the passphrase twice and where the file goes.
+fn export_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> Div {
     let VaultForm::Export {
         passphrase,
         confirm,
@@ -1831,20 +1936,14 @@ fn export_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
     };
     let (passphrase, confirm, path, field) =
         (passphrase.clone(), confirm.clone(), path.clone(), *field);
-    let mut card = kit::card("vault-export-form")
-        .child(
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(crate::theme::current().text))
-                .child("Export a backup"),
-        )
+    let card = kit::card("vault-export-form")
+        .child(title("Save a backup"))
         .child(vault_field(
             "vault-export-passphrase",
             &passphrase,
             field == 0,
             view.form_selected,
-            "a passphrase for the file (16+ characters, letters and digits)",
+            "A passphrase for the file, 16 characters or more",
             true,
         ))
         .child(vault_field(
@@ -1852,7 +1951,7 @@ fn export_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
             &confirm,
             field == 1,
             view.form_selected,
-            "the same passphrase again",
+            "The same passphrase again",
             true,
         ))
         .child(vault_field(
@@ -1860,104 +1959,94 @@ fn export_form_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView
             &path,
             field == 2,
             view.form_selected,
-            "where the backup lands",
+            "Where the file goes",
             false,
+        ))
+        .children(view.form_note.map(note))
+        .child(small(
+            "Only you can read the file, and a file that is already there is never replaced.",
         ))
         .child(
             div()
-                .text_size(px(design::TEXT_SMALL))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child("The vault must be unlocked to export; the file is created 0600 and an existing file is never overwritten."),
+                .flex()
+                .justify_end()
+                .gap_2()
+                .child(cancel_button(view, cx))
+                .child(kit::button(
+                    "vault-export-send",
+                    "Save backup",
+                    None,
+                    ButtonVariant::Primary,
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.submit_form(cx);
+                    }),
+                )),
         );
-    card = card.child(
-        div()
-            .flex()
-            .gap_2()
-            .child(kit::button(
-                "vault-export-send",
-                "Write the backup",
-                Some("icons/check.svg"),
-                ButtonVariant::Primary,
-                cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.submit_form(cx);
-                }),
-            ))
-            .child(cancel_button(view, cx)),
-    );
-    wrap_pane(div().child(card))
+    div().child(card)
 }
 
-/// The destroy card, opened by the dry run: the cost named in the
-/// daemon's own words, the way out (a backup) one click away, and the
-/// unrecoverable button last.
-fn destroy_confirm_pane(
-    view: &mut NostrSignerView,
-    cx: &mut Context<NostrSignerView>,
-) -> gpui::Div {
+/// Removing the key, after the dry run: the cost in the signer's own
+/// words, a backup one click away, and the button that can't be undone
+/// last.
+fn destroy_confirm_pane(view: &mut NostrSignerView, cx: &mut Context<NostrSignerView>) -> Div {
     let VaultForm::DestroyConfirm { would } = &view.form else {
         unreachable!("the destroy pane renders the confirm card")
     };
     let would = would.clone();
-    wrap_pane(
-        div().child(
-            kit::card("vault-destroy-confirm")
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_BODY))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(rgb(crate::theme::URGENT))
-                        .child("Destroy the vault?"),
-                )
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_BODY))
-                        .text_color(rgb(crate::theme::current().text))
-                        .child(would),
-                )
-                .child(
-                    div()
-                        .text_size(px(design::TEXT_BODY))
-                        .text_color(rgb(crate::theme::current().text_dim))
-                        .child(
-                            "The key is unrecoverable after this. Every paired app loses the \
-                     signer; nothing brings the identity back except a backup you made.",
-                        ),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .gap_2()
-                        .child(kit::button(
-                            "vault-destroy-export",
-                            "Export a backup first",
-                            Some("icons/download.svg"),
-                            ButtonVariant::Ghost,
-                            cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.form = VaultForm::Export {
-                                    passphrase: String::new(),
-                                    confirm: String::new(),
-                                    path: export_default_path(),
-                                    field: 0,
-                                };
-                                this.focus_handle.focus(window, cx);
-                                cx.notify();
-                            }),
-                        ))
-                        .child(cancel_button(view, cx))
-                        .child(kit::button(
-                            "vault-destroy-yes",
-                            "Destroy for good",
-                            None,
-                            ButtonVariant::Destructive,
-                            cx.listener(|this, _: &ClickEvent, _, cx| {
-                                this.form = VaultForm::None;
-                                this.nostr.update(cx, |state, cx| {
-                                    state.act(vec!["destroy".into(), "--yes".into()], cx)
-                                });
-                            }),
-                        )),
-                ),
-        ),
+    div().child(
+        kit::card("vault-destroy-confirm")
+            .child(
+                div()
+                    .text_size(px(design::TEXT_HEADING))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(crate::theme::URGENT))
+                    .child("Remove this key?"),
+            )
+            .child(
+                div()
+                    .text_size(px(design::TEXT_BODY))
+                    .text_color(rgb(crate::theme::current().text))
+                    .child(would),
+            )
+            .child(dim(
+                "There is no undo. Every paired app stops working, and only a backup brings the key back.",
+            ))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(kit::button(
+                        "vault-destroy-export",
+                        "Save a backup first",
+                        Some("icons/download.svg"),
+                        ButtonVariant::Ghost,
+                        cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.form = VaultForm::Export {
+                                passphrase: String::new(),
+                                confirm: String::new(),
+                                path: export_default_path(),
+                                field: 0,
+                            };
+                            this.focus_handle.focus(window, cx);
+                            cx.notify();
+                        }),
+                    ))
+                    .child(div().flex_1())
+                    .child(cancel_button(view, cx))
+                    .child(kit::button(
+                        "vault-destroy-yes",
+                        "Remove for good",
+                        None,
+                        ButtonVariant::Destructive,
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.form = VaultForm::None;
+                            this.nostr.update(cx, |state, cx| {
+                                state.act(vec!["destroy".into(), "--yes".into()], cx)
+                            });
+                        }),
+                    )),
+            ),
     )
 }
 
@@ -2035,43 +2124,40 @@ fn mint_cli() -> Option<serde_json::Value> {
     serde_json::from_str(String::from_utf8_lossy(&output.stdout).trim()).ok()
 }
 
-/// The scheme handler's offering: a nostrconnect:// link clicked
-/// anywhere lands here as a question, never as a pairing.
+/// A pairing link that was just opened: a question, never a pairing.
 fn offer_card(uri: String, cx: &mut Context<NostrSignerView>) -> gpui::Stateful<Div> {
     let name = uri
         .split("name=")
         .nth(1)
         .and_then(|rest| rest.split('&').next())
-        .map(percent_decode);
+        .map(percent_decode)
+        .filter(|name| !name.trim().is_empty());
     let id_key = uri.chars().take(24).collect::<String>();
     kit::card(format!("offer-{id_key}"))
-        .child(
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(crate::theme::current().text))
-                .child(match &name {
-                    Some(name) => format!("A client asked to pair: {name}"),
-                    None => "A client asked to pair".to_string(),
-                }),
-        )
-        .child(
-            div()
-                .text_size(px(design::TEXT_BODY))
-                .text_color(rgb(crate::theme::current().text_dim))
-                .child(
-                    "Pairing it signs nothing until you answer its asks. Ignore throws the \
-                     invite away.",
-                ),
-        )
+        .border_1()
+        .border_color(rgb(crate::theme::current().accent))
         .child(
             div()
                 .flex()
+                .items_center()
                 .gap_2()
+                .child(div().flex_1().min_w_0().child(title(match &name {
+                    Some(name) => format!("{name} wants to pair"),
+                    None => "An app wants to pair".to_string(),
+                })))
+                .child(kit::button(
+                    "offer-ignore",
+                    "Not now",
+                    None,
+                    ButtonVariant::Ghost,
+                    cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.nostr.update(cx, |state, cx| state.dismiss_offer(cx));
+                    }),
+                ))
                 .child(kit::button(
                     "offer-pair",
                     "Pair",
-                    Some("icons/check.svg"),
+                    None,
                     ButtonVariant::Primary,
                     cx.listener({
                         let uri = uri.clone();
@@ -2083,17 +2169,11 @@ fn offer_card(uri: String, cx: &mut Context<NostrSignerView>) -> gpui::Stateful<
                             });
                         }
                     }),
-                ))
-                .child(kit::button(
-                    "offer-ignore",
-                    "Ignore",
-                    Some("icons/x.svg"),
-                    ButtonVariant::Ghost,
-                    cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.nostr.update(cx, |state, cx| state.dismiss_offer(cx));
-                    }),
                 )),
         )
+        .child(dim(
+            "From a link you opened or copied. It will ask before it signs anything.",
+        ))
 }
 
 fn percent_decode(text: &str) -> String {
@@ -2103,34 +2183,72 @@ fn percent_decode(text: &str) -> String {
 }
 
 // ── the small vocabulary ─────────────────────────────────────────────
-// The card, the button, the empty state: they live in `panel_kit`
-// now, shared with the rest of the shell's panels.
 
-fn wrap_pane(pane: gpui::Div) -> gpui::Div {
-    div().flex().flex_col().gap_3().child(pane)
+fn title(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(design::TEXT_HEADING))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(rgb(crate::theme::current().text))
+        .child(text.into())
 }
 
-/// The level badge, the card's right edge: the standing answer, with
-/// its weight as the color; trust is the loudest thing in the layer
-/// and wears the alarm, basic wears the accent, ask stays quiet.
-fn level_badge(level: &str) -> gpui::Div {
-    let (icon, color) = match level {
-        "trust" => ("icons/shield-lock.svg", crate::theme::URGENT),
-        "basic" => ("icons/shield-check.svg", crate::theme::current().accent),
-        _ => ("icons/shield.svg", crate::theme::current().text_dim),
-    };
+fn dim(text: impl Into<SharedString>) -> Div {
     div()
+        .text_size(px(design::TEXT_BODY))
+        .text_color(rgb(crate::theme::current().text_dim))
+        .child(text.into())
+}
+
+fn small(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(design::TEXT_SMALL))
+        .text_color(rgb(crate::theme::current().text_dim))
+        .child(text.into())
+}
+
+/// A form's one-line problem.
+fn note(text: &'static str) -> Div {
+    div()
+        .text_size(px(design::TEXT_BODY))
+        .text_color(rgb(crate::theme::URGENT))
+        .child(text)
+}
+
+/// A small label in a pill, in the color of what it says.
+fn chip(text: impl Into<SharedString>, color: u32) -> Div {
+    div()
+        .flex_shrink_0()
+        .h(px(20.))
+        .px_2()
         .flex()
         .items_center()
-        .gap_1()
+        .rounded_full()
+        .bg(rgb(crate::theme::current().surface))
+        .text_size(px(design::TEXT_LABEL))
+        .text_color(rgb(color))
+        .child(text.into())
+}
+
+/// A word that acts: the accent, a hover, no button around it.
+fn link(
+    id: &'static str,
+    label: &'static str,
+    cx: &mut Context<NostrSignerView>,
+    act: impl Fn(&mut NostrSignerView, &mut Context<NostrSignerView>) + 'static,
+) -> gpui::Stateful<Div> {
+    div()
+        .id(id)
         .flex_shrink_0()
-        .child(gpui::svg().path(icon).size(px(13.)).text_color(rgb(color)))
-        .child(
-            div()
-                .text_size(px(design::TEXT_SMALL))
-                .text_color(rgb(color))
-                .child(level.to_string()),
-        )
+        .px_1()
+        .rounded_sm()
+        .text_size(px(design::TEXT_SMALL))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(rgb(crate::theme::current().accent))
+        .cursor_pointer()
+        .hover(|el| el.bg(rgb(crate::theme::current().surface)))
+        .child(label)
+        .key_stop()
+        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| act(this, cx)))
 }
 
 #[cfg(test)]
@@ -2138,12 +2256,59 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_panel_opens_on_waiting_requests_or_else_on_pair() {
-        assert_eq!(Tab::opening(false, true), Tab::Asks);
-        assert_eq!(Tab::opening(false, false), Tab::Pair);
-        // a pairing link that was just opened
-        assert_eq!(Tab::opening(true, false), Tab::Pair);
-        assert_eq!(Tab::opening(true, true), Tab::Pair);
+    fn the_panel_opens_on_requests_unless_there_is_pairing_to_do() {
+        assert_eq!(Tab::opening(false, true), Tab::Requests);
+        assert_eq!(Tab::opening(true, true), Tab::Apps);
+        // nothing paired yet: pairing one is the next step
+        assert_eq!(Tab::opening(false, false), Tab::Apps);
+    }
+
+    #[test]
+    fn requests_read_as_what_the_app_wants() {
+        let profile = ask_words("Update profile");
+        assert_eq!(profile.wants, "wants to change your profile");
+        assert!(
+            profile.caution.is_some(),
+            "a profile change is everyone's to see"
+        );
+        assert_eq!(ask_words("Sign a note").done, "Posted a note");
+        assert_eq!(
+            ask_words("Decrypt message (NIP-44)").wants,
+            "wants to read a private message"
+        );
+        // a summary the table doesn't know reads as the signer's words
+        let unknown = ask_words("Sign event (kind 30311)");
+        assert_eq!(unknown.wants, "asks: Sign event (kind 30311)");
+        assert_eq!(unknown.done, "Sign event (kind 30311)");
+        assert!(unknown.caution.is_none());
+    }
+
+    #[test]
+    fn verdicts_read_in_words_with_their_weight() {
+        assert_eq!(verdict_words("allowed"), ("Allowed".into(), Tone::Good));
+        assert_eq!(
+            verdict_words("allowed (basic)"),
+            ("Allowed by its setting".into(), Tone::Good)
+        );
+        assert_eq!(
+            verdict_words("denied: revoked"),
+            ("Denied".into(), Tone::Bad)
+        );
+        assert_eq!(
+            verdict_words("expired unanswered"),
+            ("Not answered in time".into(), Tone::Bad)
+        );
+        assert_eq!(
+            verdict_words("something new"),
+            ("Something new".into(), Tone::Quiet)
+        );
+    }
+
+    #[test]
+    fn the_lock_time_reads_in_minutes() {
+        assert_eq!(minutes(900), "15 minutes");
+        assert_eq!(minutes(90), "1 minute");
+        assert_eq!(minutes(20), "less than a minute");
     }
 
     #[test]
@@ -2166,8 +2331,8 @@ mod tests {
         // datestamped so a rerun never lands on yesterday's file: the
         // CLI refuses an existing target, and a refused backup should
         // read as a feature, not a fault
-        let path = export_path_in("/var/home/martin");
-        assert!(path.starts_with("/var/home/martin/"));
+        let path = export_path_in("/home/user");
+        assert!(path.starts_with("/home/user/"));
         assert!(path.ends_with(".ncryptsec"));
         assert!(path.contains("kuma-nostr-"));
     }

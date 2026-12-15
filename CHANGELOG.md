@@ -14,8 +14,13 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - On niri, right-click a workspace on the bar to name it, rename it, or remove its name. Names are kept in niri's `local.kdl`, so they last after you log out. Going back to an older version means taking the `workspace` blocks out of that file by hand, or display settings stop being saved.
 - You can type Chinese, Japanese, Korean and other languages through Fcitx 5 in the launcher, the weather panel's place search, Koguma, Higuma and Kamuy's filter. What you are putting together shows underlined where you type, and the input method's choices open beside it. Password fields leave the input method off.
 
+### Changed
+
+- The Nostr Signer panel is redesigned. Three tabs replace the five icons: Requests (with what happened before underneath), Apps (where you pair one), and Your key. The header shows whose key it is and whether it is unlocked. Requests say what the app wants in words, such as "wants to post a note", and an app's trust level reads as what it may do without asking. Revoke and Delete are now Block and Forget. When the key is locked, or there is none yet, that is all the panel shows.
+
 ### Fixed
 
+- The shell no longer stalls while the Nostr Signer panel is open. The panel checked with the signer every few seconds on the shell's main thread, so a slow signer could freeze the bar and every panel.
 - Panels that open under a bar widget, such as CPU or a tray menu, stay under the bar when it doesn't fill the screen. Near either end of a short bar they used to hang past it.
 
 ## v0.18.0 (2026-12-13)
