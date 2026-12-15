@@ -43,7 +43,7 @@ The dock holds pinned apps and open windows. It is off until you turn it on in S
 
 - **Click** an app to go to the window you used last. Click again for its next window.
 - **Middle-click** to open a new window, or **scroll** to switch between its windows.
-- **Right-click** for its windows, its own shortcuts, and pinning.
+- **Right-click** for its windows, its own shortcuts, and pinning. **Open on workspace** in the same menu makes the app open on the workspace you choose. Its windows go there however the app is opened, and opening it from the dock or launcher takes you along. Name the workspace to keep the choice, as numbers change when workspaces come and go.
 - **Drag** an app into a gap between the pins to pin or move it. Drag a pin off the dock to unpin it.
 
 Settings also has its position, size, auto-hide, screens, and the order of its pins. If there are too many apps for the screen edge, the icons get smaller, and then the dock scrolls.

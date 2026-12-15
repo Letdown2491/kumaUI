@@ -398,10 +398,10 @@ fn window_event(value: &Value) -> Option<SessionEvent> {
     }
 }
 
-/// Focus a workspace by the neutral state's id: sway addresses
-/// workspaces by number or name, so resolve the id first.
-pub fn focus_workspace(id: u64) -> Result<()> {
-    let mut ipc = Ipc::connect()?;
+/// How sway's commands name a workspace, from the neutral state's id:
+/// sway addresses workspaces by number or name, so resolve the id
+/// first.
+fn workspace_token(ipc: &mut Ipc, id: u64) -> Result<String> {
     let reply = ipc.request(GET_WORKSPACES, b"")?;
     let workspaces: Vec<SwayWorkspace> =
         serde_json::from_value(reply).context("bad sway workspace list")?;
@@ -410,7 +410,7 @@ pub fn focus_workspace(id: u64) -> Result<()> {
         .find(|workspace| workspace.id == id)
         .context("no such sway workspace")?;
     if workspace.num >= 0 {
-        run_command(&mut ipc, &format!("workspace number {}", workspace.num))
+        Ok(format!("number {}", workspace.num))
     } else {
         let name = workspace
             .name
@@ -419,8 +419,25 @@ pub fn focus_workspace(id: u64) -> Result<()> {
         // escape the name for sway's command language: a quote in a
         // workspace name would otherwise break out of the quoted token
         let quoted = name.replace('\\', "\\\\").replace('"', "\\\"");
-        run_command(&mut ipc, &format!("workspace \"{quoted}\""))
+        Ok(format!("\"{quoted}\""))
     }
+}
+
+/// Focus a workspace by the neutral state's id.
+pub fn focus_workspace(id: u64) -> Result<()> {
+    let mut ipc = Ipc::connect()?;
+    let token = workspace_token(&mut ipc, id)?;
+    run_command(&mut ipc, &format!("workspace {token}"))
+}
+
+/// Put one window on a workspace. Sway leaves the focus where it is.
+pub fn move_window_to_workspace(window: u64, workspace: u64) -> Result<()> {
+    let mut ipc = Ipc::connect()?;
+    let token = workspace_token(&mut ipc, workspace)?;
+    run_command(
+        &mut ipc,
+        &format!("[con_id={window}] move container to workspace {token}"),
+    )
 }
 
 /// Focus a workspace by its 1-based number: the MSG CLI path.

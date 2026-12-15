@@ -44,6 +44,16 @@ pub struct Workspace {
     pub active_window_id: Option<u64>,
 }
 
+impl Workspace {
+    /// The name someone gave it. Sway names every workspace, and a
+    /// name that is only its number counts as none.
+    pub fn own_name(&self) -> Option<&str> {
+        self.name
+            .as_deref()
+            .filter(|name| !name.is_empty() && *name != self.idx.to_string())
+    }
+}
+
 #[derive(Clone, Debug, Default, Deserialize)]
 #[allow(dead_code)]
 pub struct SessionWindow {
@@ -197,6 +207,9 @@ pub struct SessionState {
     focus_times: HashMap<u64, std::time::Instant>,
     casts: HashMap<u64, Cast>,
     keyboard_layouts: Option<KeyboardLayouts>,
+    /// How many full window lists the compositor has sent. A window in
+    /// one was open already; one that comes after it is new.
+    window_lists: u64,
 }
 
 impl SessionState {
@@ -300,6 +313,15 @@ impl SessionState {
 
     /// The keyboard layouts the compositor reports: what the bar's
     /// layout widget reads. None until the adapter's first report.
+    pub fn window_lists(&self) -> u64 {
+        self.window_lists
+    }
+
+    /// Every workspace, in no particular order.
+    pub fn workspaces(&self) -> &[Workspace] {
+        &self.workspaces
+    }
+
     pub fn keyboard_layouts(&self) -> Option<&KeyboardLayouts> {
         self.keyboard_layouts.as_ref()
     }
@@ -335,6 +357,7 @@ impl SessionState {
             }
             SessionEvent::Windows(windows) => {
                 self.windows = windows;
+                self.window_lists += 1;
                 self.focus_order
                     .retain(|id, _| self.windows.contains_key(id));
                 self.focus_times
@@ -607,6 +630,15 @@ pub fn focus_window(id: u64) -> Result<()> {
     with_adapter(
         || crate::niri::focus_window(id),
         || crate::sway::focus_window(id),
+    )
+}
+
+/// Put one window on a workspace, by the workspace's internal id,
+/// leaving the focus where it is.
+pub fn move_window_to_workspace(window: u64, workspace: u64) -> Result<()> {
+    with_adapter(
+        || crate::niri::move_window_to_workspace(window, workspace),
+        || crate::sway::move_window_to_workspace(window, workspace),
     )
 }
 

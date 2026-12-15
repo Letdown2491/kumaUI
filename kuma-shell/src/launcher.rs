@@ -434,6 +434,7 @@ pub fn launch_app(app: &AppEntry) -> anyhow::Result<Started> {
 pub fn launch_action(app: &AppEntry, exec: &str) -> anyhow::Result<Started> {
     let started = launch(exec, app.terminal)?;
     record_usage(&app.desktop_path);
+    crate::app_workspaces::launched(&app.id);
     Ok(started)
 }
 

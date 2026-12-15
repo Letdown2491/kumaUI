@@ -278,6 +278,15 @@ pub fn focus_window(id: u64) -> Result<()> {
     send_action(json!({"FocusWindow": {"id": id}}))
 }
 
+/// Put one window on a workspace. The focus stays where it is.
+pub fn move_window_to_workspace(window: u64, workspace: u64) -> Result<()> {
+    send_action(json!({"MoveWindowToWorkspace": {
+        "window_id": window,
+        "reference": {"Id": workspace},
+        "focus": false,
+    }}))
+}
+
 /// Close one window: the dock menu's action.
 pub fn close_window(id: u64) -> Result<()> {
     send_action(json!({"CloseWindow": {"id": id}}))

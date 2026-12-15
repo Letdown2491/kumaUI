@@ -1,4 +1,5 @@
 pub mod app_watch;
+pub mod app_workspaces;
 pub mod audio_devices;
 pub mod audio_events;
 pub mod auth_ui;

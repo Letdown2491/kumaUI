@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use crate::launcher::AppEntry;
 use gpui::Context;
@@ -1106,6 +1106,57 @@ pub struct DockSettings {
     /// The old key, which held file paths: read, never written.
     #[serde(rename = "pinned", skip_serializing)]
     old_pins: Option<Vec<String>>,
+    /// The workspace each app opens on, by desktop ID. An app that is
+    /// not here opens wherever you are.
+    #[serde(
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "workspace_picks"
+    )]
+    pub workspaces: BTreeMap<String, WorkspacePick>,
+}
+
+/// The workspace an app opens on: a name, which holds wherever it is,
+/// or a number, for a workspace with no name. A number counts on the
+/// screen in use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum WorkspacePick {
+    Number(u8),
+    Name(String),
+}
+
+impl WorkspacePick {
+    /// How a menu says it.
+    pub fn label(&self) -> String {
+        match self {
+            WorkspacePick::Name(name) => name.clone(),
+            WorkspacePick::Number(number) => format!("Workspace {number}"),
+        }
+    }
+}
+
+/// The picks this version can read: one that is neither a name nor a
+/// number (a newer shell wrote it) is dropped, not the whole file.
+fn workspace_picks<'de, D>(deserializer: D) -> Result<BTreeMap<String, WorkspacePick>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let table = BTreeMap::<String, toml::Value>::deserialize(deserializer)?;
+    Ok(table
+        .into_iter()
+        .filter_map(
+            |(id, value)| match WorkspacePick::deserialize(value.clone()) {
+                Ok(WorkspacePick::Name(name)) if name.is_empty() => None,
+                Ok(pick) => Some((id, pick)),
+                Err(_) => {
+                    log::warn!(
+                        "config: {value} is not a workspace this version knows, ignoring it"
+                    );
+                    None
+                }
+            },
+        )
+        .collect())
 }
 
 impl DockSettings {
@@ -1205,6 +1256,7 @@ impl Default for DockSettings {
             launcher: true,
             pins: None,
             old_pins: None,
+            workspaces: BTreeMap::new(),
         }
     }
 }
@@ -2057,6 +2109,57 @@ impl Settings {
 
     /// Pin an app at the end. `shown` is the pins on show (see
     /// [`DockSettings::shown_pins`]), here and below.
+    /// The workspace an app opens on, if one was chosen. Case never
+    /// matters, as with pins.
+    pub fn app_workspace(&self, id: &str) -> Option<&WorkspacePick> {
+        self.dock
+            .workspaces
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(id))
+            .map(|(_, pick)| pick)
+    }
+
+    /// Choose the workspace an app opens on, or None for wherever you
+    /// are.
+    pub fn set_app_workspace(
+        &mut self,
+        id: &str,
+        pick: Option<WorkspacePick>,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.dock.workspaces.clone();
+        self.dock
+            .workspaces
+            .retain(|key, _| !key.eq_ignore_ascii_case(id));
+        if let Some(pick) = pick {
+            self.dock.workspaces.insert(id.to_string(), pick);
+        }
+        if self.dock.workspaces != before {
+            self.commit(cx);
+        }
+    }
+
+    /// Every app that opens on `from` opens on `to` from now on: a
+    /// workspace got a name, or a new one.
+    pub fn follow_workspace(
+        &mut self,
+        from: &WorkspacePick,
+        to: &WorkspacePick,
+        apps: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        for (id, pick) in &mut self.dock.workspaces {
+            if pick == from && apps.iter().any(|app| app.eq_ignore_ascii_case(id)) {
+                *pick = to.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            self.commit(cx);
+        }
+    }
+
     pub fn dock_pin(&mut self, id: &str, shown: &[String], cx: &mut Context<Self>) {
         let pin = |pins: &mut Vec<String>| {
             if pin_index(pins, id).is_none() {
@@ -2106,6 +2209,27 @@ mod tests {
                 .modes()
                 .contains(&settings.bar.left[0].mode)
         );
+    }
+
+    #[test]
+    fn app_workspaces_keep_names_and_numbers() {
+        let text =
+            "[dock.workspaces]\nfirefox = \"Web\"\nkuma-term = 3\nodd = true\nblank = \"\"\n";
+        let mut settings = Settings::from_text(text).expect("loads");
+        assert_eq!(
+            settings.app_workspace("Firefox"),
+            Some(&WorkspacePick::Name("Web".into()))
+        );
+        assert_eq!(
+            settings.app_workspace("kuma-term"),
+            Some(&WorkspacePick::Number(3))
+        );
+        // what this version can't read is left out, not the file
+        assert_eq!(settings.dock.workspaces.len(), 2);
+        settings.dock.workspaces.remove("firefox");
+        let dock = saved(&settings)["dock"]["workspaces"].clone();
+        assert_eq!(dock.get("kuma-term"), Some(&toml::Value::Integer(3)));
+        assert!(dock.get("firefox").is_none());
     }
 
     fn saved(settings: &Settings) -> toml::Table {
