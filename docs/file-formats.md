@@ -21,7 +21,7 @@ Going back has limits. You need to go back to a version that has these rules: th
 | `~/.config/kuma-shell/config.toml` | Shell settings | Yes |
 | `~/.config/kuma-shell/widgets/<name>/widget.toml` | A bar widget of your own | Yes |
 | `~/.config/kuma-term/kuma-term.conf` | Higuma's settings | Yes, it is the only way |
-| `~/.config/niri/local.kdl` | Display settings | No |
+| `~/.config/niri/local.kdl` | Display settings and workspace names | No |
 | `~/.config/kuma-files/state` | Koguma's tabs and view | Not needed |
 | `~/.config/kuma-monitor/state` | Kamuy's view | Not needed |
 | `~/.config/kuma-shell/updates-state.toml` | An update waiting for a restart | No |
@@ -60,9 +60,9 @@ Unknown settings and values that make no sense are ignored. Higuma never writes 
 
 ### local.kdl
 
-niri reads this file too, so it has to be valid niri settings. The shell writes one `output` block for each display you have changed, and a few fixed blocks of its own. [ADR-0014](adr/0014-display-settings-local-kdl.md) has the details.
+niri reads this file too, so it has to be valid niri settings. The shell writes one `output` block for each display you have changed, one `workspace` block for each workspace you named from the bar, and a few fixed blocks of its own. [ADR-0014](adr/0014-display-settings-local-kdl.md) has the details.
 
-This file is the exception to the rules above. If the shell finds anything it doesn't know, it changes nothing and stops saving display settings until you take that part out. Nothing is lost, but after going back to an older version you may have to edit the file. Put your own niri settings in another file.
+This file is the exception to the rules above. If the shell finds anything it doesn't know, it changes nothing and stops saving display settings until you take that part out. Nothing is lost, but after going back to an older version you may have to edit the file. For example, versions before 0.19.0 don't know `workspace` blocks. Put your own niri settings in another file.
 
 ### Koguma's and Kamuy's state
 

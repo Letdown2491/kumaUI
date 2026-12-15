@@ -278,6 +278,20 @@ pub fn focus_window(id: u64) -> Result<()> {
     send_action(json!({"FocusWindow": {"id": id}}))
 }
 
+/// Name a workspace, or take its name away. niri ignores a name
+/// another workspace already has.
+pub fn set_workspace_name(workspace: u64, name: Option<&str>) -> Result<()> {
+    match name {
+        Some(name) => send_action(json!({"SetWorkspaceName": {
+            "name": name,
+            "workspace": {"Id": workspace},
+        }})),
+        None => send_action(json!({"UnsetWorkspaceName": {
+            "reference": {"Id": workspace},
+        }})),
+    }
+}
+
 /// Put one window on a workspace. The focus stays where it is.
 pub fn move_window_to_workspace(window: u64, workspace: u64) -> Result<()> {
     send_action(json!({"MoveWindowToWorkspace": {

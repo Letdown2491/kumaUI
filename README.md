@@ -31,6 +31,8 @@ The built-in widgets are:
 - **Network:** internet, VPN, Bluetooth
 - **Everything else:** Status, clock, keyboard layout, notifications, weather, Nostr Signer, Kuma Updates
 
+On niri, right-click a workspace to name it, rename it, or remove its name. The shell keeps names in `~/.config/niri/local.kdl`, so they last after you log out. niri keeps a named workspace even when it is empty, and puts named workspaces first when you log in.
+
 Two of them combine others. **System** covers the CPU, memory, temperature, and disk. It is a single icon until something needs attention, and then says what. **Status** covers the network, volume, and battery, and opens quick settings.
 
 Some widgets only show when there is something to show, such as VPN, Keyboard layout, Media, and the system tray. The tray opens an app's own menu.

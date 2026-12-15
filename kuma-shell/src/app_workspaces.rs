@@ -84,8 +84,7 @@ pub fn pick_for(workspace: &Workspace) -> WorkspacePick {
 
 /// What the dock's and the launcher's lists say under the workspaces
 /// when one has no name.
-pub const NAME_TO_KEEP: &str =
-    "Name a workspace to keep it, as numbers change when workspaces come and go.";
+pub const NAME_TO_KEEP: &str = "Right-click a workspace on the bar to name it. Names stay, numbers change when workspaces come and go.";
 
 /// One row of the list of workspaces an app can open on.
 #[derive(Clone, Debug, PartialEq)]

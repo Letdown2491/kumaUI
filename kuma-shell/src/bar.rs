@@ -28,6 +28,8 @@ struct WorkspaceItem {
     focused: bool,
     active: bool,
     urgent: bool,
+    /// What the naming card needs to name it.
+    target: crate::workspace_name::NameTarget,
 }
 
 pub struct ShellBar {
@@ -595,9 +597,13 @@ impl ShellBar {
                         focused: workspace.is_focused,
                         active: workspace.is_active,
                         urgent: workspace.is_urgent,
+                        target: crate::workspace_name::NameTarget::of(workspace),
                     })
                     .collect();
-                Some(workspaces_widget(&workspaces, cx, tooltips_on).into_any_element())
+                Some(
+                    workspaces_widget(&workspaces, &self.output, cx, tooltips_on)
+                        .into_any_element(),
+                )
             }
             WidgetKind::WindowTitle => {
                 let title = niri
@@ -2285,7 +2291,12 @@ fn media_button(playing: bool, enabled: bool, cx: &Context<ShellBar>) -> gpui::S
         )
 }
 
-fn workspaces_widget(items: &[WorkspaceItem], cx: &Context<ShellBar>, tooltips_on: bool) -> Div {
+fn workspaces_widget(
+    items: &[WorkspaceItem],
+    output: &str,
+    cx: &Context<ShellBar>,
+    tooltips_on: bool,
+) -> Div {
     div()
         .h_full()
         .flex()
@@ -2312,8 +2323,32 @@ fn workspaces_widget(items: &[WorkspaceItem], cx: &Context<ShellBar>, tooltips_o
                 .detach();
             }
         }))
-        .children(items.iter().map(|workspace| {
+        .children(items.iter().enumerate().map(|(index, workspace)| {
             let workspace_id = workspace.id;
+            // where the button is, for a right-click while a panel's
+            // scrim covers the bar
+            let spot = {
+                let output = output.to_string();
+                let target = workspace.target.clone();
+                gpui::canvas(
+                    move |bounds, _, cx| {
+                        if cx.has_global::<crate::panel::PanelHost>() {
+                            cx.global_mut::<crate::panel::PanelHost>().place_workspace(
+                                &output,
+                                index == 0,
+                                f32::from(bounds.left()),
+                                f32::from(bounds.right()),
+                                target.clone(),
+                            );
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+            };
             // the workspace showing on a display without focus
             let showing = !workspace.focused && workspace.active && !workspace.urgent;
             // spacing is the section's gap, nothing per-widget: one
@@ -2323,9 +2358,29 @@ fn workspaces_widget(items: &[WorkspaceItem], cx: &Context<ShellBar>, tooltips_o
             } else {
                 bar_button(workspace.id)
             };
+            let target = workspace.target.clone();
             area
                 // these are closer together
                 .px(px(2.))
+                .relative()
+                .child(spot)
+                // a right-click names it, where the compositor can
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        if !crate::session::can_name_workspaces() {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        cx.global_mut::<crate::panel::PanelHost>()
+                            .set_workspace_name(Some(target.clone()));
+                        this.toggle_panel_anchored(
+                            crate::panel::PanelKind::WorkspaceName,
+                            f32::from(event.position.x),
+                            cx,
+                        );
+                    }),
+                )
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.background_spawn(async move {
                         if let Err(err) = crate::session::focus_workspace(workspace_id) {

@@ -642,6 +642,27 @@ pub fn move_window_to_workspace(window: u64, workspace: u64) -> Result<()> {
     )
 }
 
+/// Whether workspaces can be named from the shell: on niri, which
+/// keeps the name in its config. Sway names carry their number, which
+/// the shell does not handle yet.
+pub fn can_name_workspaces() -> bool {
+    crate::niri::socket_path().is_ok()
+}
+
+/// Name a workspace, rename it, or take its name away (`name` None),
+/// now and after the next login. `old` is the name it has. The name is
+/// set first: the outer error is a name that was not set, the inner one
+/// a name that was set but lasts only until you log out.
+pub fn name_workspace(
+    workspace: u64,
+    old: Option<&str>,
+    name: Option<&str>,
+    output: Option<&str>,
+) -> Result<Result<()>> {
+    crate::niri::set_workspace_name(workspace, name)?;
+    Ok(crate::displays::store_workspace_name(old, name, output))
+}
+
 /// Ask one window to close, as its own close button would.
 pub fn close_window(id: u64) -> Result<()> {
     with_adapter(

@@ -412,6 +412,23 @@ struct OutputBlock {
     vrr_on_demand: bool,
 }
 
+/// A workspace the store names, so niri keeps the name after a
+/// restart (#165).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NamedWorkspace {
+    pub name: String,
+    /// The screen niri opens it on.
+    pub output: Option<String>,
+}
+
+/// Everything the store holds: each output's changes, and the named
+/// workspaces in the order they were named.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Store {
+    outputs: Vec<OutputBlock>,
+    workspaces: Vec<NamedWorkspace>,
+}
+
 /// The store file: niri's local.kdl, an include the baked /etc config
 /// carries last, so these blocks win over everything the image ships.
 fn store_path() -> PathBuf {
@@ -436,14 +453,67 @@ fn store_lock() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-fn load_store() -> Result<Vec<OutputBlock>> {
+fn load_store() -> Result<Store> {
     let path = store_path();
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Store::default()),
         Err(err) => bail!("cannot read {}: {err}", path.display()),
     };
-    parse_store(&text)
+    parse_store_all(&text)
+}
+
+/// Whether a name can be written to the store and read back: no quotes
+/// or backslashes, which KDL would need escaped, and no line breaks.
+pub fn storable_name(name: &str) -> bool {
+    !name.is_empty() && !name.contains(['"', '\\', '\n', '\r'])
+}
+
+/// Name a workspace in the store, or take a name out of it. `old` is
+/// the name it had, which goes; `new` is the one it gets, kept where
+/// the old one was. A reload follows: niri keeps a workspace it already
+/// knows by that name where it is.
+pub fn store_workspace_name(
+    old: Option<&str>,
+    new: Option<&str>,
+    output: Option<&str>,
+) -> Result<()> {
+    if let Some(new) = new
+        && !storable_name(new)
+    {
+        bail!("{new:?} can't be written to local.kdl");
+    }
+    let _guard = store_lock();
+    let mut store = load_store()?;
+    rename_in(&mut store.workspaces, old, new, output);
+    write_store(&store)?;
+    let _ = crate::niri::request(json!({"Action": "LoadConfigFile"}));
+    Ok(())
+}
+
+fn rename_in(
+    workspaces: &mut Vec<NamedWorkspace>,
+    old: Option<&str>,
+    new: Option<&str>,
+    output: Option<&str>,
+) {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let place = old.and_then(|old| workspaces.iter().position(|named| same(&named.name, old)));
+    // a name is only ever in the store once
+    workspaces.retain(|named| {
+        !old.is_some_and(|old| same(&named.name, old))
+            && !new.is_some_and(|new| same(&named.name, new))
+    });
+    if let Some(new) = new {
+        let named = NamedWorkspace {
+            name: new.to_string(),
+            output: output.map(str::to_string),
+        };
+        match place {
+            Some(place) => workspaces.insert(place.min(workspaces.len()), named),
+            None => workspaces.push(named),
+        }
+    }
 }
 
 /// Pin one setting onto one output and write the store whole: read,
@@ -451,9 +521,9 @@ fn load_store() -> Result<Vec<OutputBlock>> {
 /// comes back as an Err and the file is left alone.
 pub fn persist(output: &str, pin: &Pin) -> Result<()> {
     let _guard = store_lock();
-    let mut blocks = load_store()?;
-    upsert(&mut blocks, output, pin);
-    write_store(&blocks)
+    let mut store = load_store()?;
+    upsert(&mut store.outputs, output, pin);
+    write_store(&store)
 }
 
 /// What is saved for one output, where that says more than niri does.
@@ -467,7 +537,10 @@ pub struct Saved {
 
 /// An output with nothing saved has niri's defaults.
 pub fn saved(output: &str) -> Result<Saved> {
-    let block = load_store()?.into_iter().find(|block| block.name == output);
+    let block = load_store()?
+        .outputs
+        .into_iter()
+        .find(|block| block.name == output);
     Ok(block.map(|block| block.saved()).unwrap_or_default())
 }
 
@@ -510,7 +583,10 @@ impl OutputBlock {
 /// Everything saved for one output, as the changes that would set it
 /// again: empty when nothing is saved.
 pub fn saved_pins(output: &str) -> Result<Vec<Pin>> {
-    let block = load_store()?.into_iter().find(|block| block.name == output);
+    let block = load_store()?
+        .outputs
+        .into_iter()
+        .find(|block| block.name == output);
     Ok(block.map(|block| block.pins()).unwrap_or_default())
 }
 
@@ -520,8 +596,9 @@ pub fn saved_pins(output: &str) -> Result<Vec<Pin>> {
 /// block changed since it was read, such as by a hand edit.
 pub fn forget(output: &str, expected: &[Pin]) -> Result<bool> {
     let _guard = store_lock();
-    let mut blocks = load_store()?;
-    let now = blocks
+    let mut store = load_store()?;
+    let now = store
+        .outputs
         .iter()
         .find(|block| block.name == output)
         .map(OutputBlock::pins)
@@ -529,8 +606,8 @@ pub fn forget(output: &str, expected: &[Pin]) -> Result<bool> {
     if now != expected {
         return Ok(false);
     }
-    blocks.retain(|block| block.name != output);
-    write_store(&blocks)?;
+    store.outputs.retain(|block| block.name != output);
+    write_store(&store)?;
     // the file change alone does the work through the watch; the
     // explicit reload just skips the watcher's debounce
     let _ = crate::niri::request(json!({"Action": "LoadConfigFile"}));
@@ -587,8 +664,16 @@ fn upsert(blocks: &mut Vec<OutputBlock>, name: &str, pin: &Pin) {
 /// per monitor, one known node per line, `//` comments. Anything else
 /// is a parse error, because the shell rewrites the file whole and
 /// must never destroy content it does not understand.
+#[cfg(test)]
 fn parse_store(text: &str) -> Result<Vec<OutputBlock>> {
+    parse_store_all(text).map(|store| store.outputs)
+}
+
+fn parse_store_all(text: &str) -> Result<Store> {
     let mut blocks: Vec<OutputBlock> = Vec::new();
+    let mut workspaces: Vec<NamedWorkspace> = Vec::new();
+    // a workspace block being read, and whether it has its output yet
+    let mut workspace: Option<(NamedWorkspace, bool)> = None;
     let mut open: Option<OutputBlock> = None;
     let mut seen: Vec<String> = Vec::new();
     // lines of one of the shell's own fixed blocks (kuma-term's window
@@ -613,6 +698,46 @@ fn parse_store(text: &str) -> Result<Vec<OutputBlock>> {
             } else {
                 lines.push(line.to_string());
             }
+            continue;
+        }
+        if let Some((named, has_output)) = &mut workspace {
+            if line == "}" {
+                let (named, _) = workspace.take().expect("checked above");
+                workspaces.push(named);
+                continue;
+            }
+            let output = line
+                .strip_prefix("open-on-output ")
+                .and_then(quoted)
+                .ok_or_else(|| fail("unknown node in workspace block"))?;
+            if *has_output {
+                return Err(fail("duplicate open-on-output"));
+            }
+            named.output = Some(output.to_string());
+            *has_output = true;
+            continue;
+        }
+        if open.is_none()
+            && let Some(rest) = line.strip_prefix("workspace ")
+        {
+            let inner = rest
+                .strip_suffix('{')
+                .ok_or_else(|| fail("missing {{ on the workspace line"))?
+                .trim();
+            let name = quoted(inner).ok_or_else(|| fail("bad workspace name"))?;
+            if workspaces
+                .iter()
+                .any(|named| named.name.eq_ignore_ascii_case(name))
+            {
+                return Err(fail("duplicate workspace block"));
+            }
+            workspace = Some((
+                NamedWorkspace {
+                    name: name.to_string(),
+                    output: None,
+                },
+                false,
+            ));
             continue;
         }
         if let Some((opening, _)) = FIXED_BLOCKS.iter().find(|(opening, _)| line == *opening) {
@@ -701,13 +826,19 @@ fn parse_store(text: &str) -> Result<Vec<OutputBlock>> {
     if open.is_some() {
         bail!("local.kdl ended inside an output block");
     }
+    if workspace.is_some() {
+        bail!("local.kdl ended inside a workspace block");
+    }
     if let Some((opening, _)) = fixed {
         bail!(
             "local.kdl ended inside a {} block",
             opening.trim_end_matches(" {")
         );
     }
-    Ok(blocks)
+    Ok(Store {
+        outputs: blocks,
+        workspaces,
+    })
 }
 
 /// The inside of a quoted KDL string argument.
@@ -871,16 +1002,24 @@ fn fixed_interior(opening: &str) -> Vec<String> {
 /// left alone, as `persist` leaves it. Reports whether it wrote.
 pub fn ensure_store() -> Result<bool> {
     let _guard = store_lock();
-    let blocks = load_store()?;
+    let store = load_store()?;
     let current = std::fs::read_to_string(store_path()).unwrap_or_default();
-    if current == serialize_store(&blocks) {
+    if current == serialize_all(&store) {
         return Ok(false);
     }
-    write_store(&blocks)?;
+    write_store(&store)?;
     Ok(true)
 }
 
+#[cfg(test)]
 fn serialize_store(blocks: &[OutputBlock]) -> String {
+    serialize_all(&Store {
+        outputs: blocks.to_vec(),
+        workspaces: Vec::new(),
+    })
+}
+
+fn serialize_all(store: &Store) -> String {
     let mut out = String::from(
         "// display settings persisted by kuma-shell; one block per monitor, only the changed fields\n",
     );
@@ -890,18 +1029,25 @@ fn serialize_store(blocks: &[OutputBlock]) -> String {
     out.push('\n');
     out.push_str(SWITCHER_BINDS);
     out.push('\n');
-    for block in blocks {
+    for named in &store.workspaces {
+        out.push_str(&format!("workspace \"{}\" {{\n", named.name));
+        if let Some(output) = &named.output {
+            out.push_str(&format!("    open-on-output \"{output}\"\n"));
+        }
+        out.push_str("}\n");
+    }
+    for block in &store.outputs {
         out.push_str(&block_text(block));
     }
     out
 }
 
-fn write_store(blocks: &[OutputBlock]) -> Result<()> {
+fn write_store(store: &Store) -> Result<()> {
     let path = store_path();
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).with_context(|| format!("cannot create {}", dir.display()))?;
     }
-    kuma_platform::files::write_atomic(&path, serialize_store(blocks).as_bytes())
+    kuma_platform::files::write_atomic(&path, serialize_all(store).as_bytes())
         .with_context(|| format!("cannot write {}", path.display()))?;
     Ok(())
 }
@@ -916,6 +1062,32 @@ mod tests {
             height,
             refresh_mhz,
         }
+    }
+
+    #[test]
+    fn named_workspaces_keep_their_order_and_read_back() {
+        let mut store = parse_store_all(&serialize_store(&[block("eDP-1")])).unwrap();
+        rename_in(&mut store.workspaces, None, Some("Mail"), Some("eDP-1"));
+        rename_in(&mut store.workspaces, None, Some("Web"), None);
+        // a rename keeps its place, and a removal leaves the rest
+        rename_in(
+            &mut store.workspaces,
+            Some("mail"),
+            Some("Inbox"),
+            Some("eDP-1"),
+        );
+        let names: Vec<&str> = store.workspaces.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(names, ["Inbox", "Web"]);
+        let text = serialize_all(&store);
+        assert!(text.contains("workspace \"Inbox\" {\n    open-on-output \"eDP-1\"\n}\n"));
+        assert_eq!(parse_store_all(&text).unwrap(), store);
+        rename_in(&mut store.workspaces, Some("Web"), None, None);
+        assert_eq!(store.workspaces.len(), 1);
+
+        assert!(parse_store_all("workspace \"A\" {\n}\nworkspace \"a\" {\n}\n").is_err());
+        assert!(parse_store_all("workspace \"A\" {\n    open-on-workspace \"x\"\n}\n").is_err());
+        assert!(!storable_name("say \"hi\""));
+        assert!(storable_name("Michi"));
     }
 
     fn block(name: &str) -> OutputBlock {
