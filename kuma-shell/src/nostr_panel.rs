@@ -639,8 +639,8 @@ impl Render for NostrSignerView {
     }
 }
 
-/// The header: the panel's name, whose key this is, and whether it is
-/// unlocked, with Lock one click away.
+/// The header: the panel's name, whose key this is, and one button
+/// that says whether it is unlocked and turns it the other way.
 fn header(vault: Option<&VaultFact>, cx: &mut Context<NostrSignerView>) -> Div {
     let theme = crate::theme::current();
     let exists = vault.is_some_and(|vault| vault.exists);
@@ -666,30 +666,37 @@ fn header(vault: Option<&VaultFact>, cx: &mut Context<NostrSignerView>) -> Div {
                 .child(nostr::short(npub))
         }))
         .when(exists, |el| {
+            let (verb, hint) = if unlocked {
+                ("lock", "Click to lock")
+            } else {
+                ("unlock", "Click to unlock")
+            };
             el.child(
                 div()
+                    .id("nostr-lock-state")
                     .flex()
                     .items_center()
                     .gap(px(5.))
                     .h(px(22.))
                     .px_2()
                     .rounded_full()
+                    .cursor_pointer()
                     .bg(rgb(theme.surface))
+                    .hover(|el| el.bg(rgb(theme.surface_hover)))
                     .text_size(px(design::TEXT_SMALL))
                     .text_color(rgb(if unlocked { theme.text } else { theme.text_dim }))
+                    .tooltip(kit::text_tooltip(hint.into()))
                     .child(div().size(px(7.)).rounded_full().bg(rgb(if unlocked {
                         theme.accent
                     } else {
                         theme.text_dim
                     })))
-                    .child(if unlocked { "Unlocked" } else { "Locked" }),
+                    .child(if unlocked { "Unlocked" } else { "Locked" })
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.nostr
+                            .update(cx, |state, cx| state.act(vec![verb.into()], cx));
+                    })),
             )
-        })
-        .when(unlocked, |el| {
-            el.child(link("nostr-lock", "Lock", cx, |this, cx| {
-                this.nostr
-                    .update(cx, |state, cx| state.act(vec!["lock".into()], cx));
-            }))
         })
 }
 

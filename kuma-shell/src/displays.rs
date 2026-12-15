@@ -464,9 +464,19 @@ fn load_store() -> Result<Store> {
 }
 
 /// Whether a name can be written to the store and read back: no quotes
-/// or backslashes, which KDL would need escaped, and no line breaks.
+/// or backslashes, which KDL would need escaped, no control characters
+/// such as line breaks and tabs, and none of the invisible ones KDL
+/// refuses anywhere in a file (direction marks and overrides, the byte
+/// order mark), which a paste from a web page can carry. One of those
+/// would make niri refuse the whole file, display settings included.
 pub fn storable_name(name: &str) -> bool {
-    !name.is_empty() && !name.contains(['"', '\\', '\n', '\r'])
+    !name.is_empty()
+        && !name.chars().any(|c| {
+            c == '"'
+                || c == '\\'
+                || c.is_control()
+                || matches!(c, '\u{200E}' | '\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+        })
 }
 
 /// Name a workspace in the store, or take a name out of it. `old` is
@@ -1087,6 +1097,18 @@ mod tests {
         assert!(parse_store_all("workspace \"A\" {\n}\nworkspace \"a\" {\n}\n").is_err());
         assert!(parse_store_all("workspace \"A\" {\n    open-on-workspace \"x\"\n}\n").is_err());
         assert!(!storable_name("say \"hi\""));
+        for hidden in [
+            "a\tb",
+            "a\nb",
+            "\u{FEFF}Mail",
+            "Mail\u{200F}",
+            "\u{202E}liaM",
+            "a\u{7F}",
+        ] {
+            assert!(!storable_name(hidden), "{hidden:?}");
+        }
+        assert!(storable_name("Café 2"));
+        assert!(storable_name("メール"));
         assert!(storable_name("Michi"));
     }
 

@@ -61,7 +61,9 @@ fn check(
         return Err(Some("Use at least one letter, as numbers change.".into()));
     }
     if !crate::displays::storable_name(name) {
-        return Err(Some("Quotes and backslashes can't go in a name.".into()));
+        return Err(Some(
+            "Quotes, backslashes and hidden characters can't go in a name.".into(),
+        ));
     }
     if name.chars().count() > MAX_NAME {
         return Err(Some(format!("Use {MAX_NAME} characters at most.")));

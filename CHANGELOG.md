@@ -16,7 +16,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ### Changed
 
-- The Nostr Signer panel is redesigned. Three tabs replace the five icons: Requests (with what happened before underneath), Apps (where you pair one), and Your key. The header shows whose key it is and whether it is unlocked. Requests say what the app wants in words, such as "wants to post a note", and an app's trust level reads as what it may do without asking. Revoke and Delete are now Block and Forget. When the key is locked, or there is none yet, that is all the panel shows.
+- The Nostr Signer panel is redesigned. Three tabs replace the five icons: Requests (with what happened before underneath), Apps (where you pair one), and Your key. The header shows whose key it is, as its start and end, and one button that says whether it is unlocked and locks or unlocks it. Requests say what the app wants in words, such as "wants to post a note", and an app's trust level reads as what it may do without asking. Revoke and Delete are now Block and Forget. When the key is locked, or there is none yet, that is all the panel shows.
 
 ### Fixed
 
