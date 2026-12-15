@@ -756,21 +756,26 @@ impl PanelHost {
         self.workspace_name = target;
     }
 
-    /// Where a bar's workspace button is, as painted. The first of a
-    /// frame starts the output's list again.
+    /// A bar is drawing again: its workspace buttons are placed anew,
+    /// so a bar without them leaves none behind.
+    pub fn clear_workspace_spots(&mut self, output: &str) {
+        if let Some(spots) = self.workspace_spots.get_mut(output) {
+            spots.clear();
+        }
+    }
+
+    /// Where a bar's workspace button is, as painted.
     pub fn place_workspace(
         &mut self,
         output: &str,
-        first: bool,
         left: f32,
         right: f32,
         target: crate::workspace_name::NameTarget,
     ) {
-        let spots = self.workspace_spots.entry(output.to_string()).or_default();
-        if first {
-            spots.clear();
-        }
-        spots.push((left, right, target));
+        self.workspace_spots
+            .entry(output.to_string())
+            .or_default()
+            .push((left, right, target));
     }
 
     /// The workspace button at a point on an output's screen, if the

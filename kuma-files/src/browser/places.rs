@@ -273,6 +273,7 @@ impl Browser {
         let drives = crate::udisks::drives();
         let drives_changed = drives != self.drives;
         self.drives = drives;
+        self.forget_gone_format();
         let next = self.ordered_places();
         let changed = next.len() != self.places.len()
             || next.iter().zip(&self.places).any(|(a, b)| {

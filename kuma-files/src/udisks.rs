@@ -29,6 +29,10 @@ const DRIVE: &str = "org.freedesktop.UDisks2.Drive";
 pub(crate) struct Drive {
     /// the whole disk's block object, which Format works on
     pub object: String,
+    /// the drive's own object, which names its maker, model and serial:
+    /// another stick in the same port gets the same block object, but
+    /// not this
+    pub drive: String,
     /// the disk's device, such as `/dev/sdb`
     pub device: String,
     /// the maker and model, such as "SanDisk Ultra"
@@ -401,6 +405,7 @@ fn find_drives(objects: &Objects) -> Vec<Drive> {
         teardown_unmount.extend(teardown_lock);
         drives.push(Drive {
             object: path.to_string(),
+            drive: drive_path.clone(),
             device,
             name,
             size,
@@ -414,6 +419,12 @@ fn find_drives(objects: &Objects) -> Vec<Drive> {
     }
     drives.sort_by(|a, b| a.device.cmp(&b.device));
     drives
+}
+
+/// Whether two reads are the same drive: the same disk, in the same
+/// port, of the same size.
+pub(crate) fn same_drive(a: &Drive, b: &Drive) -> bool {
+    a.object == b.object && a.drive == b.drive && a.size == b.size
 }
 
 /// udisks2's own words for a failed call.
@@ -438,7 +449,15 @@ pub(crate) fn mount(object: &str) -> anyhow::Result<PathBuf> {
 
 /// Erase the drive and give it one partition in the chosen format,
 /// then mount it and say where. Blocks until udisks2 is done.
-pub(crate) fn format(drive: &Drive, request: &FormatRequest) -> anyhow::Result<PathBuf> {
+pub(crate) fn format(chosen: &Drive, request: &FormatRequest) -> anyhow::Result<PathBuf> {
+    // the drive as it is now: the one chosen may have been pulled out,
+    // and another plugged in gets the same block object
+    let drive = read_drives()?
+        .into_iter()
+        .find(|now| same_drive(now, chosen))
+        .ok_or_else(|| {
+            anyhow::anyhow!("The drive changed since you chose it, so nothing was erased")
+        })?;
     for step in &drive.teardown {
         match step {
             Teardown::Unmount(object) => {

@@ -229,6 +229,11 @@ impl Render for ShellBar {
         // weather, dock, and idle configs included), and the sections
         // re-read the entity for their slices anyway
         let bar = self.settings.read(cx).bar.clone();
+        // the workspace buttons place themselves again as they paint
+        if cx.has_global::<crate::panel::PanelHost>() {
+            cx.global_mut::<crate::panel::PanelHost>()
+                .clear_workspace_spots(&self.output);
+        }
 
         // consume a panel transition: tooltips gate off from this frame,
         // pinned to where the pointer sat: the compositor's synthesized
@@ -2297,6 +2302,8 @@ fn workspaces_widget(
     cx: &Context<ShellBar>,
     tooltips_on: bool,
 ) -> Div {
+    // the tooltip tells of the right-click only where it names
+    let can_name = tooltips_on && crate::session::can_name_workspaces();
     div()
         .h_full()
         .flex()
@@ -2323,7 +2330,7 @@ fn workspaces_widget(
                 .detach();
             }
         }))
-        .children(items.iter().enumerate().map(|(index, workspace)| {
+        .children(items.iter().map(|workspace| {
             let workspace_id = workspace.id;
             // where the button is, for a right-click while a panel's
             // scrim covers the bar
@@ -2335,7 +2342,6 @@ fn workspaces_widget(
                         if cx.has_global::<crate::panel::PanelHost>() {
                             cx.global_mut::<crate::panel::PanelHost>().place_workspace(
                                 &output,
-                                index == 0,
                                 f32::from(bounds.left()),
                                 f32::from(bounds.right()),
                                 target.clone(),
@@ -2390,8 +2396,13 @@ fn workspaces_widget(
                     .detach();
                 }))
                 .when(tooltips_on, |el| {
+                    let hint = match (can_name, &workspace.target.name) {
+                        (false, _) => String::new(),
+                        (true, Some(_)) => ". Right-click to rename it".to_string(),
+                        (true, None) => ". Right-click to name it".to_string(),
+                    };
                     el.tooltip(text_tooltip(
-                        format!("Switch to workspace {}", workspace.label).into(),
+                        format!("Switch to workspace {}{hint}", workspace.label).into(),
                     ))
                 })
                 .child(

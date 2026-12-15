@@ -215,16 +215,18 @@ impl WorkspaceNameView {
                 match saved {
                     Ok(Ok(())) => crate::panel::close_panels(cx),
                     Ok(Err(err)) => {
-                        log::error!("naming workspace {}: local.kdl not changed: {err:#}", target.id);
+                        log::error!(
+                            "naming workspace {}: local.kdl not changed: {err:#}",
+                            target.id
+                        );
                         this.error = Some(
-                            "Named, but only until you log out: niri's local.kdl couldn't be changed."
-                                .into(),
+                            "Named, but only until you log out: the name couldn't be saved.".into(),
                         );
                         cx.notify();
                     }
                     Err(err) => {
                         log::error!("naming workspace {} failed: {err:#}", target.id);
-                        this.error = Some("niri didn't take the name.".into());
+                        this.error = Some("The name couldn't be set. Try again.".into());
                         cx.notify();
                     }
                 }

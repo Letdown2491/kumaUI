@@ -175,6 +175,21 @@ impl Browser {
         .detach();
     }
 
+    /// A drive pulled out while its dialog asks: the dialog goes, so
+    /// it never stands for another drive put in its place.
+    pub(super) fn forget_gone_format(&mut self) {
+        let gone = self.format_dialog.as_ref().is_some_and(|dialog| {
+            dialog.state != FormatState::Working
+                && !self
+                    .drives
+                    .iter()
+                    .any(|now| udisks::same_drive(now, &dialog.drive))
+        });
+        if gone {
+            self.format_dialog = None;
+        }
+    }
+
     fn start_format(&mut self, cx: &mut Context<Self>) {
         let Some(dialog) = self.format_dialog.as_mut() else {
             return;
@@ -345,7 +360,7 @@ impl Browser {
                             .p_2()
                             .rounded_sm()
                             .bg(theme::bg())
-                            .child(div().text_color(theme::error()).child("udisks2 said:"))
+                            .child(div().text_color(theme::error()).child("What went wrong:"))
                             .child(div().text_size(px(12.)).child(err.clone())),
                     )
                     .child(
@@ -704,6 +719,7 @@ mod tests {
     fn drive() -> Drive {
         Drive {
             object: "/org/freedesktop/UDisks2/block_devices/sdb".into(),
+            drive: "/org/freedesktop/UDisks2/drives/SanDisk_Ultra_1234".into(),
             device: "/dev/sdb".into(),
             name: "SanDisk Ultra".into(),
             size: 32_000_000_000,
@@ -714,6 +730,31 @@ mod tests {
             mountable: None,
             teardown: Vec::new(),
         }
+    }
+
+    /// Another stick in the same port is another drive, even with the
+    /// same block object: the dialog never formats it.
+    #[test]
+    fn a_stick_in_the_same_port_is_not_the_one_chosen() {
+        let chosen = drive();
+        let mounted = Drive {
+            mounts: vec!["/run/media/user/CAMERA".into()],
+            ..drive()
+        };
+        assert!(
+            udisks::same_drive(&mounted, &chosen),
+            "a mount changes nothing"
+        );
+        let other = Drive {
+            drive: "/org/freedesktop/UDisks2/drives/Kingston_DataTraveler_99".into(),
+            ..drive()
+        };
+        assert!(!udisks::same_drive(&other, &chosen));
+        let resized = Drive {
+            size: 64_000_000_000,
+            ..drive()
+        };
+        assert!(!udisks::same_drive(&resized, &chosen));
     }
 
     #[test]
