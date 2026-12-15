@@ -2594,6 +2594,11 @@ fn updates_tooltip(state: &crate::updates::UpdatesState) -> String {
         (n, 0) => parts.push(format!("{n} Fedora updates")),
         (n, s) => parts.push(format!("{n} Fedora updates ({s} security)")),
     }
+    match state.waiting.len() {
+        0 => {}
+        1 => parts.push("1 setting to add".to_string()),
+        n => parts.push(format!("{n} settings to add")),
+    }
     match state.firmware_count() {
         0 => {}
         1 => parts.push("1 firmware update".to_string()),

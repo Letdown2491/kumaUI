@@ -21,6 +21,7 @@ use crate::panel::PanelGeometry;
 use crate::panel_kit as kit;
 use crate::updates::{
     ApplyOutcome, Job, Lane, PackageUpdate, ReleaseCheck, ReleaseStatus, UpdatesState,
+    WaitingSetting,
 };
 
 /// One package row's height.
@@ -268,11 +269,7 @@ impl UpdatesPanelView {
     /// The Fedora updates section: the package list and its Update
     /// button, or the warning that comes first on the published image.
     fn fedora_section(&self, state: &UpdatesState, busy: bool, this: &WeakEntity<Self>) -> Div {
-        let count = state.updates.len();
-        let aside = (count > 0).then(|| match state.security {
-            0 => format!("{count} waiting"),
-            n => format!("{count} waiting, {n} for security"),
-        });
+        let aside = fedora_aside(state.updates.len(), state.waiting.len(), state.security);
         let mut section = section("icons/package.svg", "Fedora updates", aside);
 
         match state.staged.as_ref().map(|s| s.job) {
@@ -306,7 +303,7 @@ impl UpdatesPanelView {
                 );
         }
 
-        if state.updates.is_empty() {
+        if state.updates.is_empty() && state.waiting.is_empty() {
             section = match (&state.check_error, state.checked_at) {
                 (Some(err), _) => section.child(
                     boxed()
@@ -321,9 +318,18 @@ impl UpdatesPanelView {
                 ))),
             };
         } else {
-            section = section.child(package_list(&state.updates));
+            // the settings come first: after an install, they are what
+            // the person is waiting for (#220)
+            if !state.waiting.is_empty() {
+                section = section.child(waiting_card(&state.waiting));
+            }
+            if !state.updates.is_empty() {
+                section = section.child(package_list(&state.updates));
+            }
             if let Some(err) = &state.check_error {
-                section = section.child(line(format!("The last check failed: {err}")));
+                section = section.child(line(format!(
+                    "The last check for Fedora updates failed: {err}"
+                )));
             }
             if !busy {
                 section = if self.confirming {
@@ -341,7 +347,12 @@ impl UpdatesPanelView {
 
     /// The note beside Update: what the build does to this computer.
     fn fedora_footer(&self, state: &UpdatesState, this: &WeakEntity<Self>) -> Div {
+        let only_settings = state.updates.is_empty();
         let note = match state.lane() {
+            Some(Lane::Fetch) if only_settings => {
+                "Your settings are built on this computer, so it stops using the published \
+                 kumaOS image. Later releases are then built here too, which takes longer."
+            }
             Some(Lane::Fetch) => {
                 "Fedora updates are built on this computer, so it stops using the published \
                  kumaOS image. Later releases are then built here too, which takes longer."
@@ -387,13 +398,22 @@ impl UpdatesPanelView {
     /// from, it says "if", because the move is the hard one to undo.
     fn confirm_box(&self, state: &UpdatesState, this: &WeakEntity<Self>) -> Div {
         let known = state.lane() == Some(Lane::Fetch);
+        let what = match (state.updates.is_empty(), state.waiting.is_empty()) {
+            (true, false) => "your settings",
+            (false, false) => "your settings and Fedora updates",
+            _ => "Fedora updates",
+        };
         let body = if known {
-            "This computer uses the published kumaOS image. To add Fedora updates, kuma builds a \
-             new image here, which can take a while. After that, kumaOS releases are built here too."
+            format!(
+                "This computer uses the published kumaOS image. To add {what}, kuma builds a new \
+                 image here, which can take a while. After that, kumaOS releases are built here too."
+            )
         } else {
-            "If this computer uses the published kumaOS image, adding Fedora updates moves it to \
-             an image built here, which can take a while. After that, kumaOS releases are built \
-             here too."
+            format!(
+                "If this computer uses the published kumaOS image, adding {what} moves it to an \
+                 image built here, which can take a while. After that, kumaOS releases are built \
+                 here too."
+            )
         };
         let stay = stay_note(state.release.as_ref());
         let cancel = {
@@ -922,6 +942,74 @@ fn outcome_view(job: Job, outcome: &ApplyOutcome) -> AnyElement {
     }
 }
 
+/// The Fedora section's aside: how many packages and settings wait,
+/// and how many of the packages are security fixes.
+fn fedora_aside(packages: usize, settings: usize, security: u32) -> Option<String> {
+    let plural =
+        |n: usize, one: &str, many: &str| format!("{n} {}", if n == 1 { one } else { many });
+    let mut text = match (packages, settings) {
+        (0, 0) => return None,
+        (0, s) => format!("{} waiting", plural(s, "setting", "settings")),
+        (p, 0) => format!("{p} waiting"),
+        (p, s) => format!(
+            "{}, {}",
+            plural(s, "setting", "settings"),
+            plural(p, "package", "packages")
+        ),
+    };
+    if packages > 0 && security > 0 {
+        text.push_str(&format!(", {security} for security"));
+    }
+    Some(text)
+}
+
+/// The settings kuma.toml asks for that only an update adds (#220): why
+/// they are here, then each one on a line, what it is on the left.
+fn waiting_card(waiting: &[WaitingSetting]) -> Div {
+    let theme = crate::theme::current();
+    boxed()
+        .child(status(
+            Some("icons/sliders.svg"),
+            "Your settings need an update",
+            "You chose these, and this computer doesn't have them yet. One update adds them, \
+             ready after you restart.",
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .pt(px(6.))
+                .border_t_1()
+                .border_color(rgb(theme.divider))
+                .children(waiting.iter().map(|setting| {
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.))
+                        .h(px(ROW_H))
+                        .px_1()
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_size(px(design::TEXT_BODY))
+                                .text_color(rgb(theme.text))
+                                .child(setting.label),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .justify_end()
+                                .text_size(px(design::TEXT_SMALL))
+                                .text_color(rgb(theme.text))
+                                .truncate()
+                                .child(SharedString::from(setting.value.clone())),
+                        )
+                })),
+        )
+}
+
 /// A section: its heading, with a small accent icon and a dim aside on
 /// the right, over the section's content.
 fn section(icon: &'static str, name: &'static str, aside: Option<String>) -> Div {
@@ -1201,7 +1289,22 @@ fn severity_badge(ix: usize, severity: Option<&str>) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
-    use super::{Lane, ReleaseCheck, ReleaseStatus, short_version, stay_note};
+    use super::{Lane, ReleaseCheck, ReleaseStatus, fedora_aside, short_version, stay_note};
+
+    #[test]
+    fn the_aside_counts_settings_and_packages() {
+        assert_eq!(fedora_aside(0, 0, 0), None);
+        assert_eq!(
+            fedora_aside(11, 0, 1).as_deref(),
+            Some("11 waiting, 1 for security")
+        );
+        assert_eq!(fedora_aside(0, 1, 0).as_deref(), Some("1 setting waiting"));
+        assert_eq!(fedora_aside(0, 2, 0).as_deref(), Some("2 settings waiting"));
+        assert_eq!(
+            fedora_aside(11, 2, 1).as_deref(),
+            Some("2 settings, 11 packages, 1 for security")
+        );
+    }
 
     #[test]
     fn a_version_drops_its_fedora_ending() {
