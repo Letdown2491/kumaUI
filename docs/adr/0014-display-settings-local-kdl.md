@@ -148,3 +148,7 @@ Going back to a shell older than this needs the two blocks taken out of `local.k
   session, and the page that would undo it lives on the display just switched
   off. A display that is off always keeps its row, since turning it on is
   always safe.
+
+## Note (2026-12-15)
+
+The store also holds one `workspace` block per workspace named from the bar (#165): its name and the output it opens on, in the order they were named. The parser reads those blocks like the rest and still refuses anything it does not know, so a version before 0.19.0 stops saving display settings until the blocks are removed.

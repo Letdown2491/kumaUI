@@ -5,8 +5,8 @@ use crate::keys::KeyTarget as _;
 use std::rc::Rc;
 
 use gpui::{
-    ClickEvent, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, SharedString, Task,
-    Window, div, prelude::*, px, rgb, svg,
+    App, ClickEvent, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, SharedString,
+    Task, Window, div, prelude::*, px, rgb, svg,
 };
 use kuma_platform::design;
 
@@ -39,6 +39,8 @@ pub struct WeatherPanelView {
     text: String,
     /// All of the text is selected (Ctrl+A): the next key replaces it.
     text_selected: bool,
+    /// What an input method is composing after the text (#210).
+    composing: Option<String>,
     search: Search,
 }
 
@@ -63,6 +65,7 @@ impl WeatherPanelView {
             changing: false,
             text: String::new(),
             text_selected: false,
+            composing: None,
             search: Search::Idle,
         }
     }
@@ -120,7 +123,7 @@ impl WeatherPanelView {
     }
 
     fn key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.changing && self.settings.read(cx).weather.resolved.is_some() {
+        if !self.typing(cx) {
             return;
         }
         // any key drops a selection; only typing::edit keeps or makes one
@@ -148,12 +151,20 @@ impl WeatherPanelView {
                     crate::typing::edit(&mut self.text, &mut text_selected, &event.keystroke, cx);
                 self.text_selected = text_selected;
                 if edited {
+                    // typed here, so gpui doesn't type it again through
+                    // the input method's handler
+                    cx.stop_propagation();
                     // what was found was for other text
                     self.search = Search::Idle;
                     cx.notify();
                 }
             }
         }
+    }
+
+    /// Whether the place field is showing, and so takes typing.
+    fn typing(&self, cx: &App) -> bool {
+        self.changing || self.settings.read(cx).weather.resolved.is_none()
     }
 
     fn search_field(&self, window: &Window, cx: &mut Context<Self>) -> gpui::Div {
@@ -182,16 +193,21 @@ impl WeatherPanelView {
                 this.focus.focus(window, cx);
                 cx.notify();
             }))
+            .relative()
+            .child(kuma_platform::ime::anchor(cx.entity(), self.focus.clone()))
             .child(
                 div()
                     .flex_none()
                     .whitespace_nowrap()
                     .child(crate::typing::text(self.text.clone(), self.text_selected)),
             )
+            .when_some(self.composing.clone(), |el, composing| {
+                el.child(crate::typing::composing(composing))
+            })
             .when(focused, |el| {
                 el.child(div().flex_none().w(px(1.)).h(px(18.)).bg(rgb(theme.accent)))
             })
-            .when(self.text.is_empty(), |el| {
+            .when(self.text.is_empty() && self.composing.is_none(), |el| {
                 el.child(
                     div()
                         .flex_none()
@@ -468,6 +484,32 @@ impl WeatherPanelView {
     }
 }
 
+impl kuma_platform::ime::ImeField for WeatherPanelView {
+    fn ime_state(&self, cx: &App) -> Option<kuma_platform::ime::ImeState> {
+        self.typing(cx).then(|| kuma_platform::ime::ImeState {
+            before: self.text.clone(),
+            after: String::new(),
+            composing: self.composing.clone(),
+        })
+    }
+
+    fn ime_edit(
+        &mut self,
+        edit: kuma_platform::ime::ImeEdit,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        if crate::typing::ime_edit(
+            &mut self.text,
+            &mut self.text_selected,
+            &mut self.composing,
+            edit,
+        ) {
+            self.search = Search::Idle;
+        }
+    }
+}
+
 impl Render for WeatherPanelView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let config = self.settings.read(cx).weather.clone();
@@ -600,6 +642,53 @@ mod tests {
                     panel.key(&event, window, cx);
                 }
                 check(panel);
+            });
+        });
+    }
+
+    /// The place field takes an input method only while it shows
+    /// (#210), and what it types starts a new search.
+    #[test]
+    fn the_place_field_takes_an_input_method_while_it_shows() {
+        use kuma_platform::ime::{ImeEdit, ImeField};
+        after(
+            &[],
+            |panel, cx| {
+                assert!(
+                    panel.ime_state(cx).is_none(),
+                    "the weather shows, not the field"
+                );
+                panel.set_changing(true, cx);
+                assert!(panel.ime_state(cx).is_some());
+                panel.search = Search::Found(vec![place("Springfield")]);
+            },
+            |_| {},
+        );
+        let mut app = gpui::TestApp::new();
+        let mut window = app.open_window(|window, cx| {
+            let settings = cx.new(|_| Settings::default());
+            let weather = cx.new(|_| WeatherState::default());
+            let geometry = crate::panel::PanelGeometry {
+                width: 300.,
+                height: 300.,
+                cove: 0.,
+            };
+            Host(cx.new(|cx| WeatherPanelView::new(weather, settings, window, cx, geometry)))
+        });
+        window.update(|host, window, cx| {
+            host.0.update(cx, |panel, cx| {
+                // no place yet: the field shows
+                assert!(panel.ime_state(cx).is_some());
+                panel.search = Search::Found(vec![place("Springfield")]);
+                panel.ime_edit(ImeEdit::Compose(Some("とう".into())), window, cx);
+                assert_eq!(panel.composing.as_deref(), Some("とう"));
+                panel.ime_edit(ImeEdit::Compose(None), window, cx);
+                panel.ime_edit(ImeEdit::Commit("東京".into()), window, cx);
+                assert_eq!(panel.text, "東京");
+                assert!(
+                    matches!(panel.search, Search::Idle),
+                    "a new search for new text"
+                );
             });
         });
     }

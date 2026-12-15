@@ -225,6 +225,8 @@ impl Browser {
                                 .px_1()
                                 .py_0p5()
                                 .text_color(theme::text())
+                                .relative()
+                                .children(self.ime_anchor(ime::ImeTarget::CompressName, cx))
                                 .children(input::field_children(
                                     &dialog.name,
                                     false,

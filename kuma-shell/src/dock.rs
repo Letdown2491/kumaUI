@@ -23,8 +23,8 @@ use crate::launcher::{
 };
 use crate::panel_kit as kit;
 use crate::scroll::{ScrollSteps, Swipe};
-use crate::session::{SessionState, SessionWindow};
-use crate::settings::{DockPosition, DockSize, Settings, pin_index};
+use crate::session::{SessionState, SessionWindow, Workspace};
+use crate::settings::{DockPosition, DockSize, Settings, WorkspacePick, pin_index};
 use crate::surfaces::display_key;
 
 /// Dock icons decode at twice the painted size for hidpi screens.
@@ -1161,6 +1161,8 @@ pub struct DockMenuContext {
     pub focused: Option<u64>,
     /// The pins on show when the menu opened.
     pub shown: Vec<String>,
+    /// The screen the menu is on, whose workspaces it lists.
+    pub output: Option<String>,
 }
 
 impl DockMenuContext {
@@ -1176,6 +1178,7 @@ impl DockMenuContext {
             windows: Vec::new(),
             focused: None,
             shown: Vec::new(),
+            output: None,
         }
     }
 }
@@ -1191,6 +1194,12 @@ enum MenuAct {
     Unpin,
     Close(Vec<u64>),
     DockSettings,
+    /// Show the workspaces the app can open on.
+    Workspaces,
+    /// Back from them.
+    Back,
+    /// Open the app there from now on, or wherever you are.
+    Pick(crate::app_workspaces::Choice),
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1198,29 +1207,103 @@ enum MenuItem {
     Divider,
     Row {
         label: String,
-        current: bool,
         act: MenuAct,
+        extras: kit::RowExtras,
     },
+    /// A line of small print.
+    Note(String),
+}
+
+/// A plain row.
+fn menu_row(label: &str, act: MenuAct) -> MenuItem {
+    full_row(label, act, false, None, None)
+}
+
+fn full_row(
+    label: &str,
+    act: MenuAct,
+    current: bool,
+    lead: Option<String>,
+    value: Option<String>,
+) -> MenuItem {
+    MenuItem::Row {
+        label: label.to_string(),
+        extras: kit::RowExtras {
+            back: act == MenuAct::Back,
+            lead,
+            value,
+            current,
+            ..Default::default()
+        },
+        act,
+    }
+}
+
+/// The workspaces an app can open on, after the way back.
+fn workspace_items(
+    label: &str,
+    pick: Option<&WorkspacePick>,
+    workspaces: &[&Workspace],
+    icon: impl Fn(&Workspace) -> Option<&'static str>,
+) -> Vec<MenuItem> {
+    let mut items = vec![full_row(
+        &format!("Open {label} on"),
+        MenuAct::Back,
+        false,
+        None,
+        None,
+    )];
+    let choices = crate::app_workspaces::choices(pick, workspaces, icon);
+    // the names line up when some workspaces wear an icon
+    let icon_room = choices.iter().any(|choice| choice.icon.is_some());
+    for (index, choice) in choices.into_iter().enumerate() {
+        let mut row = full_row(
+            &choice.label,
+            MenuAct::Pick(choice.clone()),
+            choice.current,
+            Some(choice.lead.clone()),
+            None,
+        );
+        if let MenuItem::Row { extras, .. } = &mut row {
+            extras.icon = choice.icon;
+            extras.icon_room = icon_room;
+        }
+        items.push(row);
+        // any workspace stands apart from the rest
+        if index == 0 {
+            items.push(MenuItem::Divider);
+        }
+    }
+    if crate::app_workspaces::note_needed(workspaces) {
+        items.push(MenuItem::Divider);
+        items.push(MenuItem::Note(crate::app_workspaces::NAME_TO_KEEP.into()));
+    }
+    items
 }
 
 /// A dock menu's rows: the open windows, what the app can open, then
 /// what changes the dock or closes windows. `windows` is each open
-/// window's ID and title.
-fn menu_items(context: &DockMenuContext, windows: &[(u64, String)]) -> Vec<MenuItem> {
-    let row = |label: &str, act| MenuItem::Row {
-        label: label.to_string(),
-        current: false,
-        act,
-    };
+/// window's ID and title. `workspace` is the workspace the app opens
+/// on, where the menu offers to choose one.
+fn menu_items(
+    context: &DockMenuContext,
+    windows: &[(u64, String)],
+    workspace: Option<String>,
+) -> Vec<MenuItem> {
+    let row = menu_row;
     if context.key == LAUNCHER_KEY {
         return vec![row("Dock settings", MenuAct::DockSettings)];
     }
     let open = windows
         .iter()
-        .map(|(id, title)| MenuItem::Row {
-            label: title.clone(),
-            current: context.focused == Some(*id),
-            act: MenuAct::Focus(*id),
+        .map(|(id, title)| {
+            full_row(
+                title,
+                MenuAct::Focus(*id),
+                context.focused == Some(*id),
+                None,
+                None,
+            )
         })
         .collect();
     let mut launch = Vec::new();
@@ -1234,6 +1317,15 @@ fn menu_items(context: &DockMenuContext, windows: &[(u64, String)]) -> Vec<MenuI
         }
     }
     let mut manage = Vec::new();
+    if let Some(workspace) = workspace {
+        manage.push(full_row(
+            "Open on workspace",
+            MenuAct::Workspaces,
+            false,
+            None,
+            Some(workspace),
+        ));
+    }
     if context.missing {
         manage.push(row("Remove from dock", MenuAct::Unpin));
     } else if context.pinned {
@@ -1263,8 +1355,6 @@ fn menu_items(context: &DockMenuContext, windows: &[(u64, String)]) -> Vec<MenuI
 const MENU_MIN_WIDTH: f32 = 180.;
 const MENU_MAX_WIDTH: f32 = 320.;
 const MENU_MAX_HEIGHT: f32 = 480.;
-/// The mark beside the window in use.
-const CURRENT_MARK: f32 = 8.;
 
 /// The right-click menu on a dock cell, beside the dock at the pointer.
 /// It fits its rows, and joins the dock where there is room.
@@ -1275,6 +1365,8 @@ pub struct DockMenuView {
     geometry: crate::panel::PanelGeometry,
     /// The measured height of the rows.
     height: f32,
+    /// Showing the workspaces the app can open on.
+    picking: bool,
 }
 
 impl DockMenuView {
@@ -1293,10 +1385,11 @@ impl DockMenuView {
             context,
             height: geometry.height,
             geometry,
+            picking: false,
         }
     }
 
-    fn act(&self, act: &MenuAct, cx: &mut App) {
+    fn act(&mut self, act: &MenuAct, cx: &mut Context<Self>) {
         let Some(context) = &self.context else {
             return;
         };
@@ -1333,6 +1426,17 @@ impl DockMenuView {
                 crate::panel::switch_panel(crate::panel::PanelKind::Settings, cx);
                 return;
             }
+            MenuAct::Workspaces | MenuAct::Back => {
+                self.picking = *act == MenuAct::Workspaces;
+                cx.notify();
+                return;
+            }
+            MenuAct::Pick(choice) => {
+                let Some(app) = &context.app else {
+                    return;
+                };
+                crate::app_workspaces::choose(&self.settings, &app.id, choice, cx);
+            }
             MenuAct::NewWindow | MenuAct::Shortcut(_) => {}
         }
         crate::panel::close_panels(cx);
@@ -1359,21 +1463,39 @@ impl Render for DockMenuView {
                 } else {
                     context.label.clone()
                 };
-                (title, menu_items(context, &windows))
+                let session = self.session.read(cx);
+                let workspaces =
+                    crate::app_workspaces::screen_workspaces(session, context.output.as_deref());
+                let pick = context
+                    .app
+                    .as_ref()
+                    .and_then(|app| self.settings.read(cx).app_workspace(&app.id));
+                if self.picking && context.app.is_some() {
+                    (
+                        String::new(),
+                        workspace_items(&context.label, pick, &workspaces, |workspace| {
+                            crate::app_workspaces::icon_of(self.settings.read(cx), workspace)
+                        }),
+                    )
+                } else {
+                    // only an app can be told where to open, and only
+                    // where there are workspaces
+                    let workspace = (context.app.is_some() && !workspaces.is_empty()).then(|| {
+                        pick.map(WorkspacePick::label)
+                            .unwrap_or_else(|| "Any".to_string())
+                    });
+                    (title, menu_items(context, &windows, workspace))
+                }
             }
             None => (String::new(), Vec::new()),
         };
 
-        // the widest line decides, and only window rows can have a mark
+        // the widest line decides; small print wraps
         let mut text = kit::text_width(&title, design::TEXT_SMALL, window);
         for item in &items {
-            if let MenuItem::Row { label, current, .. } = item {
-                let mark = if *current {
-                    CURRENT_MARK + design::SPACE_SM
-                } else {
-                    0.
-                };
-                text = text.max(kit::text_width(label, design::TEXT_BODY, window) + mark);
+            if let MenuItem::Row { label, extras, .. } = item {
+                text = text
+                    .max(kit::text_width(label, design::TEXT_BODY, window) + extras.width(window));
             }
         }
         let body = (text.ceil() + 2. * (design::SPACE_MD + kit::MENU_PADDING))
@@ -1387,27 +1509,18 @@ impl Render for DockMenuView {
             self.height + coves
         };
 
+        let theme = crate::theme::current();
         let rows: Vec<gpui::AnyElement> = items
             .into_iter()
             .enumerate()
             .map(|(index, item)| match item {
                 MenuItem::Divider => kit::menu_divider().into_any_element(),
-                MenuItem::Row {
-                    label,
-                    current,
-                    act,
-                } => kit::menu_row(format!("dock-menu-{index}"), label)
-                    .when(current, |el| {
-                        el.child(
-                            div()
-                                .flex_none()
-                                .size(px(CURRENT_MARK))
-                                .rounded_full()
-                                .bg(rgb(crate::theme::current().accent)),
-                        )
-                    })
-                    .on_click(cx.listener(move |this, _, _, cx| this.act(&act, cx)))
-                    .into_any_element(),
+                MenuItem::Note(note) => kit::menu_note(note).into_any_element(),
+                MenuItem::Row { label, act, extras } => {
+                    kit::menu_row_with(format!("dock-menu-{index}"), label, extras)
+                        .on_click(cx.listener(move |this, _, _, cx| this.act(&act, cx)))
+                        .into_any_element()
+                }
             })
             .collect();
         let content = div()
@@ -1418,16 +1531,18 @@ impl Render for DockMenuView {
             .max_h(px(MENU_MAX_HEIGHT))
             .overflow_y_scroll()
             .p(px(kit::MENU_PADDING))
-            .child(
-                div()
-                    .flex_none()
-                    .px(px(design::SPACE_MD))
-                    .py(px(design::SPACE_XS))
-                    .text_size(px(design::TEXT_SMALL))
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .truncate()
-                    .child(title),
-            )
+            .when(!title.is_empty(), |el| {
+                el.child(
+                    div()
+                        .flex_none()
+                        .px(px(design::SPACE_MD))
+                        .py(px(design::SPACE_XS))
+                        .text_size(px(design::TEXT_SMALL))
+                        .text_color(rgb(theme.text_dim))
+                        .truncate()
+                        .child(title),
+                )
+            })
             .children(rows);
         crate::panel::measured_chrome(self.geometry, content, |this| &mut this.height, window, cx)
     }
@@ -1660,6 +1775,7 @@ fn dock_icon(
                 windows: menu_windows.clone(),
                 focused: focused_window,
                 shown: this.settings.read(cx).dock.shown_pins(&this.apps),
+                output: Some(this.output.clone()),
             };
             let (x, y) = (f32::from(event.position().x), f32::from(event.position().y));
             // the menu hangs beside the dock at the cell; which axis it
@@ -1803,19 +1919,17 @@ mod tests {
             windows: vec![1, 2],
             focused: Some(2),
             shown: Vec::new(),
+            output: None,
         };
         let labels = |context: &DockMenuContext, windows: &[(u64, &str)]| -> Vec<String> {
             let windows: Vec<_> = windows.iter().map(|(id, t)| (*id, t.to_string())).collect();
-            menu_items(context, &windows)
+            menu_items(context, &windows, None)
                 .into_iter()
                 .map(|item| match item {
                     MenuItem::Divider => "-".to_string(),
-                    MenuItem::Row {
-                        label,
-                        current: true,
-                        ..
-                    } => format!("*{label}"),
+                    MenuItem::Row { label, extras, .. } if extras.current => format!("*{label}"),
                     MenuItem::Row { label, .. } => label,
+                    MenuItem::Note(note) => note,
                 })
                 .collect()
         };
@@ -1860,6 +1974,89 @@ mod tests {
             ..context
         };
         assert_eq!(labels(&missing, &[]), ["Remove from dock"]);
+    }
+
+    #[test]
+    fn the_menu_chooses_the_workspace_an_app_opens_on() {
+        let context = DockMenuContext {
+            key: "web".into(),
+            label: "Web".into(),
+            pinned: true,
+            missing: false,
+            can_pin: true,
+            app: Some(app("/x/web.desktop", "Web", "web")),
+            windows: Vec::new(),
+            focused: None,
+            shown: Vec::new(),
+            output: None,
+        };
+        let items = menu_items(&context, &[], Some("Any".into()));
+        assert!(items.contains(&full_row(
+            "Open on workspace",
+            MenuAct::Workspaces,
+            false,
+            None,
+            Some("Any".into())
+        )));
+
+        let workspace = |id, idx, name: Option<&str>| Workspace {
+            id,
+            idx,
+            name: name.map(str::to_string),
+            ..Workspace::default()
+        };
+        let mail = workspace(10, 1, Some("Mail"));
+        let third = workspace(11, 3, None);
+        let rows = |pick: Option<&WorkspacePick>| -> Vec<String> {
+            workspace_items("Web", pick, &[&mail, &third], |_| None)
+                .into_iter()
+                .map(|item| match item {
+                    MenuItem::Divider => "-".into(),
+                    MenuItem::Note(_) => "note".into(),
+                    MenuItem::Row { label, extras, .. } => {
+                        format!("{}{label}", if extras.current { "*" } else { "" })
+                    }
+                })
+                .collect()
+        };
+        assert_eq!(
+            rows(None),
+            [
+                "Open Web on",
+                "*Any workspace",
+                "-",
+                "Mail",
+                "Workspace 3",
+                "-",
+                "note"
+            ]
+        );
+        assert_eq!(
+            rows(Some(&WorkspacePick::Number(3))),
+            [
+                "Open Web on",
+                "Any workspace",
+                "-",
+                "Mail",
+                "*Workspace 3",
+                "-",
+                "note"
+            ]
+        );
+        // a name on no screen here still shows what is chosen
+        assert_eq!(
+            rows(Some(&WorkspacePick::Name("Music".into()))),
+            [
+                "Open Web on",
+                "Any workspace",
+                "-",
+                "Mail",
+                "Workspace 3",
+                "*Music",
+                "-",
+                "note"
+            ]
+        );
     }
 
     #[test]

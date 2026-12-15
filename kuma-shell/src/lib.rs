@@ -1,4 +1,5 @@
 pub mod app_watch;
+pub mod app_workspaces;
 pub mod audio_devices;
 pub mod audio_events;
 pub mod auth_ui;
@@ -81,6 +82,8 @@ pub mod weather;
 pub mod weather_panel;
 pub mod widgets;
 pub mod wifi_panel;
+pub mod workspace_icons;
+pub mod workspace_name;
 
 /// The version line every surface carries: the crate version plus the
 /// commit build.sh stamped in (unstamped builds read unknown), so a

@@ -278,9 +278,10 @@ impl NostrState {
     /// keeping the last-known answer on failure.
     pub fn refresh_all(&mut self, cx: &mut Context<Self>) {
         for field in Field::ALL {
-            let fetch = fetch_cli(field);
+            // the CLI runs off the UI thread: a slow or hung daemon
+            // must not stall the shell's frames
             cx.spawn(async move |this, cx| {
-                if let Some(doc) = cx.background_spawn(async move { fetch }).await {
+                if let Some(doc) = cx.background_spawn(async move { fetch_cli(field) }).await {
                     let _ = this.update(cx, |this, cx| {
                         this.apply(field, doc);
                         // an answer in the panel settles the bell now,
@@ -495,11 +496,16 @@ pub const WIDGET_LABEL: &str = "Nostr Signer";
 
 // ── display vocabulary ───────────────────────────────────────────────
 
-/// The pubkey's shortened form: the stranger's name of last resort.
+/// The pubkey's shortened form, its start and its end, as people
+/// compare keys: `npub1abc…wxyz`. The stranger's name of last resort.
 pub fn short(pubkey: &str) -> String {
-    let mut cut = pubkey.chars().take(12).collect::<String>();
-    cut.push('…');
-    cut
+    let chars: Vec<char> = pubkey.chars().collect();
+    if chars.len() <= 12 {
+        return pubkey.to_string();
+    }
+    let head: String = chars[..8].iter().collect();
+    let tail: String = chars[chars.len() - 4..].iter().collect();
+    format!("{head}…{tail}")
 }
 
 /// The display name, the daemon's claim order: the name the client
@@ -526,7 +532,7 @@ pub fn display_name(app: &PairedApp) -> String {
     short(&app.pubkey)
 }
 
-fn host_of(url: &str) -> Option<String> {
+pub fn host_of(url: &str) -> Option<String> {
     let after_scheme = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
     let host = after_scheme
         .split(['/', ':', '?', '#'])
@@ -583,6 +589,15 @@ pub fn avatar_url_allowed(url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_key_shows_its_start_and_its_end() {
+        assert_eq!(
+            short("npub1qqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqqx2f8"),
+            "npub1qqq…x2f8"
+        );
+        assert_eq!(short("npub1short"), "npub1short");
+    }
 
     #[test]
     fn prompts_envelope_parses_with_the_contract_fields() {

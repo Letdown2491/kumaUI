@@ -87,6 +87,8 @@ pub(super) enum MenuAction {
     Reconnect(PathBuf),
     /// Open the accent (highlight color) picker.
     AccentPicker,
+    /// Format a removable drive, by its udisks2 block object (#192).
+    Format(String),
 }
 
 impl Browser {
@@ -281,6 +283,7 @@ impl Browser {
             MenuAction::Forget => self.forget_recent(cx),
             MenuAction::Unmount(path, kind) => self.unmount(path, kind, cx),
             MenuAction::Reconnect(path) => self.reconnect_place(path, cx),
+            MenuAction::Format(object) => self.open_format(object, cx),
             MenuAction::BrowseSnapshot(id) => {
                 // the live folder the menu was opened over: the live
                 // view carries it as the dir, a snapshot view as the

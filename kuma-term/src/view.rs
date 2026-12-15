@@ -356,6 +356,12 @@ pub struct TerminalView {
     /// mirrored from the window each render; the blink task stays quiet
     /// while the window cannot see the cursor
     window_active: bool,
+    /// What an input method is composing (#210): drawn at the cursor,
+    /// or after the search bar's query, until it is typed.
+    composing: Option<String>,
+    /// The cursor's last cell, row and column: the input method's
+    /// candidates open there, even while a program hides the cursor.
+    ime_spot: (usize, usize),
     /// niri's own answer to "am I tiled": true while the IPC reports
     /// every window of this process inside the tiling layout. The
     /// xdg tiled states never carry it (on niri they are a CSD hint,
@@ -517,6 +523,8 @@ impl TerminalView {
             last_input: Instant::now(),
             cursor_blinking: false,
             window_active: false,
+            composing: None,
+            ime_spot: (0, 0),
             niri_tiled,
             _palette_tick: palette_tick,
             _niri_tick: niri_tick,
@@ -1301,6 +1309,9 @@ impl TerminalView {
         // the raw names, for chord debugging: RUST_LOG=debug names
         // exactly what the platform handed the view
         log::debug!("key: {:?} modifiers {:?}", k.key, k.modifiers);
+        // every key ends here: past the view, gpui would type it again
+        // through the input method's handler (#210)
+        cx.stop_propagation();
 
         // a pending close eats the keyboard until answered: Enter or y
         // closes, Escape or n keeps it open, anything else is swallowed
@@ -2348,6 +2359,79 @@ fn clipboard_preview(text: &str) -> String {
     }
 }
 
+/// Where an input method types (#210).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ImeTarget {
+    /// The search bar's query.
+    Search,
+    /// The shell: what it types is sent as typing is.
+    Shell,
+}
+
+impl TerminalView {
+    /// None while a question waits for its y or n: those keys answer
+    /// it, and nothing is typed.
+    fn ime_target(&self) -> Option<ImeTarget> {
+        if self.close_ask.is_some() || self.clipboard_ask.is_some() {
+            return None;
+        }
+        Some(if self.active().search.is_some() {
+            ImeTarget::Search
+        } else {
+            ImeTarget::Shell
+        })
+    }
+}
+
+impl kuma_platform::ime::ImeField for TerminalView {
+    fn ime_state(&self, _cx: &App) -> Option<kuma_platform::ime::ImeState> {
+        let before = match self.ime_target()? {
+            ImeTarget::Search => self.active().search.as_ref()?.query.clone(),
+            // the shell's line is the shell's: the input method sees
+            // only what it composes
+            ImeTarget::Shell => String::new(),
+        };
+        Some(kuma_platform::ime::ImeState {
+            before,
+            after: String::new(),
+            composing: self.composing.clone(),
+        })
+    }
+
+    fn ime_edit(
+        &mut self,
+        edit: kuma_platform::ime::ImeEdit,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(target) = self.ime_target() else {
+            return;
+        };
+        let text = match edit {
+            kuma_platform::ime::ImeEdit::Compose(next) => {
+                self.composing = next;
+                return;
+            }
+            kuma_platform::ime::ImeEdit::Commit(text) => text,
+        };
+        match target {
+            ImeTarget::Search => {
+                if let Some(search) = self.active_mut().search.as_mut() {
+                    search.query.push_str(&text);
+                    self.query_edited(cx);
+                }
+            }
+            ImeTarget::Shell => {
+                // what typing does in on_key
+                self.active_mut().engine.clear_selection();
+                self.blink_visible = true;
+                self.last_input = Instant::now();
+                self.active().engine.input(text.into_bytes());
+            }
+        }
+    }
+}
+
 impl Render for TerminalView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // the window is named after its active tab, so the dock's
@@ -2407,6 +2491,9 @@ impl Render for TerminalView {
         let snapshot = self.active_mut().engine.snapshot(cursor_visible);
 
         // a fresh blinking style starts lit, not mid-off
+        if let Some(spot) = &snapshot.cursor {
+            self.ime_spot = (spot.row, spot.col);
+        }
         let blinking_now = snapshot.cursor.as_ref().is_some_and(|spot| spot.blinking);
         if blinking_now && !self.cursor_blinking {
             self.blink_visible = true;
@@ -2552,10 +2639,37 @@ impl Render for TerminalView {
         let bar = self.active().search.as_ref().map(|search| {
             search_bar(
                 search,
+                self.composing.as_deref(),
                 &self.theme,
                 px(self.font_size_px),
                 &self.font.family,
+                kuma_platform::ime::anchor(cx.entity(), self.focus.clone()),
             )
+        });
+        // the shell's input method: its candidates open at the cursor,
+        // and what it composes covers the cells there until it is typed
+        let ime_shell = (self.ime_target() == Some(ImeTarget::Shell)).then(|| {
+            let (row, col) = self.ime_spot;
+            let mut bg = hsla_of(self.theme.background);
+            bg.a = 1.0;
+            div()
+                .absolute()
+                .left(px(col as f32 * self.cell_w))
+                .top(px(row as f32 * self.cell_h))
+                .min_w(px(self.cell_w))
+                .h(px(self.cell_h))
+                .font_family(self.font.family.clone())
+                .text_size(px(self.font_size_px))
+                .text_color(hsla_of(self.theme.foreground))
+                .child(kuma_platform::ime::anchor(cx.entity(), self.focus.clone()))
+                .children(self.composing.clone().map(|composing| {
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .bg(bg)
+                        .underline()
+                        .child(composing)
+                }))
         });
 
         // the tab bar: one label per session, the focused one lit.
@@ -2694,12 +2808,18 @@ impl Render for TerminalView {
                     )
                     .children(tab_bar)
                     .child(
-                        canvas(
-                            |_, _, _| (),
-                            move |bounds, _, window, cx| grid.paint(bounds, window, cx),
-                        )
-                        .w(px(grid_w))
-                        .h(px(grid_h)),
+                        div()
+                            .relative()
+                            .w(px(grid_w))
+                            .h(px(grid_h))
+                            .child(
+                                canvas(
+                                    |_, _, _| (),
+                                    move |bounds, _, window, cx| grid.paint(bounds, window, cx),
+                                )
+                                .size_full(),
+                            )
+                            .children(ime_shell),
                     )
                     .when_some(self.close_ask.as_ref(), |root, ask| {
                         root.child(close_prompt(ask, &self.theme, cx))
@@ -3376,9 +3496,11 @@ fn search_view_spans(
 /// inline, no per-frame DFA build.
 fn search_bar(
     search: &SearchState,
+    composing: Option<&str>,
     theme: &Theme,
     font_size: Pixels,
     family: &gpui::SharedString,
+    ime_anchor: impl IntoElement,
 ) -> gpui::AnyElement {
     let status = if search.query.is_empty() {
         "type to search".to_string()
@@ -3416,7 +3538,14 @@ fn search_bar(
         .font_family(family.clone())
         .text_size(font_size)
         .text_color(hsla_of(theme.foreground))
-        .child(format!("{}\u{258e}", search.query))
+        .child(ime_anchor)
+        .child(
+            div()
+                .flex()
+                .child(search.query.clone())
+                .children(composing.map(|composing| div().underline().child(composing.to_string())))
+                .child("\u{258e}"),
+        )
         .child(div().text_color(badge_color).child(badge_text))
         .child(div().text_color(dim).child(status))
         .into_any_element()
@@ -4581,6 +4710,81 @@ mod tests {
         };
         assert_eq!(hash_row(&mk(true)), hash_row(&mk(true)));
         assert_ne!(hash_row(&mk(true)), hash_row(&mk(false)));
+    }
+
+    /// Typing through an input method (#210): what it types reaches the
+    /// shell, or the search bar while that is open, and a plain key
+    /// still types once though the window has the input method's handler.
+    #[test]
+    fn an_input_method_types_into_the_shell_and_the_search() {
+        use kuma_platform::ime::{ImeEdit, ImeField};
+        if std::env::var("KUMA_TERM_SKIP_PTY_TEST").is_ok() {
+            return;
+        }
+        let _env = crate::PTY_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        unsafe { std::env::set_var("KUMA_TERM_COMMAND", "sleep 300") };
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(|window, cx| TerminalView::new(None, window, cx));
+        drop(_env);
+        window.update(|view, window, cx| view.focus.focus(window, cx));
+        app.run_until_parked();
+
+        window.update(|view, window, cx| {
+            assert_eq!(view.ime_target(), Some(ImeTarget::Shell));
+            view.ime_edit(ImeEdit::Compose(Some("にほん".into())), window, cx);
+            assert_eq!(view.composing.as_deref(), Some("にほん"));
+            view.ime_edit(ImeEdit::Compose(None), window, cx);
+            view.ime_edit(ImeEdit::Commit("日本".into()), window, cx);
+        });
+        // the tty echoes it: a pty round-trip is real time
+        let mut landed = false;
+        for _ in 0..100 {
+            landed = window.update(|view, _, _| {
+                view.active_mut()
+                    .engine
+                    .snapshot(false)
+                    .rows
+                    .iter()
+                    .any(|r| {
+                        r.cells
+                            .iter()
+                            .map(|c| c.c)
+                            .collect::<String>()
+                            .contains('日')
+                    })
+            });
+            if landed {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(50));
+            app.run_until_parked();
+        }
+        assert!(
+            landed,
+            "what the input method typed never reached the shell"
+        );
+
+        window.update(|view, window, cx| {
+            view.toggle_search(cx);
+            view.focus.focus(window, cx);
+        });
+        app.run_until_parked();
+        window.simulate_keystroke("q");
+        window.update(|view, window, cx| {
+            assert_eq!(view.ime_target(), Some(ImeTarget::Search));
+            assert_eq!(
+                view.active().search.as_ref().unwrap().query,
+                "q",
+                "a key types once"
+            );
+            view.ime_edit(ImeEdit::Commit("本".into()), window, cx);
+            assert_eq!(view.active().search.as_ref().unwrap().query, "q本");
+        });
     }
 
     /// A full-window view test: the search bar's ctrl+enter toggle and

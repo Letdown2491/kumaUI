@@ -115,6 +115,11 @@ impl Browser {
             return;
         }
 
+        // the format dialog owns the keyboard while it is up
+        if self.format_key(&keystroke, cx) {
+            return;
+        }
+
         if self.connect.is_some() {
             let mut dialog = self.connect.take().unwrap();
             let at_prompt = dialog.session.is_some() && dialog.prompt.is_some();

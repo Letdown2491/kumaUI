@@ -273,6 +273,8 @@ pub(crate) struct MonitorView {
     /// The table's filter: plain typing lands here, escape clears,
     /// an empty string is no filter at all.
     filter: String,
+    /// What an input method is composing after the filter (#210).
+    composing: Option<String>,
     /// The row the user last copied: its name and when, so the
     /// footer can confirm the copy for a couple of seconds.
     copied_flash: Option<(String, Instant)>,
@@ -396,6 +398,7 @@ impl MonitorView {
             palette_beat: kuma_platform::palette::Beat::new(),
             scroll: UniformListScrollHandle::new(),
             filter: saved.filter,
+            composing: None,
             copied_flash: None,
             cursor: None,
             drives: Vec::new(),
@@ -1068,6 +1071,31 @@ impl MonitorView {
     }
 }
 
+impl kuma_platform::ime::ImeField for MonitorView {
+    fn ime_state(&self, _cx: &App) -> Option<kuma_platform::ime::ImeState> {
+        Some(kuma_platform::ime::ImeState {
+            before: self.filter.clone(),
+            after: String::new(),
+            composing: self.composing.clone(),
+        })
+    }
+
+    fn ime_edit(
+        &mut self,
+        edit: kuma_platform::ime::ImeEdit,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match edit {
+            kuma_platform::ime::ImeEdit::Compose(next) => self.composing = next,
+            kuma_platform::ime::ImeEdit::Commit(text) => {
+                self.filter.push_str(&text);
+                self.save_soon(cx);
+            }
+        }
+    }
+}
+
 impl Render for MonitorView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // background alpha: the focused window shows the most
@@ -1112,6 +1140,9 @@ impl Render for MonitorView {
                             cx.notify();
                         }
                     }
+                    // the key only unwinds the arm: gpui would type it
+                    // into the filter through the input method's handler
+                    cx.stop_propagation();
                     return;
                 }
                 match event.keystroke.key.as_str() {
@@ -1138,6 +1169,9 @@ impl Render for MonitorView {
                     _ => {}
                 }
                 if this.filter_key(&event.keystroke) {
+                    // typed here, so gpui doesn't type it again through
+                    // the input method's handler
+                    cx.stop_propagation();
                     this.save_soon(cx);
                     cx.notify();
                 }
@@ -2240,14 +2274,31 @@ impl MonitorView {
             });
         // while a filter is active it lives in the name header:
         // state that must never be invisible, at zero layout cost
-        let cell = if col == Col::Name && !self.filter.is_empty() {
+        let composing = self.composing.as_deref().unwrap_or("");
+        let cell = if col == Col::Name && !(self.filter.is_empty() && composing.is_empty()) {
             cell.flex().items_center().child(
                 div()
+                    .flex()
                     .flex_1()
                     .truncate()
                     .text_color(theme::text_dim())
-                    .child(format!(" \u{b7} \"{}\" (esc clears)", self.filter)),
+                    .child(format!(" \u{b7} \"{}", self.filter))
+                    .child(
+                        div()
+                            .underline()
+                            .text_color(theme::text())
+                            .child(composing.to_string()),
+                    )
+                    .child("\" (esc clears)"),
             )
+        } else {
+            cell
+        };
+        // typing filters the table, so an input method's candidates open
+        // by the name header, where the filter shows
+        let cell = if col == Col::Name {
+            cell.relative()
+                .child(kuma_platform::ime::anchor(cx.entity(), self.focus.clone()))
         } else {
             cell
         };
@@ -3917,6 +3968,38 @@ mod tests {
             assert!(view.filter_key(&k("escape", None)));
             assert_eq!(view.filter, "");
             assert!(!view.filter_key(&k("escape", None)));
+        });
+    }
+
+    /// Typing reaches the filter once, though the window also has the
+    /// input method's handler, and what an input method composes waits
+    /// beside the filter until it is typed (#210).
+    #[test]
+    fn the_filter_takes_a_key_once_and_what_an_input_method_types() {
+        use kuma_platform::ime::{ImeEdit, ImeField};
+        use std::sync::Arc;
+
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(MonitorView::new);
+        app.run_until_parked();
+        window.update(|view, window, cx| {
+            view.state_path = None;
+            view.filter.clear();
+            view.focus.focus(window, cx);
+        });
+        app.run_until_parked();
+        window.simulate_keystroke("z");
+        window.update(|view, window, cx| {
+            assert_eq!(view.filter, "z", "a plain key types once");
+            view.ime_edit(ImeEdit::Compose(Some("せ".into())), window, cx);
+            assert_eq!(view.filter, "z");
+            view.ime_edit(ImeEdit::Compose(None), window, cx);
+            view.ime_edit(ImeEdit::Commit("全".into()), window, cx);
+            assert_eq!(view.filter, "z全");
+            assert_eq!(view.composing, None);
         });
     }
 

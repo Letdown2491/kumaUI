@@ -11,6 +11,7 @@ mod icons;
 mod input;
 mod snapshots;
 mod theme;
+mod udisks;
 mod video;
 mod videopane;
 mod viewer;

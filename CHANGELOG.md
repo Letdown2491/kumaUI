@@ -6,6 +6,23 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Added
+
+- Kuma Updates lists settings that only an update can add, such as the language or typing support you chose when installing kumaOS, with an Update button for them. It used to say everything was current, so only `kuma doctor` told you. This needs kumaOS 45.16.0 or later.
+- Koguma can format a USB drive or memory card as exFAT, FAT32, NTFS, or ext4, with a name and an optional password. Use Format… in the drive's menu in the sidebar. Drives that aren't mounted now show there too, dimmed: a click opens one, and a blank card or one Fedora can't read offers a format.
+- An app can open on a workspace of your choice. Choose it from Open on workspace in the app's menu in the dock or the launcher. Its windows go there however it is opened, and opening it from the dock or launcher takes you along. A named workspace is kept by its name, so name the ones you use for this.
+- On niri, right-click a workspace on the bar to name it, rename it, or remove its name, and to give it an icon from a short list. Names are kept in niri's `local.kdl`, so they last after you log out, and the icon goes with the name. The workspaces widget can now show icons and names, only icons, or only names: choose on the Widgets page. With icons and names, a workspace can also show only its icon. The dock's and launcher's workspace lists show the icons too. Going back to an older version means taking the `workspace` blocks out of that file by hand, or display settings stop being saved.
+- You can type Chinese, Japanese, Korean and other languages through Fcitx 5 in the launcher, the weather panel's place search, Koguma, Higuma and Kamuy's filter. What you are putting together shows underlined where you type, and the input method's choices open beside it. Password fields leave the input method off.
+
+### Changed
+
+- The Nostr Signer panel is redesigned. Three tabs replace the five icons: Requests (with what happened before underneath), Apps (where you pair one), and Your key. The header shows whose key it is, as its start and end, and one button that says whether it is unlocked and locks or unlocks it. Requests say what the app wants in words, such as "wants to post a note", and an app's trust level reads as what it may do without asking. Revoke and Delete are now Block and Forget. When the key is locked, or there is none yet, that is all the panel shows.
+
+### Fixed
+
+- The shell no longer stalls while the Nostr Signer panel is open. The panel checked with the signer every few seconds on the shell's main thread, so a slow signer could freeze the bar and every panel.
+- Panels that open under a bar widget, such as CPU or a tray menu, stay under the bar when it doesn't fill the screen. Near either end of a short bar they used to hang past it.
+
 ## v0.18.0 (2026-12-13)
 
 kuma-shell 0.18.0

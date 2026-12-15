@@ -270,6 +270,10 @@ impl Browser {
             return false;
         }
         self.places_refresh = Instant::now();
+        let drives = crate::udisks::drives();
+        let drives_changed = drives != self.drives;
+        self.drives = drives;
+        self.forget_gone_format();
         let next = self.ordered_places();
         let changed = next.len() != self.places.len()
             || next.iter().zip(&self.places).any(|(a, b)| {
@@ -282,7 +286,7 @@ impl Browser {
         if changed {
             self.places = next;
         }
-        changed
+        changed || drives_changed
     }
 
     /// Check the trash folders again, and report whether the answer
@@ -382,6 +386,8 @@ impl Browser {
     }
 
     pub(super) fn refresh_places_now(&mut self) {
+        crate::udisks::refresh_now();
+        self.drives = crate::udisks::drives();
         self.places = self.ordered_places();
         self.places_refresh = Instant::now();
     }
@@ -490,16 +496,25 @@ impl Browser {
                             ],
                         );
                     } else if let Some(kind) = mount_kind {
+                        let mut items = vec![MenuItem::new(
+                            match kind {
+                                MountKind::Network => "Disconnect",
+                                MountKind::Removable => "Eject",
+                            },
+                            MenuAction::Unmount(unmount_path.clone(), kind),
+                        )];
+                        // a drive udisks2 lists as removable can be
+                        // formatted (#192)
+                        if let Some(drive) = this.drive_for_mount(&unmount_path) {
+                            items.push(MenuItem::new(
+                                "Format…",
+                                MenuAction::Format(drive.object.clone()),
+                            ));
+                        }
                         this.open_menu(
                             f32::from(event.position.x),
                             f32::from(event.position.y),
-                            vec![MenuItem::new(
-                                match kind {
-                                    MountKind::Network => "Disconnect",
-                                    MountKind::Removable => "Eject",
-                                },
-                                MenuAction::Unmount(unmount_path.clone(), kind),
-                            )],
+                            items,
                         );
                     } else if bookmarked {
                         this.open_menu(

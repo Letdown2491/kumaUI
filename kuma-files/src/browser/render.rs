@@ -245,6 +245,11 @@ impl Render for Browser {
                 PlaceSection::Removable => removable_items.push(row),
             }
         }
+        // drives that aren't mounted, dimmed: a click mounts one Fedora
+        // can read, and offers a format for one it can't (#192)
+        for drive in self.drives.iter().filter(|d| d.mounts.is_empty()) {
+            removable_items.push(self.drive_row(drive, cx).into_any_element());
+        }
 
         let in_trash = self.tab().source == Source::Trash;
         let in_recent = self.tab().source == Source::Recent;
@@ -509,6 +514,17 @@ impl Render for Browser {
                     .min_h_0()
                     .flex()
                     .track_focus(&self.focus)
+                    // typing filters the listing before the search banner
+                    // shows: the input method's candidates open at the top
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .w_full()
+                            .h(px(28.))
+                            .children(self.ime_anchor(ime::ImeTarget::Filter, cx)),
+                    )
                     .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                         let keystroke = &event.keystroke;
                         // Shift+F10 / the Menu key: context menu at the
@@ -537,6 +553,9 @@ impl Render for Browser {
                             return;
                         }
                         this.handle_key(event, cx);
+                        // Koguma's keys end here: gpui would type a key
+                        // again through the input method's handler
+                        cx.stop_propagation();
                     }))
                     .bg(theme::bg())
                     .text_color(theme::text())
@@ -734,6 +753,8 @@ impl Render for Browser {
                                             .rounded_sm()
                                             .px_1()
                                             .text_color(theme::text())
+                                            .relative()
+                                            .children(self.ime_anchor(ime::ImeTarget::Path, cx))
                                             .children(input::field_children(
                                                 &self.path_field,
                                                 false,
@@ -876,88 +897,102 @@ impl Render for Browser {
                                             ),
                                     ),
                             )
-                            .children((!self.filter.is_empty()).then(|| {
-                                // the search banner: only while a filter is
-                                // live, so the odd two-line rows below it
-                                // explain themselves
-                                let visible = self.visible_indices();
-                                let entries = &self.tab().entries;
-                                let here = visible
-                                    .iter()
-                                    .filter(|&&ix| entries[ix].rel.is_none())
-                                    .count();
-                                let deep = entries.iter().filter(|e| e.rel.is_some()).count();
-                                let dir_label = self
-                                    .tab()
-                                    .current_dir()
-                                    .and_then(|d| {
-                                        d.file_name().map(|n| n.to_string_lossy().into_owned())
-                                    })
-                                    .unwrap_or_default();
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .px_3()
-                                    .py_1()
-                                    .border_b_1()
-                                    .border_color(theme::border())
-                                    .bg(theme::row())
-                                    .text_size(px(12.))
-                                    .text_color(theme::text_dim())
-                                    .child(div().child("Search"))
-                                    .child(
-                                        div()
-                                            .text_color(theme::text())
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .child(self.filter.clone()),
-                                    )
-                                    .child(div().truncate().child(format!(
-                                        "· {here} here, {deep} in subfolders of {dir_label}"
-                                    )))
-                                    .children(self.searching.then(|| {
-                                        div().child(if self.content_search {
-                                            "searching file contents…"
-                                        } else {
-                                            "searching subfolders…"
-                                        })
-                                    }))
-                                    .child(div().flex_1())
-                                    .child(
-                                        div()
-                                            .id("search-content-toggle")
-                                            .px_1()
-                                            .cursor_pointer()
-                                            .text_color(if self.content_search {
-                                                theme::accent()
-                                            } else {
-                                                theme::text_dim()
+                            .children(
+                                (!self.filter.is_empty() || self.filter_composing.is_some()).then(
+                                    || {
+                                        // the search banner: only while a filter is
+                                        // live, so the odd two-line rows below it
+                                        // explain themselves
+                                        let visible = self.visible_indices();
+                                        let entries = &self.tab().entries;
+                                        let here = visible
+                                            .iter()
+                                            .filter(|&&ix| entries[ix].rel.is_none())
+                                            .count();
+                                        let deep =
+                                            entries.iter().filter(|e| e.rel.is_some()).count();
+                                        let dir_label = self
+                                            .tab()
+                                            .current_dir()
+                                            .and_then(|d| {
+                                                d.file_name()
+                                                    .map(|n| n.to_string_lossy().into_owned())
                                             })
-                                            .hover(|this| this.text_color(theme::text()))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.content_search = !this.content_search;
-                                                this.filter_changed(cx);
-                                            }))
-                                            .child(if self.content_search {
-                                                "names + contents"
-                                            } else {
-                                                "names only"
-                                            }),
-                                    )
-                                    .child(div().child("Esc clears"))
-                                    .child(
+                                            .unwrap_or_default();
                                         div()
-                                            .id("search-clear")
-                                            .px_1()
-                                            .cursor_pointer()
-                                            .hover(|this| this.text_color(theme::text()))
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.filter.clear();
-                                                this.filter_changed(cx);
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .px_3()
+                                            .py_1()
+                                            .border_b_1()
+                                            .border_color(theme::border())
+                                            .bg(theme::row())
+                                            .text_size(px(12.))
+                                            .text_color(theme::text_dim())
+                                            .relative()
+                                            .children(self.ime_anchor(ime::ImeTarget::Filter, cx))
+                                            .child(div().child("Search"))
+                                            .child(
+                                                div()
+                                                    .text_color(theme::text())
+                                                    .flex()
+                                                    .font_weight(FontWeight::MEDIUM)
+                                                    .child(self.filter.clone())
+                                                    .children(self.filter_composing.clone().map(
+                                                        |composing| {
+                                                            div().underline().child(composing)
+                                                        },
+                                                    )),
+                                            )
+                                            .child(div().truncate().child(format!(
+                                                "· {here} here, {deep} in subfolders of {dir_label}"
+                                            )))
+                                            .children(self.searching.then(|| {
+                                                div().child(if self.content_search {
+                                                    "searching file contents…"
+                                                } else {
+                                                    "searching subfolders…"
+                                                })
                                             }))
-                                            .child("×"),
-                                    )
-                            }))
+                                            .child(div().flex_1())
+                                            .child(
+                                                div()
+                                                    .id("search-content-toggle")
+                                                    .px_1()
+                                                    .cursor_pointer()
+                                                    .text_color(if self.content_search {
+                                                        theme::accent()
+                                                    } else {
+                                                        theme::text_dim()
+                                                    })
+                                                    .hover(|this| this.text_color(theme::text()))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.content_search = !this.content_search;
+                                                        this.filter_changed(cx);
+                                                    }))
+                                                    .child(if self.content_search {
+                                                        "names + contents"
+                                                    } else {
+                                                        "names only"
+                                                    }),
+                                            )
+                                            .child(div().child("Esc clears"))
+                                            .child(
+                                                div()
+                                                    .id("search-clear")
+                                                    .px_1()
+                                                    .cursor_pointer()
+                                                    .hover(|this| this.text_color(theme::text()))
+                                                    .on_click(cx.listener(|this, _, _, cx| {
+                                                        this.filter.clear();
+                                                        this.filter_changed(cx);
+                                                    }))
+                                                    .child("×"),
+                                            )
+                                    },
+                                ),
+                            )
                             .children(self.filter_row(cx))
                             .children(self.snapshot_banner(cx))
                             // the listing, with the side details pane beside it:
@@ -1298,6 +1333,7 @@ impl Render for Browser {
                     // does not lift an element above later siblings
                     .children(self.conflict_overlay(cx))
                     .children(self.compress_overlay(cx))
+                    .children(self.format_overlay(cx))
                     .children(self.connect_overlay(cx))
                     .children(self.quicklook_overlay(window, cx))
                     .children(self.accent_overlay(cx))
@@ -1667,6 +1703,8 @@ impl Browser {
                 .border_color(theme::accent())
                 .rounded_sm()
                 .px_1()
+                .relative()
+                .children(self.ime_anchor(ime::ImeTarget::Rename, cx))
                 .children(input::field_children(&tab.rename_field, false, true, ""))
         } else if let Some(rel) = &entry.rel {
             // recursive-search hit: name plus where it lives
@@ -1790,7 +1828,7 @@ impl Browser {
         let rename_box = renaming.then(|| {
             let tab = self.tab();
             let (before, selected, after) = input::spans(&tab.rename_field, false);
-            (before, selected, after)
+            (before, selected, tab.rename_field.composing.clone(), after)
         });
 
         // thumbnails only for local image files: trash entries point at
@@ -1956,60 +1994,71 @@ impl Browser {
                     .justify_center()
                     .child(preview),
             )
-            .child(if let Some((before, selected, after)) = rename_box {
-                // the rename edit box, same as the list row's
-                div()
-                    .id("rename-box")
-                    .debug_selector(|| "rename-box".into())
-                    .w_full()
-                    .flex()
-                    .h(px(16. * s))
-                    .border_1()
-                    .border_color(theme::accent())
-                    .rounded_sm()
-                    .px_1()
-                    .text_size(px(12. * s))
-                    .overflow_hidden()
-                    .children(input::span_children(&before, selected, &after, true, ""))
-            } else if entry.rel.is_some() {
-                // deep search hit: a second dim line under the name
-                div()
-                    .id("tile-name-deep")
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .child(
-                        div()
-                            .h(px(16. * s))
-                            .text_size(px(12. * s))
-                            .line_height(relative(1.3))
-                            .overflow_hidden()
-                            .text_center()
-                            .truncate()
-                            .child(entry.name.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10. * s))
-                            .text_color(theme::text_dim())
-                            .overflow_hidden()
-                            .text_center()
-                            .truncate()
-                            .child(entry.rel.clone().unwrap_or_default()),
-                    )
-            } else {
-                div()
-                    .id("tile-name")
-                    .h(px(16. * s))
-                    .w_full()
-                    .text_size(px(12. * s))
-                    .line_height(relative(1.3))
-                    .overflow_hidden()
-                    .text_center()
-                    .truncate()
-                    .child(entry.name.clone())
-            })
+            .child(
+                if let Some((before, selected, composing, after)) = rename_box {
+                    // the rename edit box, same as the list row's
+                    div()
+                        .id("rename-box")
+                        .debug_selector(|| "rename-box".into())
+                        .w_full()
+                        .flex()
+                        .h(px(16. * s))
+                        .border_1()
+                        .border_color(theme::accent())
+                        .rounded_sm()
+                        .px_1()
+                        .text_size(px(12. * s))
+                        .overflow_hidden()
+                        .relative()
+                        .children(self.ime_anchor(ime::ImeTarget::Rename, cx))
+                        .children(input::span_children(
+                            &before,
+                            selected,
+                            composing.as_deref(),
+                            &after,
+                            true,
+                            "",
+                        ))
+                } else if entry.rel.is_some() {
+                    // deep search hit: a second dim line under the name
+                    div()
+                        .id("tile-name-deep")
+                        .w_full()
+                        .flex()
+                        .flex_col()
+                        .items_center()
+                        .child(
+                            div()
+                                .h(px(16. * s))
+                                .text_size(px(12. * s))
+                                .line_height(relative(1.3))
+                                .overflow_hidden()
+                                .text_center()
+                                .truncate()
+                                .child(entry.name.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(10. * s))
+                                .text_color(theme::text_dim())
+                                .overflow_hidden()
+                                .text_center()
+                                .truncate()
+                                .child(entry.rel.clone().unwrap_or_default()),
+                        )
+                } else {
+                    div()
+                        .id("tile-name")
+                        .h(px(16. * s))
+                        .w_full()
+                        .text_size(px(12. * s))
+                        .line_height(relative(1.3))
+                        .overflow_hidden()
+                        .text_center()
+                        .truncate()
+                        .child(entry.name.clone())
+                },
+            )
     }
 
     /// The details header for list view: click a column to sort, click

@@ -31,6 +31,8 @@ The built-in widgets are:
 - **Network:** internet, VPN, Bluetooth
 - **Everything else:** Status, clock, keyboard layout, notifications, weather, Nostr Signer, Kuma Updates
 
+On niri, right-click a workspace to name it, rename it, or remove its name, and to give it an icon. The shell keeps names in `~/.config/niri/local.kdl`, so they last after you log out. niri keeps a named workspace even when it is empty, and puts named workspaces first when you log in. The icon is kept with the name in the shell's settings, and the workspaces widget can show icons and names, only icons, or only names. When it shows both, a workspace can also be set to show only its icon.
+
 Two of them combine others. **System** covers the CPU, memory, temperature, and disk. It is a single icon until something needs attention, and then says what. **Status** covers the network, volume, and battery, and opens quick settings.
 
 Some widgets only show when there is something to show, such as VPN, Keyboard layout, Media, and the system tray. The tray opens an app's own menu.
@@ -43,7 +45,7 @@ The dock holds pinned apps and open windows. It is off until you turn it on in S
 
 - **Click** an app to go to the window you used last. Click again for its next window.
 - **Middle-click** to open a new window, or **scroll** to switch between its windows.
-- **Right-click** for its windows, its own shortcuts, and pinning.
+- **Right-click** for its windows, its own shortcuts, and pinning. **Open on workspace** in the same menu, or in the app's right-click menu in the launcher, makes the app open on the workspace you choose. Its windows go there however the app is opened, and opening it from the dock or launcher takes you along. Name the workspace to keep the choice, as numbers change when workspaces come and go.
 - **Drag** an app into a gap between the pins to pin or move it. Drag a pin off the dock to unpin it.
 
 Settings also has its position, size, auto-hide, screens, and the order of its pins. If there are too many apps for the screen edge, the icons get smaller, and then the dock scrolls.
@@ -70,7 +72,7 @@ You can unlock with your password, or with a fingerprint if your reader is set u
 
 ### Kuma Updates
 
-On kumaOS, this widget shows when a new kumaOS release or Fedora updates are available, and highlights security updates. Its panel shows the two separately, each with its own button, and asks for your password before installing. Installing Fedora updates builds a new system on your computer, so on a computer that uses the published kumaOS image, the panel warns you first. It offers a restart only when something is ready. A third section lists firmware updates from fwupd, such as a new BIOS or SSD firmware, and installs them one device at a time after warning that firmware can't be rolled back. The widget does not exist on other systems.
+On kumaOS, this widget shows when a new kumaOS release or Fedora updates are available, and highlights security updates. Its panel shows the two separately, each with its own button, and asks for your password before installing. Installing Fedora updates builds a new system on your computer, so on a computer that uses the published kumaOS image, the panel warns you first. It also lists settings that only an update can add, such as the language you chose when installing, with an Update button for them. It offers a restart only when something is ready. A third section lists firmware updates from fwupd, such as a new BIOS or SSD firmware, and installs them one device at a time after warning that firmware can't be rolled back. The widget does not exist on other systems.
 
 ### Keyboard shortcuts
 
@@ -105,6 +107,7 @@ For example, `kuma-shell msg volume-up`. The volume, microphone, brightness, med
 - **Copy, move, rename, compress, and extract.** You can cancel most long operations while they run. Cancelling a copy or move keeps the files already done, and Ctrl+Z undoes it. The history button in the status bar lists this session's operations, with Undo for the newest one that can be undone.
 - **Search** by typing. It filters the folder right away, then looks in the folders inside it. You can also search inside files. The funnel button filters by type, size, and date modified.
 - **Checksums** in the details pane: compute a file's SHA-256 or another type, then paste the value a download page lists to compare.
+- **Format a USB drive or memory card** as exFAT, FAT32, NTFS, or ext4, with a password if you like. Its menu in the sidebar has Format…. A drive Fedora can't read, such as a blank card, shows in the sidebar too.
 - **Connect to a server** over SFTP, FTP, or SMB. Network bookmarks stay in the sidebar, so you can reconnect later.
 - **Go back in time** on systems with kumaOS snapshots. Browse an older version of a folder and restore files from it.
 

@@ -22,6 +22,9 @@ pub(crate) struct Field {
     /// selected. Set by the path bar; the other editors never touch
     /// it.
     pub ghost: Option<String>,
+    /// What an input method is composing at the caret (#210), drawn
+    /// underlined until it is typed or taken back.
+    pub composing: Option<String>,
 }
 
 fn clamp_boundary(buf: &str, at: usize) -> usize {
@@ -41,6 +44,7 @@ impl Field {
             cursor,
             sel: None,
             ghost: None,
+            composing: None,
         }
     }
 
@@ -202,6 +206,7 @@ pub(crate) fn spans(field: &Field, masked: bool) -> (String, Option<String>, Str
 /// user typed.
 pub(crate) fn ghost_visible(field: &Field) -> bool {
     field.ghost.is_some()
+        && field.composing.is_none()
         && field.sel.is_none()
         && clamp_boundary(&field.buf, field.cursor) == field.buf.len()
 }
@@ -217,7 +222,12 @@ pub(crate) fn field_children(
     placeholder: &str,
 ) -> Vec<AnyElement> {
     let (before, selected, after) = spans(field, masked);
-    let mut children = span_children(&before, selected, &after, caret, placeholder);
+    let composing = if masked {
+        None
+    } else {
+        field.composing.as_deref()
+    };
+    let mut children = span_children(&before, selected, composing, &after, caret, placeholder);
     if ghost_visible(field) {
         // the suggestion tail, dim past the caret: the fish look.
         // Ghosts only paint at the end of the text, so nothing
@@ -239,12 +249,13 @@ pub(crate) fn field_children(
 pub(crate) fn span_children(
     before: &str,
     selected: Option<String>,
+    composing: Option<&str>,
     after: &str,
     caret: bool,
     placeholder: &str,
 ) -> Vec<AnyElement> {
     let mut children: Vec<AnyElement> = Vec::new();
-    let empty = before.is_empty() && selected.is_none() && after.is_empty();
+    let empty = before.is_empty() && selected.is_none() && composing.is_none() && after.is_empty();
     if !before.is_empty() {
         children.push(div().child(before.to_string()).into_any_element());
     }
@@ -253,6 +264,14 @@ pub(crate) fn span_children(
             div()
                 .bg(theme::row_selected())
                 .child(selected)
+                .into_any_element(),
+        );
+    }
+    if let Some(composing) = composing {
+        children.push(
+            div()
+                .underline()
+                .child(composing.to_string())
                 .into_any_element(),
         );
     }

@@ -327,6 +327,7 @@ pub enum PanelKind {
     Wifi,
     Bluetooth,
     Updates,
+    WorkspaceName,
 }
 
 impl PanelKind {
@@ -363,6 +364,8 @@ impl PanelKind {
             PanelKind::Wifi => (360., 320., KeyboardInteractivity::OnDemand),
             PanelKind::Bluetooth => (360., 320., KeyboardInteractivity::OnDemand),
             PanelKind::Updates => (560., 520., KeyboardInteractivity::OnDemand),
+            // measured height refines this; it takes typing at once
+            PanelKind::WorkspaceName => (320., 200., KeyboardInteractivity::Exclusive),
         }
     }
 
@@ -391,6 +394,7 @@ impl PanelKind {
             PanelKind::Wifi => "wifi",
             PanelKind::Bluetooth => "bluetooth",
             PanelKind::Updates => "updates",
+            PanelKind::WorkspaceName => "workspace-name",
         }
     }
 
@@ -553,6 +557,16 @@ impl PanelKind {
                 })
                 .into()
             }
+            PanelKind::WorkspaceName => {
+                let target = cx.global::<PanelHost>().workspace_name.clone();
+                let session = cx.global::<PanelHost>().niri.clone();
+                cx.new(|cx| {
+                    crate::workspace_name::WorkspaceNameView::new(
+                        target, settings, session, window, cx, geometry,
+                    )
+                })
+                .into()
+            }
             PanelKind::TrayMenu => {
                 let tray = cx.global::<PanelHost>().tray.clone();
                 cx.new(|cx| crate::tray_menu::TrayMenuView::new(tray, window, cx, geometry))
@@ -625,6 +639,12 @@ pub struct PanelHost {
     /// The context menu target a dock cell right-clicked: consumed by the
     /// `DockMenuView` construction.
     dock_menu: Option<crate::dock::DockMenuContext>,
+    /// The workspace the naming card names.
+    workspace_name: Option<crate::workspace_name::NameTarget>,
+    /// Each bar's workspace buttons, by output: where they are along the
+    /// bar, and the workspace. The scrim covers the bar while a panel
+    /// is open, so a right-click there finds the button through this.
+    workspace_spots: HashMap<String, Vec<(f32, f32, crate::workspace_name::NameTarget)>>,
     /// The tray's state: the tray menu's panel reads the open menu's
     /// tree from it.
     tray: Option<gpui::Entity<crate::tray::TrayState>>,
@@ -652,6 +672,13 @@ impl Render for PanelView {
 impl Global for PanelHost {}
 
 impl PanelHost {
+    /// The session mirror the panels read.
+    pub fn session(&self) -> gpui::Entity<crate::session::SessionState> {
+        self.niri.clone()
+    }
+}
+
+impl PanelHost {
     pub fn new(
         niri: gpui::Entity<crate::session::SessionState>,
         settings: gpui::Entity<crate::settings::Settings>,
@@ -677,6 +704,8 @@ impl PanelHost {
             open: None,
             placement: PanelPlacement::Bar,
             dock_menu: None,
+            workspace_name: None,
+            workspace_spots: HashMap::new(),
             tray: None,
         }
     }
@@ -723,6 +752,49 @@ impl PanelHost {
     }
 
     /// The dock right-click target: read by the dock menu's construction.
+    pub fn set_workspace_name(&mut self, target: Option<crate::workspace_name::NameTarget>) {
+        self.workspace_name = target;
+    }
+
+    /// A bar is drawing again: its workspace buttons are placed anew,
+    /// so a bar without them leaves none behind.
+    pub fn clear_workspace_spots(&mut self, output: &str) {
+        if let Some(spots) = self.workspace_spots.get_mut(output) {
+            spots.clear();
+        }
+    }
+
+    /// Where a bar's workspace button is, as painted.
+    pub fn place_workspace(
+        &mut self,
+        output: &str,
+        left: f32,
+        right: f32,
+        target: crate::workspace_name::NameTarget,
+    ) {
+        self.workspace_spots
+            .entry(output.to_string())
+            .or_default()
+            .push((left, right, target));
+    }
+
+    /// The workspace button at a point on an output's screen, if the
+    /// point is on its bar.
+    fn workspace_at(
+        &self,
+        output: &str,
+        x: f32,
+        y: f32,
+        viewport_h: f32,
+    ) -> Option<crate::workspace_name::NameTarget> {
+        spot_at(
+            self.workspace_spots.get(output)?,
+            *self.bars.get(output)?,
+            (x, y),
+            viewport_h,
+        )
+    }
+
     pub fn set_dock_menu(&mut self, context: Option<crate::dock::DockMenuContext>) {
         self.dock_menu = context;
     }
@@ -909,7 +981,12 @@ fn open_panel(kind: PanelKind, target: Option<String>, cx: &mut App) {
     let mut close_steps: Vec<Box<dyn Fn(&mut App)>> = Vec::new();
     let mut windows: Vec<gpui::AnyWindowHandle> = Vec::new();
 
-    match cx.open_window_sync(scrim_options(display_id), |_, cx| cx.new(|_| ScrimView)) {
+    let scrim_output = target.clone();
+    match cx.open_window_sync(scrim_options(display_id), |_, cx| {
+        cx.new(|_| ScrimView {
+            output: scrim_output,
+        })
+    }) {
         Ok(handle) => {
             windows.push(*handle);
             close_steps.push(Box::new(move |cx| {
@@ -1100,10 +1177,13 @@ fn drawer_origin(
             (x, bar_y)
         }
         PanelPlacement::Widget { x } => {
+            // under the widget, but never past either end of the bar:
+            // a short bar keeps its panels under it
             let content_right = bar.content_x + bar.content_width;
             let x = (x - width / 2.)
-                .max(0.)
-                .min((content_right - width).max(0.));
+                .min(content_right - width)
+                .max(bar.content_x)
+                .max(0.);
             (x, bar_y)
         }
         PanelPlacement::At {
@@ -1417,16 +1497,69 @@ pub fn scrim_options(display_id: Option<DisplayId>) -> WindowOptions {
     })
 }
 
+/// The workspace button under a point, where the point is on the bar.
+fn spot_at(
+    spots: &[(f32, f32, crate::workspace_name::NameTarget)],
+    bar: BarGeometry,
+    (x, y): (f32, f32),
+    viewport_h: f32,
+) -> Option<crate::workspace_name::NameTarget> {
+    let on_bar = match bar.position {
+        crate::settings::BarPosition::Top => y <= bar.bar_edge,
+        crate::settings::BarPosition::Bottom => y >= viewport_h - bar.bar_edge,
+    };
+    on_bar
+        .then(|| {
+            spots
+                .iter()
+                .find(|(left, right, _)| (*left..=*right).contains(&x))
+        })
+        .flatten()
+        .map(|(_, _, target)| target.clone())
+}
+
 /// Fullscreen transparent surface below an open panel: any click on it
-/// dismisses the panel.
-pub struct ScrimView;
+/// dismisses the panel. It covers the bar too, so a right-click on a
+/// workspace there opens that workspace's naming card in the same step
+/// (#165).
+pub struct ScrimView {
+    /// The output it covers.
+    output: Option<String>,
+}
 
 impl Render for ScrimView {
-    fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .id("scrim")
             .size_full()
             .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| close_panels(cx))
+            .on_mouse_down(
+                gpui::MouseButton::Right,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    let viewport_h = f32::from(window.viewport_size().height);
+                    let (x, y) = (f32::from(event.position.x), f32::from(event.position.y));
+                    let host = cx.global::<PanelHost>();
+                    let open = host.open.as_ref().map(|session| session.kind);
+                    let named = host.workspace_name.as_ref().map(|target| target.id);
+                    let spot = this
+                        .output
+                        .as_deref()
+                        .and_then(|output| host.workspace_at(output, x, y, viewport_h));
+                    close_panels(cx);
+                    // the same workspace's card only closes
+                    let Some(spot) = spot.filter(|spot| {
+                        open != Some(PanelKind::WorkspaceName) || named != Some(spot.id)
+                    }) else {
+                        return;
+                    };
+                    if let Some(output) = this.output.clone()
+                        && crate::session::can_name_workspaces()
+                    {
+                        cx.global_mut::<PanelHost>().set_workspace_name(Some(spot));
+                        toggle_panel_anchored_on(&output, PanelKind::WorkspaceName, x, cx);
+                    }
+                }),
+            )
     }
 }
 
@@ -1865,6 +1998,61 @@ mod tests {
             ),
             (240., 40.)
         );
+    }
+
+    #[test]
+    fn a_right_click_on_the_scrim_finds_the_workspace_under_it() {
+        let target = |id| crate::workspace_name::NameTarget {
+            id,
+            idx: id as u8,
+            name: None,
+            output: None,
+        };
+        let spots = [(500., 520., target(1)), (520., 540., target(3))];
+        let top = BarGeometry {
+            bar_edge: 36.,
+            ..Default::default()
+        };
+        let at = |x, y, bar| spot_at(&spots, bar, (x, y), 1200.).map(|spot| spot.id);
+        assert_eq!(at(530., 15., top), Some(3));
+        assert_eq!(at(505., 15., top), Some(1));
+        // under the bar, or beside the buttons, is no workspace
+        assert_eq!(at(530., 300., top), None);
+        assert_eq!(at(700., 15., top), None);
+        let bottom = BarGeometry {
+            bar_edge: 36.,
+            position: crate::settings::BarPosition::Bottom,
+            ..Default::default()
+        };
+        assert_eq!(at(530., 1190., bottom), Some(3));
+        assert_eq!(at(530., 15., bottom), None);
+    }
+
+    #[test]
+    fn an_anchored_panel_stays_under_a_short_bar() {
+        // a bar in the middle of the screen, 480 to 1440
+        let bar = BarGeometry {
+            content_x: 480.,
+            content_width: 960.,
+            bar_edge: 40.,
+            ..Default::default()
+        };
+        let at = |x| {
+            origin(
+                PanelPlacement::Widget { x },
+                bar,
+                (1920., 1200.),
+                320.,
+                150.,
+            )
+            .0
+        };
+        // the first workspace, near the bar's left end
+        assert_eq!(at(510.), 480.);
+        // a tray icon near its right end
+        assert_eq!(at(1420.), 1120.);
+        // in the middle, centered on the widget
+        assert_eq!(at(900.), 740.);
     }
 
     #[test]

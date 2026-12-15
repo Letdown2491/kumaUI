@@ -64,6 +64,17 @@ pub struct CheckResult {
     pub security: u32,
 }
 
+/// One setting the computer's `kuma.toml` asks for that only an update
+/// builds in, such as a language the installer was told (#220): kuma's
+/// `waiting` list, in words for the panel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct WaitingSetting {
+    /// What kind of setting: "Language", "Typing", "App stores".
+    pub label: &'static str,
+    /// What the file asks for.
+    pub value: String,
+}
+
 /// Which of the panel's two actions.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Job {
@@ -152,6 +163,9 @@ pub struct UpdatesState {
     pub updates: Vec<PackageUpdate>,
     /// How many of them carry a security flag, for the chip's tint.
     pub security: u32,
+    /// What kuma.toml asks for that only an update adds (#220). From the
+    /// same check as the packages, and kept when a check can't run.
+    pub waiting: Vec<WaitingSetting>,
     /// The last Fedora check failed: the old list stays, dimmed.
     pub stale: bool,
     /// The last Fedora check's error, in kuma's words.
@@ -205,6 +219,7 @@ impl Default for UpdatesState {
     fn default() -> Self {
         Self {
             updates: Vec::new(),
+            waiting: Vec::new(),
             security: 0,
             stale: false,
             check_error: None,
@@ -233,11 +248,21 @@ impl Default for UpdatesState {
 }
 
 impl UpdatesState {
-    /// Firmware updates waiting to be installed.
-    /// Everything waiting to install: package updates and firmware.
-    /// The bar's count; a new kind of update joins here, not there.
+    /// Everything waiting to install: package updates, settings that
+    /// need an update, and firmware. The bar's count; a new kind of
+    /// update joins here, not there.
     pub fn pending_count(&self) -> usize {
-        self.updates.len() + self.firmware_count()
+        self.updates.len() + self.waiting.len() + self.firmware_count()
+    }
+
+    /// A staged Fedora update has been used: the check compares the
+    /// running system, so nothing moved and nothing waiting means the
+    /// restart already applied it. An update that only adds settings
+    /// moves no packages, so the settings decide that one (#220).
+    pub fn fedora_staged_applied(&self) -> bool {
+        self.updates.is_empty()
+            && self.waiting.is_empty()
+            && self.staged.as_ref().is_some_and(|s| s.job == Job::Fedora)
     }
 
     /// Whether something installed waits for the restart: a staged
@@ -393,29 +418,27 @@ impl UpdatesState {
         cx.notify();
         let ask_release = self.releases_offered;
         cx.spawn(async move |this, cx| {
-            let (fedora, release, firmware) = cx
+            let (fedora, waiting, release, firmware) = cx
                 .background_spawn(async move {
-                    let fedora = check_updates();
+                    let (fedora, waiting) = check_updates();
                     let release = ask_release.then(check_release);
-                    (fedora, release, crate::firmware::check())
+                    (fedora, waiting, release, crate::firmware::check())
                 })
                 .await;
             let _ = this.update(cx, |state, cx| {
                 state.checking = false;
                 state.take_firmware(firmware);
                 state.checked_at = Some(Instant::now());
+                if let Some(waiting) = waiting {
+                    state.waiting = waiting;
+                }
                 match fedora {
                     Ok(fresh) => {
                         state.updates = fresh.updates;
                         state.security = fresh.security;
                         state.stale = false;
                         state.check_error = None;
-                        // nothing moved retires a staged Fedora update:
-                        // the check compares the running system, so an
-                        // empty list means the restart already applied it
-                        if state.updates.is_empty()
-                            && state.staged.as_ref().is_some_and(|s| s.job == Job::Fedora)
-                        {
+                        if state.fedora_staged_applied() {
                             state.staged = None;
                             clear_staged();
                         }
@@ -648,9 +671,121 @@ fn clip(text: &str) -> String {
     short
 }
 
-fn check_updates() -> Result<CheckResult, String> {
-    let doc = run_check(&["kuma", "update", "--check", "--json"], CHECK_TIMEOUT)?;
-    parse_check(&doc)
+/// The Fedora check, and what kuma.toml is waiting for. The second is
+/// None when kuma gave no document at all, so the last list stays; a
+/// document whose package check failed still has it.
+fn check_updates() -> (Result<CheckResult, String>, Option<Vec<WaitingSetting>>) {
+    match run_check(&["kuma", "update", "--check", "--json"], CHECK_TIMEOUT) {
+        Ok(doc) => (parse_check(&doc), Some(parse_waiting(&doc))),
+        Err(err) => (Err(err), None),
+    }
+}
+
+/// The languages kumaOS's installer offers, by locale, in English.
+/// Any other locale shows as its code.
+const LANGUAGES: &[(&str, &str)] = &[
+    ("en_US", "English (US)"),
+    ("en_GB", "English (UK)"),
+    ("de_DE", "German"),
+    ("es_ES", "Spanish"),
+    ("es_MX", "Spanish, Mexico"),
+    ("fr_FR", "French"),
+    ("it_IT", "Italian"),
+    ("nl_NL", "Dutch"),
+    ("pt_BR", "Portuguese, Brazil"),
+    ("pt_PT", "Portuguese"),
+    ("pl_PL", "Polish"),
+    ("sv_SE", "Swedish"),
+    ("tr_TR", "Turkish"),
+    ("ru_RU", "Russian"),
+    ("uk_UA", "Ukrainian"),
+    ("ja_JP", "Japanese"),
+    ("ko_KR", "Korean"),
+    ("zh_CN", "Chinese, simplified"),
+    ("zh_TW", "Chinese, traditional"),
+    ("hi_IN", "Hindi"),
+];
+
+/// kuma's `waiting` list in words (kumaOS 45.16.0, docs/agents.md). A
+/// document without it, from an older kuma, waits for nothing. `wants`
+/// is null when the file leaves out something the system has.
+fn parse_waiting(doc: &serde_json::Value) -> Vec<WaitingSetting> {
+    let Some(list) = doc.get("waiting").and_then(|w| w.as_array()) else {
+        return Vec::new();
+    };
+    list.iter()
+        .filter_map(|entry| {
+            let setting = entry.get("setting")?.as_str()?;
+            let wants = entry.get("wants").unwrap_or(&serde_json::Value::Null);
+            Some(waiting_words(setting, wants))
+        })
+        .collect()
+}
+
+fn waiting_words(setting: &str, wants: &serde_json::Value) -> WaitingSetting {
+    let names = |value: &serde_json::Value| -> Vec<String> {
+        value
+            .as_array()
+            .map(|list| {
+                list.iter()
+                    .filter_map(|v| v.as_str().map(capital))
+                    .collect()
+            })
+            .unwrap_or_default()
+    };
+    match setting {
+        "system.locale" => WaitingSetting {
+            label: "Language",
+            value: wants
+                .as_str()
+                .map(language_name)
+                .unwrap_or_else(|| "English (US), the default".to_string()),
+        },
+        "system.input_methods" => WaitingSetting {
+            label: "Typing",
+            value: match names(wants).join(", ") {
+                none if none.is_empty() => "No other languages".to_string(),
+                list => list,
+            },
+        },
+        "packages.flatpak_remotes" => {
+            let stores: Vec<&str> = wants
+                .as_object()
+                .map(|map| map.keys().map(String::as_str).collect())
+                .unwrap_or_default();
+            WaitingSetting {
+                label: if stores.len() == 1 {
+                    "App store"
+                } else {
+                    "App stores"
+                },
+                value: stores.join(", "),
+            }
+        }
+        // a setting a newer kuma adds: said in general words, not hidden
+        other => WaitingSetting {
+            label: "Other settings",
+            value: other.to_string(),
+        },
+    }
+}
+
+/// "de_DE.UTF-8" reads "German (de_DE)"; a locale the installer
+/// doesn't list reads as its code.
+fn language_name(locale: &str) -> String {
+    let code = locale.split('.').next().unwrap_or(locale);
+    match LANGUAGES.iter().find(|(c, _)| *c == code) {
+        Some((_, name)) => format!("{name} ({code})"),
+        None => code.to_string(),
+    }
+}
+
+fn capital(word: &str) -> String {
+    let mut chars = word.chars();
+    chars
+        .next()
+        .map(|first| first.to_uppercase().chain(chars).collect())
+        .unwrap_or_default()
 }
 
 fn check_release() -> Result<ReleaseAnswer, String> {
@@ -1300,6 +1435,74 @@ mod tests {
         write_stand_in(&stand_in_dir, real).unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert!(stand_in(SUDO).contains("exec /usr/bin/sudo -n \"$@\""));
+    }
+
+    #[test]
+    fn the_settings_waiting_for_an_update_read_in_words() {
+        // the document kumaOS 45.16.0's docs/agents.md describes
+        let doc: serde_json::Value = serde_json::from_str(
+            r#"{"ok":true,"updates":{"checked":true,"moved":[],"security":0},
+            "waiting":[
+              {"setting":"system.locale","wants":"de_DE.UTF-8"},
+              {"setting":"system.input_methods","wants":["japanese","korean"]},
+              {"setting":"packages.flatpak_remotes","wants":{"orchard-rocks":"https://example.org/o.flatpakrepo"}},
+              {"setting":"system.something_new","wants":true}
+            ]}"#,
+        )
+        .unwrap();
+        let words: Vec<(&str, String)> = parse_waiting(&doc)
+            .into_iter()
+            .map(|w| (w.label, w.value))
+            .collect();
+        assert_eq!(
+            words,
+            [
+                ("Language", "German (de_DE)".to_string()),
+                ("Typing", "Japanese, Korean".to_string()),
+                ("App store", "orchard-rocks".to_string()),
+                ("Other settings", "system.something_new".to_string()),
+            ]
+        );
+        // a locale the installer doesn't list shows as its code
+        assert_eq!(language_name("de_AT.UTF-8"), "de_AT");
+        // null: the file leaves out something the system has
+        let back: serde_json::Value = serde_json::from_str(
+            r#"{"waiting":[{"setting":"system.locale","wants":null},
+              {"setting":"system.input_methods","wants":null}]}"#,
+        )
+        .unwrap();
+        let values: Vec<String> = parse_waiting(&back).into_iter().map(|w| w.value).collect();
+        assert_eq!(values, ["English (US), the default", "No other languages"]);
+        // an older kuma says nothing, and nothing is waiting
+        let older: serde_json::Value =
+            serde_json::from_str(r#"{"ok":true,"updates":{"moved":[]}}"#).unwrap();
+        assert!(parse_waiting(&older).is_empty());
+    }
+
+    #[test]
+    fn a_staged_update_that_only_adds_settings_waits_for_the_restart() {
+        let mut state = UpdatesState {
+            staged: Some(Staged {
+                job: Job::Fedora,
+                version: None,
+            }),
+            waiting: vec![WaitingSetting {
+                label: "Language",
+                value: "German (de_DE)".to_string(),
+            }],
+            ..Default::default()
+        };
+        // no packages moved, but the language is still waiting: the
+        // restart that adds it hasn't happened
+        assert!(!state.fedora_staged_applied());
+        state.waiting.clear();
+        assert!(state.fedora_staged_applied());
+        // settings count on the bar with everything else
+        state.waiting.push(WaitingSetting {
+            label: "Typing",
+            value: "Korean".to_string(),
+        });
+        assert_eq!(state.pending_count(), 1);
     }
 
     #[test]

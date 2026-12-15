@@ -25,9 +25,15 @@ const TOOLTIP_ROOM: f32 = 200.;
 struct WorkspaceItem {
     id: u64,
     label: String,
+    /// The icon it wears, where it has one and the mode shows it.
+    icon: Option<&'static str>,
+    /// Whether it shows only its icon, chosen for this workspace.
+    icon_only: bool,
     focused: bool,
     active: bool,
     urgent: bool,
+    /// What the naming card needs to name it.
+    target: crate::workspace_name::NameTarget,
 }
 
 pub struct ShellBar {
@@ -227,6 +233,11 @@ impl Render for ShellBar {
         // weather, dock, and idle configs included), and the sections
         // re-read the entity for their slices anyway
         let bar = self.settings.read(cx).bar.clone();
+        // the workspace buttons place themselves again as they paint
+        if cx.has_global::<crate::panel::PanelHost>() {
+            cx.global_mut::<crate::panel::PanelHost>()
+                .clear_workspace_spots(&self.output);
+        }
 
         // consume a panel transition: tooltips gate off from this frame,
         // pinned to where the pointer sat: the compositor's synthesized
@@ -583,6 +594,13 @@ impl ShellBar {
         widget.mode = room.mode(kind, widget.mode, needs_attention(kind, sysmon));
         match kind {
             WidgetKind::Workspaces => {
+                let settings = self.settings.read(cx);
+                // Text mode wears none
+                let icon_of = |workspace: &crate::session::Workspace| {
+                    (widget.mode != WidgetMode::Text)
+                        .then(|| crate::app_workspaces::icon_of(settings, workspace))
+                        .flatten()
+                };
                 let workspaces: Vec<WorkspaceItem> = niri
                     .workspaces_on(workspace_output(niri, &self.output))
                     .into_iter()
@@ -592,12 +610,20 @@ impl ShellBar {
                             .name
                             .clone()
                             .unwrap_or_else(|| workspace.idx.to_string()),
+                        icon: icon_of(workspace),
+                        icon_only: workspace
+                            .own_name()
+                            .is_some_and(|name| settings.workspace_icon_only(name)),
                         focused: workspace.is_focused,
                         active: workspace.is_active,
                         urgent: workspace.is_urgent,
+                        target: crate::workspace_name::NameTarget::of(workspace),
                     })
                     .collect();
-                Some(workspaces_widget(&workspaces, cx, tooltips_on).into_any_element())
+                Some(
+                    workspaces_widget(&workspaces, widget.mode, &self.output, cx, tooltips_on)
+                        .into_any_element(),
+                )
             }
             WidgetKind::WindowTitle => {
                 let title = niri
@@ -2285,7 +2311,15 @@ fn media_button(playing: bool, enabled: bool, cx: &Context<ShellBar>) -> gpui::S
         )
 }
 
-fn workspaces_widget(items: &[WorkspaceItem], cx: &Context<ShellBar>, tooltips_on: bool) -> Div {
+fn workspaces_widget(
+    items: &[WorkspaceItem],
+    mode: WidgetMode,
+    output: &str,
+    cx: &Context<ShellBar>,
+    tooltips_on: bool,
+) -> Div {
+    // the tooltip tells of the right-click only where it names
+    let can_name = tooltips_on && crate::session::can_name_workspaces();
     div()
         .h_full()
         .flex()
@@ -2314,6 +2348,29 @@ fn workspaces_widget(items: &[WorkspaceItem], cx: &Context<ShellBar>, tooltips_o
         }))
         .children(items.iter().map(|workspace| {
             let workspace_id = workspace.id;
+            // where the button is, for a right-click while a panel's
+            // scrim covers the bar
+            let spot = {
+                let output = output.to_string();
+                let target = workspace.target.clone();
+                gpui::canvas(
+                    move |bounds, _, cx| {
+                        if cx.has_global::<crate::panel::PanelHost>() {
+                            cx.global_mut::<crate::panel::PanelHost>().place_workspace(
+                                &output,
+                                f32::from(bounds.left()),
+                                f32::from(bounds.right()),
+                                target.clone(),
+                            );
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+            };
             // the workspace showing on a display without focus
             let showing = !workspace.focused && workspace.active && !workspace.urgent;
             // spacing is the section's gap, nothing per-widget: one
@@ -2323,9 +2380,44 @@ fn workspaces_widget(items: &[WorkspaceItem], cx: &Context<ShellBar>, tooltips_o
             } else {
                 bar_button(workspace.id)
             };
+            let target = workspace.target.clone();
+            // the icon wears the label's color, whatever the state
+            let theme = crate::theme::current();
+            let fg = if workspace.focused {
+                theme.accent_text
+            } else if showing || workspace.active && !workspace.urgent {
+                theme.text
+            } else if workspace.urgent {
+                crate::theme::URGENT
+            } else {
+                theme.text_dim
+            };
+            // Icon mode shows the name only where there is no icon, and
+            // so does a workspace chosen to show only its icon
+            let show_label =
+                workspace.icon.is_none() || mode != WidgetMode::Icon && !workspace.icon_only;
             area
                 // these are closer together
                 .px(px(2.))
+                .relative()
+                .child(spot)
+                // a right-click names it, where the compositor can
+                .on_mouse_down(
+                    gpui::MouseButton::Right,
+                    cx.listener(move |this, event: &gpui::MouseDownEvent, _, cx| {
+                        if !crate::session::can_name_workspaces() {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        cx.global_mut::<crate::panel::PanelHost>()
+                            .set_workspace_name(Some(target.clone()));
+                        this.toggle_panel_anchored(
+                            crate::panel::PanelKind::WorkspaceName,
+                            f32::from(event.position.x),
+                            cx,
+                        );
+                    }),
+                )
                 .on_click(cx.listener(move |_, _, _, cx| {
                     cx.background_spawn(async move {
                         if let Err(err) = crate::session::focus_workspace(workspace_id) {
@@ -2335,8 +2427,13 @@ fn workspaces_widget(items: &[WorkspaceItem], cx: &Context<ShellBar>, tooltips_o
                     .detach();
                 }))
                 .when(tooltips_on, |el| {
+                    let hint = match (can_name, &workspace.target.name) {
+                        (false, _) => String::new(),
+                        (true, Some(_)) => ". Right-click to rename it".to_string(),
+                        (true, None) => ". Right-click to name it".to_string(),
+                    };
                     el.tooltip(text_tooltip(
-                        format!("Switch to workspace {}", workspace.label).into(),
+                        format!("Switch to workspace {}{hint}", workspace.label).into(),
                     ))
                 })
                 .child(
@@ -2376,7 +2473,17 @@ fn workspaces_widget(items: &[WorkspaceItem], cx: &Context<ShellBar>, tooltips_o
                                 rgb(crate::theme::current().text_dim)
                             })
                         })
-                        .child(workspace.label.clone())
+                        .gap(px(5.))
+                        .when_some(workspace.icon, |el, icon| {
+                            el.child(
+                                svg()
+                                    .path(icon)
+                                    .flex_none()
+                                    .size(px(14.))
+                                    .text_color(rgb(fg)),
+                            )
+                        })
+                        .when(show_label, |el| el.child(workspace.label.clone()))
                         // the dock's mark: a window there wants attention
                         .when(workspace.urgent, |el| {
                             el.child(
@@ -2593,6 +2700,11 @@ fn updates_tooltip(state: &crate::updates::UpdatesState) -> String {
         (0, _) => {}
         (n, 0) => parts.push(format!("{n} Fedora updates")),
         (n, s) => parts.push(format!("{n} Fedora updates ({s} security)")),
+    }
+    match state.waiting.len() {
+        0 => {}
+        1 => parts.push("1 setting to add".to_string()),
+        n => parts.push(format!("{n} settings to add")),
     }
     match state.firmware_count() {
         0 => {}

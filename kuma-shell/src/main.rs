@@ -143,6 +143,8 @@ fn main() {
 
             // the dock: its own layer-shell surface, synced to the dock settings
             kuma_shell::dock::run(niri.clone(), settings.clone(), cx);
+            // apps that open on a chosen workspace
+            kuma_shell::app_workspaces::run(niri.clone(), settings.clone(), cx);
 
             let (bar_toggle_tx, bar_toggle_rx) =
                 smol::channel::unbounded::<kuma_shell::msg::Request>();

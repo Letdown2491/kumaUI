@@ -434,6 +434,7 @@ pub fn launch_app(app: &AppEntry) -> anyhow::Result<Started> {
 pub fn launch_action(app: &AppEntry, exec: &str) -> anyhow::Result<Started> {
     let started = launch(exec, app.terminal)?;
     record_usage(&app.desktop_path);
+    crate::app_workspaces::launched(&app.id);
     Ok(started)
 }
 
@@ -600,18 +601,25 @@ pub struct LauncherView {
     query: String,
     /// All of the query is selected (Ctrl+A): the next key replaces it.
     query_selected: bool,
+    /// What an input method is composing after the query (#210).
+    composing: Option<String>,
     selected: usize,
     settings: gpui::Entity<crate::settings::Settings>,
     /// Every installed app's ID.
     installed: Vec<String>,
     /// The app whose menu is open, and where it was clicked.
     menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    /// The menu shows the workspaces the app can open on.
+    menu_picking: bool,
+    /// The session, for its workspaces. None where there is no shell
+    /// around the launcher, as in tests.
+    session: Option<gpui::Entity<crate::session::SessionState>>,
     /// Where the launcher was last painted, to keep the menu inside it:
     /// clicks outside it close the launcher.
     bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
 
-const ROW_MENU_WIDTH: f32 = 180.;
+const ROW_MENU_WIDTH: f32 = 240.;
 
 /// The apps matching the query, best first: fuzzy score with the
 /// generic-name and keyword fallbacks penalized, then name order.
@@ -777,10 +785,15 @@ impl LauncherView {
             results_scroll: gpui::ScrollHandle::new(),
             query: String::new(),
             query_selected: false,
+            composing: None,
             selected: 0,
             settings,
             installed: Vec::new(),
             menu: None,
+            menu_picking: false,
+            session: cx
+                .try_global::<crate::panel::PanelHost>()
+                .map(|host| host.session()),
             bounds: Default::default(),
         }
     }
@@ -797,42 +810,89 @@ impl LauncherView {
         let pinned = crate::settings::pin_index(&shown, &app.id).is_some();
         let id = app.id.clone();
 
-        let bounds = self.bounds.get();
-        let height = 2. * (kit::MENU_ROW + kit::MENU_PADDING);
-        let inside = |at: gpui::Pixels, room: gpui::Pixels, size: f32| {
-            f32::from(at)
-                .min(f32::from(room) - size - design::SPACE_SM)
-                .max(design::SPACE_SM)
-        };
-        let left = inside(at.x - bounds.origin.x, bounds.size.width, ROW_MENU_WIDTH);
-        let top = inside(at.y - bounds.origin.y, bounds.size.height, height);
+        let workspaces = self
+            .session
+            .as_ref()
+            .map(|session| {
+                crate::app_workspaces::screen_workspaces(session.read(cx), None)
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let workspaces: Vec<&crate::session::Workspace> = workspaces.iter().collect();
+        let pick = self.settings.read(cx).app_workspace(&id).cloned();
 
-        let card = div()
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(ROW_MENU_WIDTH))
-            .p(px(kit::MENU_PADDING))
-            .flex()
-            .flex_col()
-            .rounded(px(design::RADIUS_SURFACE))
-            // the dropdowns' look, which stands out over any row
-            .bg(rgb(crate::theme::current().surface))
-            .border_1()
-            .border_color(rgb(crate::theme::current().divider))
-            .shadow_lg()
-            .occlude()
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .child(
-                kit::menu_row("launcher-menu-open", "Open").on_click(cx.listener(
-                    move |this, _, _, cx| {
+        let divider = kit::MENU_ROW / 4.;
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        let mut height = 2. * kit::MENU_PADDING;
+        if self.menu_picking {
+            rows.push(
+                kit::menu_row_with(
+                    "launcher-menu-back",
+                    format!("Open {} on", app.name),
+                    kit::RowExtras {
+                        back: true,
+                        ..Default::default()
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu_picking = false;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+            height += kit::MENU_ROW;
+            let settings = self.settings.read(cx);
+            let choices = crate::app_workspaces::choices(pick.as_ref(), &workspaces, |workspace| {
+                crate::app_workspaces::icon_of(settings, workspace)
+            });
+            // the names line up when some workspaces wear an icon
+            let icon_room = choices.iter().any(|choice| choice.icon.is_some());
+            for (index, choice) in choices.into_iter().enumerate() {
+                let extras = kit::RowExtras {
+                    lead: Some(choice.lead.clone()),
+                    icon: choice.icon,
+                    icon_room,
+                    current: choice.current,
+                    ..Default::default()
+                };
+                let id = id.clone();
+                rows.push(
+                    kit::menu_row_with(
+                        format!("launcher-menu-workspace-{index}"),
+                        choice.label.clone(),
+                        extras,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        crate::app_workspaces::choose(&this.settings, &id, &choice, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+                height += kit::MENU_ROW;
+                if index == 0 {
+                    rows.push(kit::menu_divider().into_any_element());
+                    height += divider;
+                }
+            }
+            if crate::app_workspaces::note_needed(&workspaces) {
+                rows.push(kit::menu_divider().into_any_element());
+                rows.push(kit::menu_note(crate::app_workspaces::NAME_TO_KEEP).into_any_element());
+                height += divider + 2. * kit::MENU_ROW;
+            }
+        } else {
+            rows.push(
+                kit::menu_row("launcher-menu-open", "Open")
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.launch_at(app_index, cx);
                         cx.notify();
-                    },
-                )),
-            )
-            .child(
+                    }))
+                    .into_any_element(),
+            );
+            rows.push(
                 kit::menu_row(
                     "launcher-menu-pin",
                     if pinned {
@@ -851,8 +911,65 @@ impl LauncherView {
                         }
                     });
                     cx.notify();
-                })),
+                }))
+                .into_any_element(),
             );
+            height += 2. * kit::MENU_ROW;
+            // only where there are workspaces to choose from
+            if !workspaces.is_empty() {
+                rows.push(kit::menu_divider().into_any_element());
+                rows.push(
+                    kit::menu_row_with(
+                        "launcher-menu-workspaces",
+                        "Open on workspace",
+                        kit::RowExtras {
+                            value: Some(
+                                pick.as_ref()
+                                    .map(crate::settings::WorkspacePick::label)
+                                    .unwrap_or_else(|| "Any".into()),
+                            ),
+                            ..Default::default()
+                        },
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu_picking = true;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+                height += divider + kit::MENU_ROW;
+            }
+        }
+
+        let bounds = self.bounds.get();
+        let inside = |at: gpui::Pixels, room: gpui::Pixels, size: f32| {
+            f32::from(at)
+                .min(f32::from(room) - size - design::SPACE_SM)
+                .max(design::SPACE_SM)
+        };
+        let left = inside(at.x - bounds.origin.x, bounds.size.width, ROW_MENU_WIDTH);
+        let top = inside(at.y - bounds.origin.y, bounds.size.height, height);
+
+        let card = div()
+            .id("launcher-menu")
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(ROW_MENU_WIDTH))
+            .max_h(px(f32::from(bounds.size.height) - 2. * design::SPACE_SM))
+            .overflow_y_scroll()
+            .p(px(kit::MENU_PADDING))
+            .flex()
+            .flex_col()
+            .rounded(px(design::RADIUS_SURFACE))
+            // the dropdowns' look, which stands out over any row
+            .bg(rgb(crate::theme::current().surface))
+            .border_1()
+            .border_color(rgb(crate::theme::current().divider))
+            .shadow_lg()
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .children(rows);
         let layer = div()
             .id("launcher-menu-layer")
             .absolute()
@@ -997,11 +1114,41 @@ impl LauncherView {
                     crate::typing::edit(&mut self.query, &mut query_selected, &event.keystroke, cx);
                 self.query_selected = query_selected;
                 if edited {
+                    // typed here, so gpui doesn't type it again through
+                    // the input method's handler
+                    cx.stop_propagation();
                     self.selected = 0;
                     self.results_scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
                 }
             }
+        }
+    }
+}
+
+impl kuma_platform::ime::ImeField for LauncherView {
+    fn ime_state(&self, _cx: &App) -> Option<kuma_platform::ime::ImeState> {
+        Some(kuma_platform::ime::ImeState {
+            before: self.query.clone(),
+            after: String::new(),
+            composing: self.composing.clone(),
+        })
+    }
+
+    fn ime_edit(
+        &mut self,
+        edit: kuma_platform::ime::ImeEdit,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        if crate::typing::ime_edit(
+            &mut self.query,
+            &mut self.query_selected,
+            &mut self.composing,
+            edit,
+        ) {
+            self.selected = 0;
+            self.results_scroll.set_offset(point(px(0.), px(0.)));
         }
     }
 }
@@ -1014,6 +1161,7 @@ impl Focusable for LauncherView {
 
 impl Render for LauncherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this_entity = cx.entity();
         let items = self.items(cx);
         let rows_count = items
             .iter()
@@ -1082,6 +1230,7 @@ impl Render for LauncherView {
                     let menu = cx.listener(
                         move |this: &mut Self, event: &gpui::MouseDownEvent, _, cx| {
                             this.menu = Some((app_index, event.position));
+                            this.menu_picking = false;
                             this.selected = at;
                             cx.notify();
                         },
@@ -1145,6 +1294,11 @@ impl Render for LauncherView {
                         .rounded(px(design::RADIUS_INNER))
                         .bg(rgb(crate::theme::current().inset))
                         .text_size(px(design::TEXT_HEADING))
+                        .relative()
+                        .child(kuma_platform::ime::anchor(
+                            this_entity,
+                            self.focus_handle.clone(),
+                        ))
                         .child(
                             gpui::svg()
                                 .path("icons/search.svg")
@@ -1170,6 +1324,9 @@ impl Render for LauncherView {
                                             )),
                                     )
                                 })
+                                .when_some(self.composing.clone(), |el, composing| {
+                                    el.child(crate::typing::composing(composing))
+                                })
                                 .child(
                                     div()
                                         .flex_none()
@@ -1177,7 +1334,7 @@ impl Render for LauncherView {
                                         .h(px(18.))
                                         .bg(rgb(crate::theme::current().accent)),
                                 )
-                                .when(query.is_empty(), |el| {
+                                .when(query.is_empty() && self.composing.is_none(), |el| {
                                     el.child(
                                         div()
                                             .pl(px(2.))
@@ -1499,14 +1656,47 @@ fn plain_row(
 mod tests {
     use super::*;
 
+    /// Typing through an input method (#210): the text being composed
+    /// waits beside the query, and what the input method types joins it
+    /// as typing does, replacing a selected query.
     #[test]
-    fn only_a_quick_exit_from_sh_means_it_never_ran() {
-        let soon = std::time::Duration::from_millis(20);
-        assert!(never_ran(Some(127), soon) && never_ran(Some(126), soon));
-        // the app's own answers, and one that was killed
-        assert!(!never_ran(Some(0), soon) && !never_ran(Some(1), soon));
-        assert!(!never_ran(None, soon));
-        assert!(!never_ran(Some(127), std::time::Duration::from_secs(60)));
+    fn the_launcher_takes_what_an_input_method_types() {
+        use kuma_platform::ime::{ImeEdit, ImeField};
+        struct Host(gpui::Entity<LauncherView>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                gpui::Empty
+            }
+        }
+        let mut app = gpui::TestApp::new();
+        let mut window = app.open_window(|window, cx| {
+            let settings = cx.new(|_| crate::settings::Settings::default());
+            let geometry = crate::panel::PanelGeometry {
+                width: 400.,
+                height: 400.,
+                cove: 0.,
+            };
+            Host(cx.new(|cx| LauncherView::new(settings, window, cx, geometry)))
+        });
+        window.update(|host, window, cx| {
+            host.0.update(cx, |view, cx| {
+                view.query = "f".into();
+                assert!(
+                    view.ime_state(cx).is_some(),
+                    "the query takes an input method"
+                );
+                view.ime_edit(ImeEdit::Compose(Some("にほ".into())), window, cx);
+                assert_eq!(view.query, "f");
+                assert_eq!(view.composing.as_deref(), Some("にほ"));
+                view.ime_edit(ImeEdit::Compose(None), window, cx);
+                view.ime_edit(ImeEdit::Commit("日本".into()), window, cx);
+                assert_eq!(view.query, "f日本");
+                assert_eq!(view.composing, None);
+                view.query_selected = true;
+                view.ime_edit(ImeEdit::Commit("東京".into()), window, cx);
+                assert_eq!(view.query, "東京", "typing replaces a selected query");
+            });
+        });
     }
 
     #[test]

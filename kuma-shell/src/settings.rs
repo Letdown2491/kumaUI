@@ -1,4 +1,4 @@
-use std::{fs, path::PathBuf};
+use std::{collections::BTreeMap, fs, path::PathBuf};
 
 use crate::launcher::AppEntry;
 use gpui::Context;
@@ -96,7 +96,8 @@ pub const WIDGETS: &[WidgetSpec] = &[
         kind: WidgetKind::Workspaces,
         label: "Workspaces",
         icon: None,
-        modes: MODES_NONE,
+        // icons where workspaces have them, names, or both
+        modes: MODES_DATA,
     },
     WidgetSpec {
         kind: WidgetKind::WindowTitle,
@@ -858,10 +859,69 @@ pub struct Settings {
     pub sysinfo: SysInfoSettings,
     #[serde(default)]
     pub weather: WeatherConfig,
+    /// Always written, even empty: a save then removes only the icons
+    /// that went, and keeps what a newer version put beside them.
+    #[serde(default)]
+    pub workspaces: WorkspaceSettings,
     /// The file as it was read, for saving without losing what this
     /// version does not know (#201).
     #[serde(skip)]
     loaded: Loaded,
+}
+
+/// Workspaces by name: the icon each wears on the bar (#165). niri
+/// keeps the names; the icons are the shell's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WorkspaceSettings {
+    /// Workspace name to icon key (see `workspace_icons`). A key this
+    /// version doesn't know is kept, and the workspace shows its name.
+    #[serde(
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "icon_keys"
+    )]
+    pub icons: BTreeMap<String, String>,
+    /// The named workspaces that show only their icon on the bar, when
+    /// the widget shows icons and names.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "names")]
+    pub icon_only: Vec<String>,
+}
+
+/// Names this version can read: what isn't a string is dropped.
+fn names<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let list = Vec::<toml::Value>::deserialize(deserializer)?;
+    Ok(list
+        .into_iter()
+        .filter_map(|value| match value {
+            toml::Value::String(name) if !name.is_empty() => Some(name),
+            other => {
+                log::warn!("config: {other} is not a workspace name, ignoring it");
+                None
+            }
+        })
+        .collect())
+}
+
+/// The icons this version can read: a value that isn't a string is
+/// dropped, not the whole file.
+fn icon_keys<'de, D>(deserializer: D) -> Result<BTreeMap<String, String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let table = BTreeMap::<String, toml::Value>::deserialize(deserializer)?;
+    Ok(table
+        .into_iter()
+        .filter_map(|(name, value)| match value {
+            toml::Value::String(key) if !key.is_empty() && !name.is_empty() => Some((name, key)),
+            other => {
+                log::warn!("config: {other} is not a workspace icon, ignoring it");
+                None
+            }
+        })
+        .collect())
 }
 
 /// What the launcher's search covers besides apps.
@@ -1106,6 +1166,84 @@ pub struct DockSettings {
     /// The old key, which held file paths: read, never written.
     #[serde(rename = "pinned", skip_serializing)]
     old_pins: Option<Vec<String>>,
+    /// The workspace each app opens on, by desktop ID. An app that is
+    /// not here opens wherever you are.
+    #[serde(
+        skip_serializing_if = "BTreeMap::is_empty",
+        deserialize_with = "workspace_picks"
+    )]
+    pub workspaces: BTreeMap<String, WorkspacePick>,
+}
+
+/// The workspace an app opens on: a name, which holds wherever it is,
+/// or a number, for a workspace with no name. A number counts on the
+/// screen in use.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum WorkspacePick {
+    Number(u8),
+    Name(String),
+}
+
+impl WorkspacePick {
+    /// How a menu says it.
+    pub fn label(&self) -> String {
+        match self {
+            WorkspacePick::Name(name) => name.clone(),
+            WorkspacePick::Number(number) => format!("Workspace {number}"),
+        }
+    }
+}
+
+/// `name_workspace_icon` without the commit. True when it changed.
+fn name_icon_in(
+    workspaces: &mut WorkspaceSettings,
+    old: Option<&str>,
+    new: Option<&str>,
+    icon: Option<&str>,
+    icon_only: bool,
+) -> bool {
+    let before = workspaces.clone();
+    let named = |name: &str, other: Option<&str>| {
+        other.is_some_and(|other| name.eq_ignore_ascii_case(other))
+    };
+    workspaces
+        .icons
+        .retain(|name, _| !named(name, old) && !named(name, new));
+    workspaces
+        .icon_only
+        .retain(|name| !named(name, old) && !named(name, new));
+    if let (Some(new), Some(icon)) = (new, icon) {
+        workspaces.icons.insert(new.to_string(), icon.to_string());
+        if icon_only {
+            workspaces.icon_only.push(new.to_string());
+        }
+    }
+    *workspaces != before
+}
+
+/// The picks this version can read: one that is neither a name nor a
+/// number (a newer shell wrote it) is dropped, not the whole file.
+fn workspace_picks<'de, D>(deserializer: D) -> Result<BTreeMap<String, WorkspacePick>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let table = BTreeMap::<String, toml::Value>::deserialize(deserializer)?;
+    Ok(table
+        .into_iter()
+        .filter_map(
+            |(id, value)| match WorkspacePick::deserialize(value.clone()) {
+                Ok(WorkspacePick::Name(name)) if name.is_empty() => None,
+                Ok(pick) => Some((id, pick)),
+                Err(_) => {
+                    log::warn!(
+                        "config: {value} is not a workspace this version knows, ignoring it"
+                    );
+                    None
+                }
+            },
+        )
+        .collect())
 }
 
 impl DockSettings {
@@ -1205,6 +1343,7 @@ impl Default for DockSettings {
             launcher: true,
             pins: None,
             old_pins: None,
+            workspaces: BTreeMap::new(),
         }
     }
 }
@@ -1371,6 +1510,7 @@ impl Default for Settings {
             clock: ClockSettings::default(),
             sysinfo: SysInfoSettings::default(),
             weather: WeatherConfig::default(),
+            workspaces: WorkspaceSettings::default(),
             loaded: Loaded::default(),
         }
     }
@@ -2057,6 +2197,104 @@ impl Settings {
 
     /// Pin an app at the end. `shown` is the pins on show (see
     /// [`DockSettings::shown_pins`]), here and below.
+    /// The workspace an app opens on, if one was chosen. Case never
+    /// matters, as with pins.
+    pub fn app_workspace(&self, id: &str) -> Option<&WorkspacePick> {
+        self.dock
+            .workspaces
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(id))
+            .map(|(_, pick)| pick)
+    }
+
+    /// Choose the workspace an app opens on, or None for wherever you
+    /// are.
+    pub fn set_app_workspace(
+        &mut self,
+        id: &str,
+        pick: Option<WorkspacePick>,
+        cx: &mut Context<Self>,
+    ) {
+        let before = self.dock.workspaces.clone();
+        self.dock
+            .workspaces
+            .retain(|key, _| !key.eq_ignore_ascii_case(id));
+        if let Some(pick) = pick {
+            self.dock.workspaces.insert(id.to_string(), pick);
+        }
+        if self.dock.workspaces != before {
+            self.commit(cx);
+        }
+    }
+
+    /// The icon a named workspace wears, by its key. Case never
+    /// matters, as niri's names don't.
+    pub fn workspace_icon(&self, name: &str) -> Option<&str> {
+        self.workspaces
+            .icons
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(name))
+            .map(|(_, icon)| icon.as_str())
+    }
+
+    /// Whether a named workspace shows only its icon on the bar.
+    pub fn workspace_icon_only(&self, name: &str) -> bool {
+        self.workspaces
+            .icon_only
+            .iter()
+            .any(|only| only.eq_ignore_ascii_case(name))
+    }
+
+    /// A workspace was named, renamed or lost its name: `old` is the
+    /// name it had and `new` the one it has now. The icon, and whether
+    /// the bar shows only the icon, go with the new name, or nowhere
+    /// when there is none.
+    pub fn name_workspace_icon(
+        &mut self,
+        old: Option<&str>,
+        new: Option<&str>,
+        icon: Option<&str>,
+        icon_only: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if name_icon_in(&mut self.workspaces, old, new, icon, icon_only) {
+            self.commit(cx);
+        }
+    }
+
+    /// How the workspaces widget shows its buttons: the first one
+    /// placed on the bar, as the card can't tell which bar it is under.
+    pub fn workspaces_mode(&self) -> Option<WidgetMode> {
+        self.bar
+            .left
+            .iter()
+            .chain(&self.bar.center)
+            .chain(&self.bar.right)
+            .find(|config| config.kind.builtin() == Some(WidgetKind::Workspaces))
+            .map(|config| config.mode)
+    }
+
+    /// Every app that opens on `from` opens on `to` from now on: a
+    /// workspace got a name, or a new one.
+    pub fn follow_workspace(
+        &mut self,
+        from: &WorkspacePick,
+        to: &WorkspacePick,
+        apps: &[String],
+        cx: &mut Context<Self>,
+    ) {
+        let mut changed = false;
+        for (id, pick) in &mut self.dock.workspaces {
+            if pick == from && apps.iter().any(|app| app.eq_ignore_ascii_case(id)) {
+                *pick = to.clone();
+                changed = true;
+            }
+        }
+        if changed {
+            self.commit(cx);
+        }
+    }
+
     pub fn dock_pin(&mut self, id: &str, shown: &[String], cx: &mut Context<Self>) {
         let pin = |pins: &mut Vec<String>| {
             if pin_index(pins, id).is_none() {
@@ -2108,8 +2346,112 @@ mod tests {
         );
     }
 
+    #[test]
+    fn app_workspaces_keep_names_and_numbers() {
+        let text =
+            "[dock.workspaces]\nfirefox = \"Web\"\nkuma-term = 3\nodd = true\nblank = \"\"\n";
+        let mut settings = Settings::from_text(text).expect("loads");
+        assert_eq!(
+            settings.app_workspace("Firefox"),
+            Some(&WorkspacePick::Name("Web".into()))
+        );
+        assert_eq!(
+            settings.app_workspace("kuma-term"),
+            Some(&WorkspacePick::Number(3))
+        );
+        // what this version can't read is left out, not the file
+        assert_eq!(settings.dock.workspaces.len(), 2);
+        settings.dock.workspaces.remove("firefox");
+        let dock = saved(&settings)["dock"]["workspaces"].clone();
+        assert_eq!(dock.get("kuma-term"), Some(&toml::Value::Integer(3)));
+        assert!(dock.get("firefox").is_none());
+    }
+
     fn saved(settings: &Settings) -> toml::Table {
         toml::from_str(&settings.merged().unwrap().1).unwrap()
+    }
+
+    #[test]
+    fn a_workspace_icon_goes_with_its_name() {
+        let text = "[workspaces]\nlayout = \"rows\"\nicon_only = [\"Dev\", 4]\n\n[workspaces.icons]\nDev = \"code\"\nWeb = \"rocket\"\nodd = 3\n";
+        let mut settings = Settings::from_text(text).expect("loads");
+        assert_eq!(settings.workspace_icon("dev"), Some("code"));
+        assert!(settings.workspace_icon_only("DEV"));
+        assert!(!settings.workspace_icon_only("Web"));
+        // a newer version's icon is kept, though this one can't draw it
+        assert_eq!(settings.workspace_icon("Web"), Some("rocket"));
+        assert_eq!(settings.workspaces.icons.len(), 2);
+        assert_eq!(settings.workspaces.icon_only, ["Dev"]);
+
+        let workspaces = &mut settings.workspaces;
+        // a rename takes it along, and only one name ever has it
+        assert!(name_icon_in(
+            workspaces,
+            Some("dev"),
+            Some("Code"),
+            Some("code"),
+            true
+        ));
+        assert!(!name_icon_in(
+            workspaces,
+            Some("Code"),
+            Some("Code"),
+            Some("code"),
+            true
+        ));
+        assert_eq!(settings.workspace_icon("code"), Some("code"));
+        assert!(settings.workspace_icon_only("Code"));
+        assert_eq!(settings.workspace_icon("Dev"), None);
+        assert!(!settings.workspace_icon_only("Dev"));
+        let saved_now = saved(&settings);
+        assert_eq!(
+            saved_now["workspaces"]["icons"]["Code"].as_str(),
+            Some("code")
+        );
+        assert!(saved_now["workspaces"]["icons"].get("Dev").is_none());
+        assert_eq!(
+            saved_now["workspaces"]["icon_only"][0].as_str(),
+            Some("Code")
+        );
+
+        // the name shows again
+        let workspaces = &mut settings.workspaces;
+        assert!(name_icon_in(
+            workspaces,
+            Some("Code"),
+            Some("Code"),
+            Some("code"),
+            false
+        ));
+        assert!(!settings.workspace_icon_only("Code"));
+
+        // a name removed takes its icon, and what a newer version keeps
+        // beside the icons stays
+        let workspaces = &mut settings.workspaces;
+        assert!(name_icon_in(
+            workspaces,
+            Some("Code"),
+            None,
+            Some("code"),
+            true
+        ));
+        assert!(name_icon_in(
+            workspaces,
+            Some("Web"),
+            Some("Web"),
+            None,
+            true
+        ));
+        assert!(settings.workspaces.icons.is_empty());
+        assert!(settings.workspaces.icon_only.is_empty());
+        let saved_now = saved(&settings);
+        assert_eq!(saved_now["workspaces"]["layout"].as_str(), Some("rows"));
+        assert!(saved_now["workspaces"].get("icons").is_none());
+        assert!(saved_now["workspaces"].get("icon_only").is_none());
+
+        // a file without icons gains no section
+        let plain = Settings::from_text("").expect("loads");
+        assert!(saved(&plain).get("workspaces").is_none());
     }
 
     #[test]
@@ -2838,7 +3180,7 @@ kind = \"nostr\"
         // every widget's default mode is one its own dial offers, and
         // the dials read as designed: the apps button is icon-only
         // (an action, not a readout), the clock's dial is what it
-        // says, never how, and the workspaces row has no dial at all
+        // says, never how
         for spec in WIDGETS {
             assert!(
                 spec.modes.is_empty() || spec.modes.contains(&spec.kind.default_mode()),
@@ -2857,7 +3199,7 @@ kind = \"nostr\"
             WidgetKind::Clock.modes(),
             &[WidgetMode::DateTime, WidgetMode::Time, WidgetMode::Date]
         );
-        assert!(WidgetKind::Workspaces.modes().is_empty());
+        assert_eq!(WidgetKind::Workspaces.modes(), MODES_DATA);
     }
 
     #[test]
