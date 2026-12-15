@@ -97,18 +97,32 @@ pub struct Choice {
     /// The workspace's id, where it is on the screen.
     pub workspace: Option<u64>,
     pub current: bool,
+    /// The icon the workspace wears, as an asset path.
+    pub icon: Option<&'static str>,
+}
+
+/// The icon a workspace wears, as an asset path: one named, with an
+/// icon this version knows.
+pub fn icon_of(settings: &Settings, workspace: &Workspace) -> Option<&'static str> {
+    let key = settings.workspace_icon(workspace.own_name()?)?;
+    crate::workspace_icons::find(key).map(|icon| icon.path)
 }
 
 /// The list: any workspace, then each on the screen in order. A pick
 /// that is not on the screen comes after them, so the list still says
 /// what is chosen.
-pub fn choices(pick: Option<&WorkspacePick>, workspaces: &[&Workspace]) -> Vec<Choice> {
+pub fn choices(
+    pick: Option<&WorkspacePick>,
+    workspaces: &[&Workspace],
+    icon: impl Fn(&Workspace) -> Option<&'static str>,
+) -> Vec<Choice> {
     let mut list = vec![Choice {
         label: "Any workspace".into(),
         lead: String::new(),
         pick: None,
         workspace: None,
         current: pick.is_none(),
+        icon: None,
     }];
     for workspace in workspaces {
         let this = pick_for(workspace);
@@ -118,6 +132,7 @@ pub fn choices(pick: Option<&WorkspacePick>, workspaces: &[&Workspace]) -> Vec<C
             current: pick == Some(&this),
             pick: Some(this),
             workspace: Some(workspace.id),
+            icon: icon(workspace),
         });
     }
     if let Some(pick) = pick
@@ -129,6 +144,7 @@ pub fn choices(pick: Option<&WorkspacePick>, workspaces: &[&Workspace]) -> Vec<C
             pick: Some(pick.clone()),
             workspace: None,
             current: true,
+            icon: None,
         });
     }
     list
@@ -315,6 +331,15 @@ fn look(
         follows
     };
     for follow in follows {
+        // a renamed workspace keeps its icon; the naming card moves it
+        // itself, so this only acts where the old name still has one
+        if let (WorkspacePick::Name(old), WorkspacePick::Name(new)) = (&follow.from, &follow.to) {
+            settings.update(cx, |settings, cx| {
+                if let Some(icon) = settings.workspace_icon(old).map(str::to_string) {
+                    settings.name_workspace_icon(Some(old), Some(new), Some(&icon), cx);
+                }
+            });
+        }
         settings.update(cx, |settings, cx| {
             let apps: Vec<String> = settings
                 .dock

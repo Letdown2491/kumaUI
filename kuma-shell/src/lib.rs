@@ -82,6 +82,7 @@ pub mod weather;
 pub mod weather_panel;
 pub mod widgets;
 pub mod wifi_panel;
+pub mod workspace_icons;
 pub mod workspace_name;
 
 /// The version line every surface carries: the crate version plus the

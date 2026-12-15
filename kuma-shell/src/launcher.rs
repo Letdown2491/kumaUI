@@ -843,12 +843,17 @@ impl LauncherView {
                 .into_any_element(),
             );
             height += kit::MENU_ROW;
-            for (index, choice) in crate::app_workspaces::choices(pick.as_ref(), &workspaces)
-                .into_iter()
-                .enumerate()
-            {
+            let settings = self.settings.read(cx);
+            let choices = crate::app_workspaces::choices(pick.as_ref(), &workspaces, |workspace| {
+                crate::app_workspaces::icon_of(settings, workspace)
+            });
+            // the names line up when some workspaces wear an icon
+            let icon_room = choices.iter().any(|choice| choice.icon.is_some());
+            for (index, choice) in choices.into_iter().enumerate() {
                 let extras = kit::RowExtras {
                     lead: Some(choice.lead.clone()),
+                    icon: choice.icon,
+                    icon_room,
                     current: choice.current,
                     ..Default::default()
                 };

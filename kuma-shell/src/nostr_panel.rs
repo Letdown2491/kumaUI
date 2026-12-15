@@ -662,7 +662,6 @@ fn header(vault: Option<&VaultFact>, cx: &mut Context<NostrSignerView>) -> Div {
             div()
                 .text_size(px(design::TEXT_SMALL))
                 .text_color(rgb(theme.text_dim))
-                .font_family("monospace")
                 .child(nostr::short(npub))
         }))
         .when(exists, |el| {
@@ -1772,7 +1771,6 @@ fn key_pane(
         .children(npub.map(|npub| {
             div()
                 .text_size(px(design::TEXT_SMALL))
-                .font_family("monospace")
                 .text_color(rgb(theme.text_dim))
                 .truncate()
                 .child(npub)

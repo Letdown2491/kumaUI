@@ -25,6 +25,8 @@ const TOOLTIP_ROOM: f32 = 200.;
 struct WorkspaceItem {
     id: u64,
     label: String,
+    /// The icon it wears, where it has one and the mode shows it.
+    icon: Option<&'static str>,
     focused: bool,
     active: bool,
     urgent: bool,
@@ -590,6 +592,15 @@ impl ShellBar {
         widget.mode = room.mode(kind, widget.mode, needs_attention(kind, sysmon));
         match kind {
             WidgetKind::Workspaces => {
+                let settings = self.settings.read(cx);
+                let icon_of = |workspace: &crate::session::Workspace| {
+                    if widget.mode == WidgetMode::Text {
+                        return None;
+                    }
+                    let name = workspace.own_name()?;
+                    crate::workspace_icons::find(settings.workspace_icon(name)?)
+                        .map(|icon| icon.path)
+                };
                 let workspaces: Vec<WorkspaceItem> = niri
                     .workspaces_on(workspace_output(niri, &self.output))
                     .into_iter()
@@ -599,6 +610,7 @@ impl ShellBar {
                             .name
                             .clone()
                             .unwrap_or_else(|| workspace.idx.to_string()),
+                        icon: icon_of(workspace),
                         focused: workspace.is_focused,
                         active: workspace.is_active,
                         urgent: workspace.is_urgent,
@@ -606,7 +618,7 @@ impl ShellBar {
                     })
                     .collect();
                 Some(
-                    workspaces_widget(&workspaces, &self.output, cx, tooltips_on)
+                    workspaces_widget(&workspaces, widget.mode, &self.output, cx, tooltips_on)
                         .into_any_element(),
                 )
             }
@@ -2298,6 +2310,7 @@ fn media_button(playing: bool, enabled: bool, cx: &Context<ShellBar>) -> gpui::S
 
 fn workspaces_widget(
     items: &[WorkspaceItem],
+    mode: WidgetMode,
     output: &str,
     cx: &Context<ShellBar>,
     tooltips_on: bool,
@@ -2365,6 +2378,19 @@ fn workspaces_widget(
                 bar_button(workspace.id)
             };
             let target = workspace.target.clone();
+            // the icon wears the label's color, whatever the state
+            let theme = crate::theme::current();
+            let fg = if workspace.focused {
+                theme.accent_text
+            } else if showing || workspace.active && !workspace.urgent {
+                theme.text
+            } else if workspace.urgent {
+                crate::theme::URGENT
+            } else {
+                theme.text_dim
+            };
+            // Icon mode shows the name only where there is no icon
+            let show_label = workspace.icon.is_none() || mode != WidgetMode::Icon;
             area
                 // these are closer together
                 .px(px(2.))
@@ -2442,7 +2468,17 @@ fn workspaces_widget(
                                 rgb(crate::theme::current().text_dim)
                             })
                         })
-                        .child(workspace.label.clone())
+                        .gap(px(5.))
+                        .when_some(workspace.icon, |el, icon| {
+                            el.child(
+                                svg()
+                                    .path(icon)
+                                    .flex_none()
+                                    .size(px(14.))
+                                    .text_color(rgb(fg)),
+                            )
+                        })
+                        .when(show_label, |el| el.child(workspace.label.clone()))
                         // the dock's mark: a window there wants attention
                         .when(workspace.urgent, |el| {
                             el.child(

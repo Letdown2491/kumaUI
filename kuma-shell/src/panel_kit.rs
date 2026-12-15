@@ -61,6 +61,8 @@ pub fn menu_row(
 pub const MENU_MARK: f32 = 8.;
 /// The column before a menu row's label, for a number or the way back.
 pub const MENU_LEAD: f32 = 16.;
+/// A menu row's icon, such as a workspace's.
+pub const MENU_ICON: f32 = 14.;
 /// The arrow on a menu row that opens more, or goes back.
 pub const MENU_CHEVRON: f32 = 14.;
 
@@ -71,6 +73,11 @@ pub struct RowExtras {
     pub back: bool,
     /// Before the label, such as a workspace's number.
     pub lead: Option<String>,
+    /// An icon between the lead and the label, such as a workspace's.
+    pub icon: Option<&'static str>,
+    /// Room for an icon whether or not this row has one, so the labels
+    /// of a list where some rows do line up.
+    pub icon_room: bool,
     /// What is chosen, after the label, for a row that opens more.
     pub value: Option<String>,
     /// The mark at the end.
@@ -86,6 +93,9 @@ impl RowExtras {
         }
         if self.back || self.lead.is_some() {
             width += MENU_LEAD + design::SPACE_SM;
+        }
+        if self.icon_room || self.icon.is_some() {
+            width += MENU_ICON + design::SPACE_SM;
         }
         if let Some(value) = &self.value {
             width +=
@@ -105,9 +115,19 @@ pub fn menu_row_with(
     let RowExtras {
         back,
         lead,
+        icon,
+        icon_room,
         value,
         current,
     } = extras;
+    let leads = back || lead.is_some();
+    // where the icon goes: after the lead, if there is one
+    let icon_left = design::SPACE_MD
+        + if leads {
+            MENU_LEAD + design::SPACE_SM
+        } else {
+            0.
+        };
     let before = |child: gpui::AnyElement| {
         div()
             .absolute()
@@ -121,8 +141,28 @@ pub fn menu_row_with(
             .child(child)
     };
     menu_row(id, label)
-        .when(back || lead.is_some(), |el| {
+        .when(leads, |el| {
             el.pl(px(design::SPACE_MD + MENU_LEAD + design::SPACE_SM))
+        })
+        .when(icon_room || icon.is_some(), |el| {
+            el.pl(px(icon_left + MENU_ICON + design::SPACE_SM))
+        })
+        .when_some(icon, |el, icon| {
+            el.child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .left(px(icon_left))
+                    .flex()
+                    .items_center()
+                    .child(
+                        gpui::svg()
+                            .path(icon)
+                            .size(px(MENU_ICON))
+                            .text_color(rgb(theme.text_dim)),
+                    ),
+            )
         })
         .when(back, |el| {
             el.text_color(rgb(theme.text_dim)).child(before(

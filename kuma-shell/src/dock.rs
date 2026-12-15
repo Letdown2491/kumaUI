@@ -1233,6 +1233,7 @@ fn full_row(
             lead,
             value,
             current,
+            ..Default::default()
         },
         act,
     }
@@ -1243,6 +1244,7 @@ fn workspace_items(
     label: &str,
     pick: Option<&WorkspacePick>,
     workspaces: &[&Workspace],
+    icon: impl Fn(&Workspace) -> Option<&'static str>,
 ) -> Vec<MenuItem> {
     let mut items = vec![full_row(
         &format!("Open {label} on"),
@@ -1251,17 +1253,22 @@ fn workspace_items(
         None,
         None,
     )];
-    for (index, choice) in crate::app_workspaces::choices(pick, workspaces)
-        .into_iter()
-        .enumerate()
-    {
-        items.push(full_row(
+    let choices = crate::app_workspaces::choices(pick, workspaces, icon);
+    // the names line up when some workspaces wear an icon
+    let icon_room = choices.iter().any(|choice| choice.icon.is_some());
+    for (index, choice) in choices.into_iter().enumerate() {
+        let mut row = full_row(
             &choice.label,
             MenuAct::Pick(choice.clone()),
             choice.current,
             Some(choice.lead.clone()),
             None,
-        ));
+        );
+        if let MenuItem::Row { extras, .. } = &mut row {
+            extras.icon = choice.icon;
+            extras.icon_room = icon_room;
+        }
+        items.push(row);
         // any workspace stands apart from the rest
         if index == 0 {
             items.push(MenuItem::Divider);
@@ -1466,7 +1473,9 @@ impl Render for DockMenuView {
                 if self.picking && context.app.is_some() {
                     (
                         String::new(),
-                        workspace_items(&context.label, pick, &workspaces),
+                        workspace_items(&context.label, pick, &workspaces, |workspace| {
+                            crate::app_workspaces::icon_of(self.settings.read(cx), workspace)
+                        }),
                     )
                 } else {
                     // only an app can be told where to open, and only
@@ -1999,7 +2008,7 @@ mod tests {
         let mail = workspace(10, 1, Some("Mail"));
         let third = workspace(11, 3, None);
         let rows = |pick: Option<&WorkspacePick>| -> Vec<String> {
-            workspace_items("Web", pick, &[&mail, &third])
+            workspace_items("Web", pick, &[&mail, &third], |_| None)
                 .into_iter()
                 .map(|item| match item {
                     MenuItem::Divider => "-".into(),

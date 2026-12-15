@@ -1,11 +1,12 @@
 //! Naming a workspace from the bar (#165): a right-click on a workspace
 //! opens this card under it. The name is set at once and kept in
 //! niri's local.kdl, so it lasts after you log out. Apps chosen to open
-//! on the workspace follow its new name.
+//! on the workspace follow its new name. The card also picks the icon
+//! the workspace wears on the bar, kept by its name in the settings.
 
 use gpui::{
-    App, Context, Entity, FocusHandle, FontWeight, KeyDownEvent, Render, Window, div, prelude::*,
-    px, rgb,
+    App, ClickEvent, Context, Div, Entity, FocusHandle, FontWeight, KeyDownEvent, Render,
+    SharedString, Window, div, prelude::*, px, rgb, svg,
 };
 use kuma_platform::design;
 
@@ -82,6 +83,30 @@ fn check(
     Ok(name.to_string())
 }
 
+/// What Save does.
+#[derive(Clone, Debug, PartialEq)]
+enum Save {
+    /// Name it this, with the icon chosen.
+    Name(String),
+    /// Keep the name and change the icon.
+    Icon,
+}
+
+/// What Save would do, or why it can't: the name's check, and a
+/// changed icon on a name that stays.
+fn decide(
+    text: &str,
+    icon_changed: bool,
+    target: &NameTarget,
+    workspaces: &[Workspace],
+) -> Result<Save, Option<String>> {
+    match check(text, target, workspaces) {
+        Ok(name) => Ok(Save::Name(name)),
+        Err(None) if icon_changed && target.name.as_deref() == Some(text.trim()) => Ok(Save::Icon),
+        Err(why) => Err(why),
+    }
+}
+
 /// "Michi opens here", "Michi and Zen open here": the apps that open
 /// on the workspace.
 fn apps_open_here(names: &[String]) -> Option<String> {
@@ -101,6 +126,12 @@ pub struct WorkspaceNameView {
     text: String,
     selected: bool,
     composing: Option<String>,
+    /// The icon chosen, by key, and the one it had.
+    icon: Option<&'static str>,
+    icon_before: Option<&'static str>,
+    /// The text is an icon's name the card filled in, so picking
+    /// another icon may replace it.
+    auto_named: bool,
     error: Option<String>,
     /// Saving: the buttons wait.
     busy: bool,
@@ -120,6 +151,12 @@ impl WorkspaceNameView {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
+        let icon = target
+            .as_ref()
+            .and_then(|target| target.name.as_deref())
+            .and_then(|name| settings.read(cx).workspace_icon(name))
+            .and_then(crate::workspace_icons::find)
+            .map(|icon| icon.key);
         cx.spawn(async move |this, cx| {
             let apps = cx
                 .background_spawn(async { crate::launcher::load_apps_by_id() })
@@ -142,6 +179,9 @@ impl WorkspaceNameView {
             target,
             selected: false,
             composing: None,
+            icon,
+            icon_before: icon,
+            auto_named: false,
             error: None,
             busy: false,
             apps: Vec::new(),
@@ -167,6 +207,45 @@ impl WorkspaceNameView {
             .collect()
     }
 
+    /// Choose an icon, or none. A workspace with no name yet gets the
+    /// icon's, ready to type over.
+    fn pick_icon(&mut self, key: Option<&'static str>, cx: &mut Context<Self>) {
+        self.icon = key;
+        self.error = None;
+        let label = key
+            .and_then(crate::workspace_icons::find)
+            .map(|icon| icon.label);
+        if let Some(label) = label
+            && (self.text.trim().is_empty() || self.auto_named)
+            && self
+                .target
+                .as_ref()
+                .is_some_and(|target| target.name.is_none())
+        {
+            self.text = label.to_string();
+            self.selected = true;
+            self.auto_named = true;
+        }
+        cx.notify();
+    }
+
+    /// Do what Save says.
+    fn commit(&mut self, save: Save, cx: &mut Context<Self>) {
+        match save {
+            Save::Name(name) => self.save(Some(name), cx),
+            Save::Icon => {
+                let (Some(target), icon) = (self.target.clone(), self.icon) else {
+                    return;
+                };
+                self.settings.update(cx, |settings, cx| {
+                    let name = target.name.as_deref();
+                    settings.name_workspace_icon(name, name, icon, cx);
+                });
+                crate::panel::close_panels(cx);
+            }
+        }
+    }
+
     /// Name it `name`, or take its name away.
     fn save(&mut self, name: Option<String>, cx: &mut Context<Self>) {
         let Some(target) = self.target.clone() else {
@@ -175,6 +254,7 @@ impl WorkspaceNameView {
         if self.busy {
             return;
         }
+        let icon = self.icon;
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -203,6 +283,15 @@ impl WorkspaceNameView {
                 };
                 // the name is set, even where the store failed
                 if saved.is_ok() {
+                    // and the icon goes with the name, or with it
+                    this.settings.update(cx, |settings, cx| {
+                        settings.name_workspace_icon(
+                            target.name.as_deref(),
+                            name.as_deref(),
+                            icon,
+                            cx,
+                        );
+                    });
                     this.settings.update(cx, |settings, cx| {
                         let apps: Vec<String> = settings
                             .dock
@@ -244,8 +333,9 @@ impl WorkspaceNameView {
                 cx.stop_propagation();
                 let workspaces = self.session.read(cx).workspaces().to_vec();
                 if let Some(target) = &self.target {
-                    match check(&self.text, target, &workspaces) {
-                        Ok(name) => self.save(Some(name), cx),
+                    let icon_changed = self.icon != self.icon_before;
+                    match decide(&self.text, icon_changed, target, &workspaces) {
+                        Ok(save) => self.commit(save, cx),
                         Err(Some(problem)) => {
                             self.error = Some(problem);
                             cx.notify();
@@ -264,6 +354,7 @@ impl WorkspaceNameView {
                     // the input method's handler
                     cx.stop_propagation();
                     self.error = None;
+                    self.auto_named = false;
                     cx.notify();
                 }
                 self.selected = selected;
@@ -294,6 +385,7 @@ impl kuma_platform::ime::ImeField for WorkspaceNameView {
             edit,
         ) {
             self.error = None;
+            self.auto_named = false;
         }
         cx.notify();
     }
@@ -312,7 +404,12 @@ impl Render for WorkspaceNameView {
             );
         };
         let workspaces = self.session.read(cx).workspaces().to_vec();
-        let checked = check(&self.text, &target, &workspaces);
+        let checked = decide(
+            &self.text,
+            self.icon != self.icon_before,
+            &target,
+            &workspaces,
+        );
         let problem = self
             .error
             .clone()
@@ -321,9 +418,14 @@ impl Render for WorkspaceNameView {
             Some(name) => format!("Rename {name}"),
             None => format!("Name workspace {}", target.idx),
         };
+        let lasts = if self.icon.is_some() {
+            "The name and icon last after you log out."
+        } else {
+            "The name lasts after you log out."
+        };
         let hint = match apps_open_here(&self.apps_here(&target, cx)) {
-            Some(apps) => format!("The name lasts after you log out. {apps}"),
-            None => "The name lasts after you log out.".to_string(),
+            Some(apps) => format!("{lasts} {apps}"),
+            None => lasts.to_string(),
         };
         let focused = self.focus.is_focused(window);
 
@@ -371,10 +473,10 @@ impl Render for WorkspaceNameView {
             });
 
         let ready = checked.clone().ok().filter(|_| !self.busy);
-        let save_label = if target.name.is_some() {
-            "Rename"
-        } else {
-            "Name"
+        let save_label = match (&target.name, &checked) {
+            (None, _) => "Name",
+            (Some(_), Ok(Save::Icon)) => "Save",
+            (Some(_), _) => "Rename",
         };
         let view = cx.entity();
         let save = kit::button(
@@ -385,8 +487,8 @@ impl Render for WorkspaceNameView {
             {
                 let view = view.clone();
                 move |_, _, cx| {
-                    if let Some(name) = ready.clone() {
-                        view.update(cx, |this, cx| this.save(Some(name), cx));
+                    if let Some(save) = ready.clone() {
+                        view.update(cx, |this, cx| this.commit(save, cx));
                     }
                 }
             },
@@ -427,6 +529,14 @@ impl Render for WorkspaceNameView {
                     .child(title),
             )
             .child(field)
+            .child(
+                div()
+                    .text_size(px(design::TEXT_SMALL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(rgb(theme.text_dim))
+                    .child("Icon"),
+            )
+            .child(icon_grid(self.icon, cx))
             .when_some(problem, |el, problem| {
                 el.child(
                     div()
@@ -460,6 +570,49 @@ impl Render for WorkspaceNameView {
     }
 }
 
+/// The icons to choose from, None first, eight to a row. Each says
+/// its name on hover.
+fn icon_grid(chosen: Option<&'static str>, cx: &mut Context<WorkspaceNameView>) -> Div {
+    let theme = crate::theme::current();
+    let none = std::iter::once((None, "No icon", "icons/x.svg"));
+    let icons = crate::workspace_icons::ICONS
+        .iter()
+        .map(|icon| (Some(icon.key), icon.label, icon.path));
+    let cells = none.chain(icons).map(|(key, label, path)| {
+        let on = key == chosen;
+        div()
+            .id(SharedString::from(format!(
+                "workspace-icon-{}",
+                key.unwrap_or("none")
+            )))
+            .size(px(30.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(7.))
+            .cursor_pointer()
+            .when(on, |el| el.bg(rgb(theme.accent)))
+            .when(!on, |el| el.hover(|el| el.bg(rgb(theme.surface_hover))))
+            .tooltip(kit::text_tooltip(label.into()))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.pick_icon(key, cx)))
+            .child(svg().path(path).size(px(16.)).text_color(rgb(if on {
+                theme.accent_text
+            } else if key.is_none() {
+                theme.text_dim
+            } else {
+                theme.text
+            })))
+    });
+    div()
+        .flex()
+        .flex_wrap()
+        .gap(px(6.))
+        .p(px(4.))
+        .rounded(px(design::RADIUS_CONTROL))
+        .bg(rgb(theme.inset))
+        .children(cells)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,6 +643,24 @@ mod tests {
         let named = NameTarget::of(&workspaces[0]);
         assert_eq!(check("Web", &named, &workspaces), Err(None));
         assert_eq!(check("WEB", &named, &workspaces), Ok("WEB".into()));
+    }
+
+    #[test]
+    fn a_new_icon_alone_can_be_saved() {
+        let workspaces = [workspace(1, 1, Some("Dev")), workspace(2, 2, None)];
+        let named = NameTarget::of(&workspaces[0]);
+        // the same name and a new icon: Save keeps the name
+        assert_eq!(decide("Dev", true, &named, &workspaces), Ok(Save::Icon));
+        assert_eq!(decide("Dev", false, &named, &workspaces), Err(None));
+        // a new name carries the icon with it
+        assert_eq!(
+            decide("Code", true, &named, &workspaces),
+            Ok(Save::Name("Code".into()))
+        );
+        // an icon is no reason to save an empty name, or a bad one
+        let unnamed = NameTarget::of(&workspaces[1]);
+        assert_eq!(decide("", true, &unnamed, &workspaces), Err(None));
+        assert!(decide("dev", true, &unnamed, &workspaces).is_err());
     }
 
     #[test]
