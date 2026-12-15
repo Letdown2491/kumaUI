@@ -48,4 +48,4 @@ kumaOS tests every field below, and [its contract](https://github.com/Letdown249
 
 Before 45.13.0 only the document was promised, not the exit code.
 
-Since kumaOS 45.16.0, the shell also reads `waiting` from `kuma update --check --json`: each entry's `setting` and `wants`, even when `checked` is false. kumaOS tests its shape, but its contract doesn't list it yet. Without it, the panel shows no waiting settings, as with older kumaOS.
+Since kumaOS 45.16.0, the shell also reads `waiting` from `kuma update --check --json`: each entry's `setting` and `wants`, even when `checked` is false. Without it, the panel shows no waiting settings, as with older kumaOS.
