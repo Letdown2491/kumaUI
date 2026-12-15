@@ -609,12 +609,17 @@ pub struct LauncherView {
     installed: Vec<String>,
     /// The app whose menu is open, and where it was clicked.
     menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    /// The menu shows the workspaces the app can open on.
+    menu_picking: bool,
+    /// The session, for its workspaces. None where there is no shell
+    /// around the launcher, as in tests.
+    session: Option<gpui::Entity<crate::session::SessionState>>,
     /// Where the launcher was last painted, to keep the menu inside it:
     /// clicks outside it close the launcher.
     bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
 }
 
-const ROW_MENU_WIDTH: f32 = 180.;
+const ROW_MENU_WIDTH: f32 = 240.;
 
 /// The apps matching the query, best first: fuzzy score with the
 /// generic-name and keyword fallbacks penalized, then name order.
@@ -785,6 +790,10 @@ impl LauncherView {
             settings,
             installed: Vec::new(),
             menu: None,
+            menu_picking: false,
+            session: cx
+                .try_global::<crate::panel::PanelHost>()
+                .map(|host| host.session()),
             bounds: Default::default(),
         }
     }
@@ -801,42 +810,84 @@ impl LauncherView {
         let pinned = crate::settings::pin_index(&shown, &app.id).is_some();
         let id = app.id.clone();
 
-        let bounds = self.bounds.get();
-        let height = 2. * (kit::MENU_ROW + kit::MENU_PADDING);
-        let inside = |at: gpui::Pixels, room: gpui::Pixels, size: f32| {
-            f32::from(at)
-                .min(f32::from(room) - size - design::SPACE_SM)
-                .max(design::SPACE_SM)
-        };
-        let left = inside(at.x - bounds.origin.x, bounds.size.width, ROW_MENU_WIDTH);
-        let top = inside(at.y - bounds.origin.y, bounds.size.height, height);
+        let workspaces = self
+            .session
+            .as_ref()
+            .map(|session| {
+                crate::app_workspaces::screen_workspaces(session.read(cx), None)
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let workspaces: Vec<&crate::session::Workspace> = workspaces.iter().collect();
+        let pick = self.settings.read(cx).app_workspace(&id).cloned();
 
-        let card = div()
-            .absolute()
-            .left(px(left))
-            .top(px(top))
-            .w(px(ROW_MENU_WIDTH))
-            .p(px(kit::MENU_PADDING))
-            .flex()
-            .flex_col()
-            .rounded(px(design::RADIUS_SURFACE))
-            // the dropdowns' look, which stands out over any row
-            .bg(rgb(crate::theme::current().surface))
-            .border_1()
-            .border_color(rgb(crate::theme::current().divider))
-            .shadow_lg()
-            .occlude()
-            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-            .child(
-                kit::menu_row("launcher-menu-open", "Open").on_click(cx.listener(
-                    move |this, _, _, cx| {
+        let divider = kit::MENU_ROW / 4.;
+        let mut rows: Vec<gpui::AnyElement> = Vec::new();
+        let mut height = 2. * kit::MENU_PADDING;
+        if self.menu_picking {
+            rows.push(
+                kit::menu_row_with(
+                    "launcher-menu-back",
+                    format!("Open {} on", app.name),
+                    kit::RowExtras {
+                        back: true,
+                        ..Default::default()
+                    },
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.menu_picking = false;
+                    cx.notify();
+                }))
+                .into_any_element(),
+            );
+            height += kit::MENU_ROW;
+            for (index, choice) in crate::app_workspaces::choices(pick.as_ref(), &workspaces)
+                .into_iter()
+                .enumerate()
+            {
+                let extras = kit::RowExtras {
+                    lead: Some(choice.lead.clone()),
+                    current: choice.current,
+                    ..Default::default()
+                };
+                let id = id.clone();
+                rows.push(
+                    kit::menu_row_with(
+                        format!("launcher-menu-workspace-{index}"),
+                        choice.label.clone(),
+                        extras,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.menu = None;
+                        crate::app_workspaces::choose(&this.settings, &id, &choice, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+                height += kit::MENU_ROW;
+                if index == 0 {
+                    rows.push(kit::menu_divider().into_any_element());
+                    height += divider;
+                }
+            }
+            if crate::app_workspaces::note_needed(&workspaces) {
+                rows.push(kit::menu_divider().into_any_element());
+                rows.push(kit::menu_note(crate::app_workspaces::NAME_TO_KEEP).into_any_element());
+                height += divider + 2. * kit::MENU_ROW;
+            }
+        } else {
+            rows.push(
+                kit::menu_row("launcher-menu-open", "Open")
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.launch_at(app_index, cx);
                         cx.notify();
-                    },
-                )),
-            )
-            .child(
+                    }))
+                    .into_any_element(),
+            );
+            rows.push(
                 kit::menu_row(
                     "launcher-menu-pin",
                     if pinned {
@@ -855,8 +906,65 @@ impl LauncherView {
                         }
                     });
                     cx.notify();
-                })),
+                }))
+                .into_any_element(),
             );
+            height += 2. * kit::MENU_ROW;
+            // only where there are workspaces to choose from
+            if !workspaces.is_empty() {
+                rows.push(kit::menu_divider().into_any_element());
+                rows.push(
+                    kit::menu_row_with(
+                        "launcher-menu-workspaces",
+                        "Open on workspace",
+                        kit::RowExtras {
+                            value: Some(
+                                pick.as_ref()
+                                    .map(crate::settings::WorkspacePick::label)
+                                    .unwrap_or_else(|| "Any".into()),
+                            ),
+                            ..Default::default()
+                        },
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.menu_picking = true;
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+                );
+                height += divider + kit::MENU_ROW;
+            }
+        }
+
+        let bounds = self.bounds.get();
+        let inside = |at: gpui::Pixels, room: gpui::Pixels, size: f32| {
+            f32::from(at)
+                .min(f32::from(room) - size - design::SPACE_SM)
+                .max(design::SPACE_SM)
+        };
+        let left = inside(at.x - bounds.origin.x, bounds.size.width, ROW_MENU_WIDTH);
+        let top = inside(at.y - bounds.origin.y, bounds.size.height, height);
+
+        let card = div()
+            .id("launcher-menu")
+            .absolute()
+            .left(px(left))
+            .top(px(top))
+            .w(px(ROW_MENU_WIDTH))
+            .max_h(px(f32::from(bounds.size.height) - 2. * design::SPACE_SM))
+            .overflow_y_scroll()
+            .p(px(kit::MENU_PADDING))
+            .flex()
+            .flex_col()
+            .rounded(px(design::RADIUS_SURFACE))
+            // the dropdowns' look, which stands out over any row
+            .bg(rgb(crate::theme::current().surface))
+            .border_1()
+            .border_color(rgb(crate::theme::current().divider))
+            .shadow_lg()
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+            .children(rows);
         let layer = div()
             .id("launcher-menu-layer")
             .absolute()
@@ -1117,6 +1225,7 @@ impl Render for LauncherView {
                     let menu = cx.listener(
                         move |this: &mut Self, event: &gpui::MouseDownEvent, _, cx| {
                             this.menu = Some((app_index, event.position));
+                            this.menu_picking = false;
                             this.selected = at;
                             cx.notify();
                         },

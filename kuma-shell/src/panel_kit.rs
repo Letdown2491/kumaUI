@@ -57,6 +57,120 @@ pub fn menu_row(
         .child(div().flex_1().min_w_0().truncate().child(label.into()))
 }
 
+/// The mark beside what is in use or chosen, in a menu.
+pub const MENU_MARK: f32 = 8.;
+/// The column before a menu row's label, for a number or the way back.
+pub const MENU_LEAD: f32 = 16.;
+/// The arrow on a menu row that opens more, or goes back.
+pub const MENU_CHEVRON: f32 = 14.;
+
+/// What a menu row can carry besides its label.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RowExtras {
+    /// Goes back: dim, with an arrow before the label.
+    pub back: bool,
+    /// Before the label, such as a workspace's number.
+    pub lead: Option<String>,
+    /// What is chosen, after the label, for a row that opens more.
+    pub value: Option<String>,
+    /// The mark at the end.
+    pub current: bool,
+}
+
+impl RowExtras {
+    /// How much wider than its label the row is.
+    pub fn width(&self, window: &Window) -> f32 {
+        let mut width = 0.;
+        if self.current {
+            width += MENU_MARK + design::SPACE_SM;
+        }
+        if self.back || self.lead.is_some() {
+            width += MENU_LEAD + design::SPACE_SM;
+        }
+        if let Some(value) = &self.value {
+            width +=
+                text_width(value, design::TEXT_BODY, window) + 2. * design::SPACE_SM + MENU_CHEVRON;
+        }
+        width
+    }
+}
+
+/// A menu row with its extras.
+pub fn menu_row_with(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    extras: RowExtras,
+) -> gpui::Stateful<Div> {
+    let theme = crate::theme::current();
+    let RowExtras {
+        back,
+        lead,
+        value,
+        current,
+    } = extras;
+    let before = |child: gpui::AnyElement| {
+        div()
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .left(px(design::SPACE_MD))
+            .w(px(MENU_LEAD))
+            .flex()
+            .items_center()
+            .text_color(rgb(theme.text_dim))
+            .child(child)
+    };
+    menu_row(id, label)
+        .when(back || lead.is_some(), |el| {
+            el.pl(px(design::SPACE_MD + MENU_LEAD + design::SPACE_SM))
+        })
+        .when(back, |el| {
+            el.text_color(rgb(theme.text_dim)).child(before(
+                gpui::svg()
+                    .path("icons/chevron-left.svg")
+                    .size(px(MENU_CHEVRON))
+                    .text_color(rgb(theme.text_dim))
+                    .into_any_element(),
+            ))
+        })
+        .when_some(lead, |el, lead| el.child(before(lead.into_any_element())))
+        .when_some(value, |el, value| {
+            el.child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(theme.text_dim))
+                    .child(value),
+            )
+            .child(
+                gpui::svg()
+                    .flex_none()
+                    .path("icons/chevron-right.svg")
+                    .size(px(MENU_CHEVRON))
+                    .text_color(rgb(theme.text_dim)),
+            )
+        })
+        .when(current, |el| {
+            el.child(
+                div()
+                    .flex_none()
+                    .size(px(MENU_MARK))
+                    .rounded_full()
+                    .bg(rgb(theme.accent)),
+            )
+        })
+}
+
+/// A line of small print in a menu.
+pub fn menu_note(text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .px(px(design::SPACE_MD))
+        .py(px(design::SPACE_XS))
+        .text_size(px(design::TEXT_SMALL))
+        .text_color(rgb(crate::theme::current().text_dim))
+        .child(text.into())
+}
+
 /// The line between a menu's groups.
 pub fn menu_divider() -> Div {
     div()

@@ -82,6 +82,90 @@ pub fn pick_for(workspace: &Workspace) -> WorkspacePick {
     }
 }
 
+/// What the dock's and the launcher's lists say under the workspaces
+/// when one has no name.
+pub const NAME_TO_KEEP: &str =
+    "Name a workspace to keep it, as numbers change when workspaces come and go.";
+
+/// One row of the list of workspaces an app can open on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Choice {
+    pub label: String,
+    /// The workspace's number, or nothing.
+    pub lead: String,
+    /// None is any workspace: wherever you are.
+    pub pick: Option<WorkspacePick>,
+    /// The workspace's id, where it is on the screen.
+    pub workspace: Option<u64>,
+    pub current: bool,
+}
+
+/// The list: any workspace, then each on the screen in order. A pick
+/// that is not on the screen comes after them, so the list still says
+/// what is chosen.
+pub fn choices(pick: Option<&WorkspacePick>, workspaces: &[&Workspace]) -> Vec<Choice> {
+    let mut list = vec![Choice {
+        label: "Any workspace".into(),
+        lead: String::new(),
+        pick: None,
+        workspace: None,
+        current: pick.is_none(),
+    }];
+    for workspace in workspaces {
+        let this = pick_for(workspace);
+        list.push(Choice {
+            label: this.label(),
+            lead: workspace.idx.to_string(),
+            current: pick == Some(&this),
+            pick: Some(this),
+            workspace: Some(workspace.id),
+        });
+    }
+    if let Some(pick) = pick
+        && !list.iter().any(|choice| choice.current)
+    {
+        list.push(Choice {
+            label: pick.label(),
+            lead: String::new(),
+            pick: Some(pick.clone()),
+            workspace: None,
+            current: true,
+        });
+    }
+    list
+}
+
+/// Whether the list needs [`NAME_TO_KEEP`].
+pub fn note_needed(workspaces: &[&Workspace]) -> bool {
+    workspaces
+        .iter()
+        .any(|workspace| workspace.own_name().is_none())
+}
+
+/// The workspaces on a screen, in order: the one in use when none is
+/// given.
+pub fn screen_workspaces<'a>(
+    session: &'a SessionState,
+    output: Option<&str>,
+) -> Vec<&'a Workspace> {
+    let mut workspaces: Vec<&Workspace> = match output.or(session.focused_output()) {
+        Some(output) => session.workspaces_on(output),
+        None => session.workspaces().iter().collect(),
+    };
+    workspaces.sort_by_key(|workspace| workspace.idx);
+    workspaces
+}
+
+/// Save a choice from the list for an app.
+pub fn choose(settings: &Entity<Settings>, app: &str, choice: &Choice, cx: &mut App) {
+    if let (Some(WorkspacePick::Number(number)), Some(workspace)) = (&choice.pick, choice.workspace)
+    {
+        bind(workspace, *number);
+    }
+    let pick = choice.pick.clone();
+    settings.update(cx, |settings, cx| settings.set_app_workspace(app, pick, cx));
+}
+
 /// The workspace a pick stands for now, if it is there. A name can be
 /// on any screen, the one in use first; a number counts on the screen
 /// in use.

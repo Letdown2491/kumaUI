@@ -652,6 +652,13 @@ impl Render for PanelView {
 impl Global for PanelHost {}
 
 impl PanelHost {
+    /// The session mirror the panels read.
+    pub fn session(&self) -> gpui::Entity<crate::session::SessionState> {
+        self.niri.clone()
+    }
+}
+
+impl PanelHost {
     pub fn new(
         niri: gpui::Entity<crate::session::SessionState>,
         settings: gpui::Entity<crate::settings::Settings>,
