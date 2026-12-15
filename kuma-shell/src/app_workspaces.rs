@@ -336,7 +336,8 @@ fn look(
         if let (WorkspacePick::Name(old), WorkspacePick::Name(new)) = (&follow.from, &follow.to) {
             settings.update(cx, |settings, cx| {
                 if let Some(icon) = settings.workspace_icon(old).map(str::to_string) {
-                    settings.name_workspace_icon(Some(old), Some(new), Some(&icon), cx);
+                    let only = settings.workspace_icon_only(old);
+                    settings.name_workspace_icon(Some(old), Some(new), Some(&icon), only, cx);
                 }
             });
         }

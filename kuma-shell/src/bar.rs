@@ -27,6 +27,8 @@ struct WorkspaceItem {
     label: String,
     /// The icon it wears, where it has one and the mode shows it.
     icon: Option<&'static str>,
+    /// Whether it shows only its icon, chosen for this workspace.
+    icon_only: bool,
     focused: bool,
     active: bool,
     urgent: bool,
@@ -593,13 +595,11 @@ impl ShellBar {
         match kind {
             WidgetKind::Workspaces => {
                 let settings = self.settings.read(cx);
+                // Text mode wears none
                 let icon_of = |workspace: &crate::session::Workspace| {
-                    if widget.mode == WidgetMode::Text {
-                        return None;
-                    }
-                    let name = workspace.own_name()?;
-                    crate::workspace_icons::find(settings.workspace_icon(name)?)
-                        .map(|icon| icon.path)
+                    (widget.mode != WidgetMode::Text)
+                        .then(|| crate::app_workspaces::icon_of(settings, workspace))
+                        .flatten()
                 };
                 let workspaces: Vec<WorkspaceItem> = niri
                     .workspaces_on(workspace_output(niri, &self.output))
@@ -611,6 +611,9 @@ impl ShellBar {
                             .clone()
                             .unwrap_or_else(|| workspace.idx.to_string()),
                         icon: icon_of(workspace),
+                        icon_only: workspace
+                            .own_name()
+                            .is_some_and(|name| settings.workspace_icon_only(name)),
                         focused: workspace.is_focused,
                         active: workspace.is_active,
                         urgent: workspace.is_urgent,
@@ -2389,8 +2392,10 @@ fn workspaces_widget(
             } else {
                 theme.text_dim
             };
-            // Icon mode shows the name only where there is no icon
-            let show_label = workspace.icon.is_none() || mode != WidgetMode::Icon;
+            // Icon mode shows the name only where there is no icon, and
+            // so does a workspace chosen to show only its icon
+            let show_label =
+                workspace.icon.is_none() || mode != WidgetMode::Icon && !workspace.icon_only;
             area
                 // these are closer together
                 .px(px(2.))

@@ -881,6 +881,28 @@ pub struct WorkspaceSettings {
         deserialize_with = "icon_keys"
     )]
     pub icons: BTreeMap<String, String>,
+    /// The named workspaces that show only their icon on the bar, when
+    /// the widget shows icons and names.
+    #[serde(skip_serializing_if = "Vec::is_empty", deserialize_with = "names")]
+    pub icon_only: Vec<String>,
+}
+
+/// Names this version can read: what isn't a string is dropped.
+fn names<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let list = Vec::<toml::Value>::deserialize(deserializer)?;
+    Ok(list
+        .into_iter()
+        .filter_map(|value| match value {
+            toml::Value::String(name) if !name.is_empty() => Some(name),
+            other => {
+                log::warn!("config: {other} is not a workspace name, ignoring it");
+                None
+            }
+        })
+        .collect())
 }
 
 /// The icons this version can read: a value that isn't a string is
@@ -1175,20 +1197,29 @@ impl WorkspacePick {
 
 /// `name_workspace_icon` without the commit. True when it changed.
 fn name_icon_in(
-    icons: &mut BTreeMap<String, String>,
+    workspaces: &mut WorkspaceSettings,
     old: Option<&str>,
     new: Option<&str>,
     icon: Option<&str>,
+    icon_only: bool,
 ) -> bool {
-    let before = icons.clone();
+    let before = workspaces.clone();
     let named = |name: &str, other: Option<&str>| {
         other.is_some_and(|other| name.eq_ignore_ascii_case(other))
     };
-    icons.retain(|name, _| !named(name, old) && !named(name, new));
+    workspaces
+        .icons
+        .retain(|name, _| !named(name, old) && !named(name, new));
+    workspaces
+        .icon_only
+        .retain(|name| !named(name, old) && !named(name, new));
     if let (Some(new), Some(icon)) = (new, icon) {
-        icons.insert(new.to_string(), icon.to_string());
+        workspaces.icons.insert(new.to_string(), icon.to_string());
+        if icon_only {
+            workspaces.icon_only.push(new.to_string());
+        }
     }
-    *icons != before
+    *workspaces != before
 }
 
 /// The picks this version can read: one that is neither a name nor a
@@ -2206,19 +2237,41 @@ impl Settings {
             .map(|(_, icon)| icon.as_str())
     }
 
+    /// Whether a named workspace shows only its icon on the bar.
+    pub fn workspace_icon_only(&self, name: &str) -> bool {
+        self.workspaces
+            .icon_only
+            .iter()
+            .any(|only| only.eq_ignore_ascii_case(name))
+    }
+
     /// A workspace was named, renamed or lost its name: `old` is the
-    /// name it had and `new` the one it has now. The icon goes with the
-    /// new name, or nowhere when there is none.
+    /// name it had and `new` the one it has now. The icon, and whether
+    /// the bar shows only the icon, go with the new name, or nowhere
+    /// when there is none.
     pub fn name_workspace_icon(
         &mut self,
         old: Option<&str>,
         new: Option<&str>,
         icon: Option<&str>,
+        icon_only: bool,
         cx: &mut Context<Self>,
     ) {
-        if name_icon_in(&mut self.workspaces.icons, old, new, icon) {
+        if name_icon_in(&mut self.workspaces, old, new, icon, icon_only) {
             self.commit(cx);
         }
+    }
+
+    /// How the workspaces widget shows its buttons: the first one
+    /// placed on the bar, as the card can't tell which bar it is under.
+    pub fn workspaces_mode(&self) -> Option<WidgetMode> {
+        self.bar
+            .left
+            .iter()
+            .chain(&self.bar.center)
+            .chain(&self.bar.right)
+            .find(|config| config.kind.builtin() == Some(WidgetKind::Workspaces))
+            .map(|config| config.mode)
     }
 
     /// Every app that opens on `from` opens on `to` from now on: a
@@ -2320,40 +2373,81 @@ mod tests {
 
     #[test]
     fn a_workspace_icon_goes_with_its_name() {
-        let text = "[workspaces]\nlayout = \"rows\"\n\n[workspaces.icons]\nDev = \"code\"\nWeb = \"rocket\"\nodd = 3\n";
+        let text = "[workspaces]\nlayout = \"rows\"\nicon_only = [\"Dev\", 4]\n\n[workspaces.icons]\nDev = \"code\"\nWeb = \"rocket\"\nodd = 3\n";
         let mut settings = Settings::from_text(text).expect("loads");
         assert_eq!(settings.workspace_icon("dev"), Some("code"));
+        assert!(settings.workspace_icon_only("DEV"));
+        assert!(!settings.workspace_icon_only("Web"));
         // a newer version's icon is kept, though this one can't draw it
         assert_eq!(settings.workspace_icon("Web"), Some("rocket"));
         assert_eq!(settings.workspaces.icons.len(), 2);
+        assert_eq!(settings.workspaces.icon_only, ["Dev"]);
 
-        let icons = &mut settings.workspaces.icons;
+        let workspaces = &mut settings.workspaces;
         // a rename takes it along, and only one name ever has it
-        assert!(name_icon_in(icons, Some("dev"), Some("Code"), Some("code")));
+        assert!(name_icon_in(
+            workspaces,
+            Some("dev"),
+            Some("Code"),
+            Some("code"),
+            true
+        ));
         assert!(!name_icon_in(
-            icons,
+            workspaces,
             Some("Code"),
             Some("Code"),
-            Some("code")
+            Some("code"),
+            true
         ));
         assert_eq!(settings.workspace_icon("code"), Some("code"));
+        assert!(settings.workspace_icon_only("Code"));
         assert_eq!(settings.workspace_icon("Dev"), None);
+        assert!(!settings.workspace_icon_only("Dev"));
         let saved_now = saved(&settings);
         assert_eq!(
             saved_now["workspaces"]["icons"]["Code"].as_str(),
             Some("code")
         );
         assert!(saved_now["workspaces"]["icons"].get("Dev").is_none());
+        assert_eq!(
+            saved_now["workspaces"]["icon_only"][0].as_str(),
+            Some("Code")
+        );
+
+        // the name shows again
+        let workspaces = &mut settings.workspaces;
+        assert!(name_icon_in(
+            workspaces,
+            Some("Code"),
+            Some("Code"),
+            Some("code"),
+            false
+        ));
+        assert!(!settings.workspace_icon_only("Code"));
 
         // a name removed takes its icon, and what a newer version keeps
         // beside the icons stays
-        let icons = &mut settings.workspaces.icons;
-        assert!(name_icon_in(icons, Some("Code"), None, Some("code")));
-        assert!(name_icon_in(icons, Some("Web"), Some("Web"), None));
+        let workspaces = &mut settings.workspaces;
+        assert!(name_icon_in(
+            workspaces,
+            Some("Code"),
+            None,
+            Some("code"),
+            true
+        ));
+        assert!(name_icon_in(
+            workspaces,
+            Some("Web"),
+            Some("Web"),
+            None,
+            true
+        ));
         assert!(settings.workspaces.icons.is_empty());
+        assert!(settings.workspaces.icon_only.is_empty());
         let saved_now = saved(&settings);
         assert_eq!(saved_now["workspaces"]["layout"].as_str(), Some("rows"));
         assert!(saved_now["workspaces"].get("icons").is_none());
+        assert!(saved_now["workspaces"].get("icon_only").is_none());
 
         // a file without icons gains no section
         let plain = Settings::from_text("").expect("loads");

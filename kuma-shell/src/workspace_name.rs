@@ -92,6 +92,18 @@ enum Save {
     Icon,
 }
 
+/// Whether a workspace's look changed, from (icon, icon only) before
+/// to now. Showing only the icon means nothing without one.
+fn look_changed(before: (Option<&str>, bool), now: (Option<&str>, bool)) -> bool {
+    before.0 != now.0 || now.0.is_some() && before.1 != now.1
+}
+
+/// The icon to save: `chosen` if it changed from `before`, else the
+/// one `saved`, which may be one this version doesn't know.
+fn icon_to_save(chosen: Option<&str>, before: Option<&str>, saved: Option<&str>) -> Option<String> {
+    if chosen == before { saved } else { chosen }.map(str::to_string)
+}
+
 /// What Save would do, or why it can't: the name's check, and a
 /// changed icon on a name that stays.
 fn decide(
@@ -129,6 +141,12 @@ pub struct WorkspaceNameView {
     /// The icon chosen, by key, and the one it had.
     icon: Option<&'static str>,
     icon_before: Option<&'static str>,
+    /// The icon as the settings hold it: a newer version's, which this
+    /// one can't draw or offer, is kept unless another is chosen.
+    icon_saved: Option<String>,
+    /// Whether the bar shows only the icon, and whether it did.
+    icon_only: bool,
+    icon_only_before: bool,
     /// The text is an icon's name the card filled in, so picking
     /// another icon may replace it.
     auto_named: bool,
@@ -151,12 +169,15 @@ impl WorkspaceNameView {
         let focus = cx.focus_handle();
         focus.focus(window, cx);
         cx.observe(&session, |_, _, cx| cx.notify()).detach();
-        let icon = target
-            .as_ref()
-            .and_then(|target| target.name.as_deref())
+        let name = target.as_ref().and_then(|target| target.name.as_deref());
+        let icon_saved = name
             .and_then(|name| settings.read(cx).workspace_icon(name))
+            .map(str::to_string);
+        let icon = icon_saved
+            .as_deref()
             .and_then(crate::workspace_icons::find)
             .map(|icon| icon.key);
+        let icon_only = name.is_some_and(|name| settings.read(cx).workspace_icon_only(name));
         cx.spawn(async move |this, cx| {
             let apps = cx
                 .background_spawn(async { crate::launcher::load_apps_by_id() })
@@ -181,6 +202,9 @@ impl WorkspaceNameView {
             composing: None,
             icon,
             icon_before: icon,
+            icon_saved,
+            icon_only,
+            icon_only_before: icon_only,
             auto_named: false,
             error: None,
             busy: false,
@@ -229,17 +253,33 @@ impl WorkspaceNameView {
         cx.notify();
     }
 
+    /// Whether the icon, or how the bar shows it, changed.
+    fn look_changed(&self) -> bool {
+        look_changed(
+            (self.icon_before, self.icon_only_before),
+            (self.icon, self.icon_only),
+        )
+    }
+
+    /// The icon to save: the one chosen, or the one saved if that is
+    /// unchanged, which keeps a newer version's.
+    fn icon_to_save(&self) -> Option<String> {
+        icon_to_save(self.icon, self.icon_before, self.icon_saved.as_deref())
+    }
+
     /// Do what Save says.
     fn commit(&mut self, save: Save, cx: &mut Context<Self>) {
         match save {
             Save::Name(name) => self.save(Some(name), cx),
             Save::Icon => {
-                let (Some(target), icon) = (self.target.clone(), self.icon) else {
+                let (Some(target), icon, only) =
+                    (self.target.clone(), self.icon_to_save(), self.icon_only)
+                else {
                     return;
                 };
                 self.settings.update(cx, |settings, cx| {
                     let name = target.name.as_deref();
-                    settings.name_workspace_icon(name, name, icon, cx);
+                    settings.name_workspace_icon(name, name, icon.as_deref(), only, cx);
                 });
                 crate::panel::close_panels(cx);
             }
@@ -254,7 +294,8 @@ impl WorkspaceNameView {
         if self.busy {
             return;
         }
-        let icon = self.icon;
+        let icon = self.icon_to_save();
+        let icon_only = self.icon_only;
         self.busy = true;
         self.error = None;
         cx.notify();
@@ -288,7 +329,8 @@ impl WorkspaceNameView {
                         settings.name_workspace_icon(
                             target.name.as_deref(),
                             name.as_deref(),
-                            icon,
+                            icon.as_deref(),
+                            icon_only,
                             cx,
                         );
                     });
@@ -333,8 +375,7 @@ impl WorkspaceNameView {
                 cx.stop_propagation();
                 let workspaces = self.session.read(cx).workspaces().to_vec();
                 if let Some(target) = &self.target {
-                    let icon_changed = self.icon != self.icon_before;
-                    match decide(&self.text, icon_changed, target, &workspaces) {
+                    match decide(&self.text, self.look_changed(), target, &workspaces) {
                         Ok(save) => self.commit(save, cx),
                         Err(Some(problem)) => {
                             self.error = Some(problem);
@@ -404,12 +445,7 @@ impl Render for WorkspaceNameView {
             );
         };
         let workspaces = self.session.read(cx).workspaces().to_vec();
-        let checked = decide(
-            &self.text,
-            self.icon != self.icon_before,
-            &target,
-            &workspaces,
-        );
+        let checked = decide(&self.text, self.look_changed(), &target, &workspaces);
         let problem = self
             .error
             .clone()
@@ -423,9 +459,14 @@ impl Render for WorkspaceNameView {
         } else {
             "The name lasts after you log out."
         };
+        let pointed = if self.icon.is_some() && self.icon_only {
+            " The name still shows when you point at it."
+        } else {
+            ""
+        };
         let hint = match apps_open_here(&self.apps_here(&target, cx)) {
-            Some(apps) => format!("{lasts} {apps}"),
-            None => lasts.to_string(),
+            Some(apps) => format!("{lasts}{pointed} {apps}"),
+            None => format!("{lasts}{pointed}"),
         };
         let focused = self.focus.is_focused(window);
 
@@ -537,6 +578,13 @@ impl Render for WorkspaceNameView {
                     .child("Icon"),
             )
             .child(icon_grid(self.icon, cx))
+            // only where the bar shows icons and names does it choose
+            .when(
+                self.icon.is_some()
+                    && self.settings.read(cx).workspaces_mode()
+                        == Some(crate::settings::WidgetMode::IconText),
+                |el| el.child(icon_only_row(self.icon_only, cx)),
+            )
             .when_some(problem, |el, problem| {
                 el.child(
                     div()
@@ -613,6 +661,32 @@ fn icon_grid(chosen: Option<&'static str>, cx: &mut Context<WorkspaceNameView>) 
         .children(cells)
 }
 
+/// The switch for showing only the icon on the bar. The row is the
+/// hit target.
+fn icon_only_row(on: bool, cx: &mut Context<WorkspaceNameView>) -> gpui::Stateful<Div> {
+    let theme = crate::theme::current();
+    div()
+        .id("workspace-icon-only")
+        .flex()
+        .items_center()
+        .gap(px(design::SPACE_SM))
+        .py(px(2.))
+        .cursor_pointer()
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            this.icon_only = !this.icon_only;
+            this.error = None;
+            cx.notify();
+        }))
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(design::TEXT_BODY))
+                .text_color(rgb(theme.text))
+                .child("Show only the icon on the bar"),
+        )
+        .child(crate::controls::toggle_switch(on))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -661,6 +735,36 @@ mod tests {
         let unnamed = NameTarget::of(&workspaces[1]);
         assert_eq!(decide("", true, &unnamed, &workspaces), Err(None));
         assert!(decide("dev", true, &unnamed, &workspaces).is_err());
+    }
+
+    #[test]
+    fn a_newer_versions_icon_stays_unless_another_is_chosen() {
+        // "rocket" is one this version can't draw, so the card shows none
+        assert_eq!(
+            icon_to_save(None, None, Some("rocket")).as_deref(),
+            Some("rocket")
+        );
+        assert_eq!(
+            icon_to_save(Some("code"), None, Some("rocket")).as_deref(),
+            Some("code")
+        );
+        assert_eq!(icon_to_save(None, Some("code"), Some("code")), None);
+        assert_eq!(
+            icon_to_save(Some("web"), Some("web"), Some("web")).as_deref(),
+            Some("web")
+        );
+    }
+
+    #[test]
+    fn showing_only_the_icon_is_a_change_to_save() {
+        let code = Some("code");
+        // the switch alone is a change, as the icon alone is
+        assert!(look_changed((code, false), (code, true)));
+        assert!(look_changed((None, false), (code, false)));
+        assert!(!look_changed((code, true), (code, true)));
+        // without an icon, the switch means nothing
+        assert!(!look_changed((None, false), (None, true)));
+        assert!(look_changed((code, true), (None, true)));
     }
 
     #[test]
