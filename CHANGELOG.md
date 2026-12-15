@@ -9,6 +9,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 ### Added
 
 - Kuma Updates lists settings that only an update can add, such as the language or typing support you chose when installing kumaOS, with an Update button for them. It used to say everything was current, so only `kuma doctor` told you. This needs kumaOS 45.16.0 or later.
+- Koguma can format a USB drive or memory card as exFAT, FAT32, NTFS, or ext4, with a name and an optional password. Use Format… in the drive's menu in the sidebar. Drives that aren't mounted now show there too, dimmed: a click opens one, and a blank card or one Fedora can't read offers a format.
 - You can type Chinese, Japanese, Korean and other languages through Fcitx 5 in the launcher, the weather panel's place search, Koguma, Higuma and Kamuy's filter. What you are putting together shows underlined where you type, and the input method's choices open beside it. Password fields leave the input method off.
 
 ## v0.18.0 (2026-12-13)

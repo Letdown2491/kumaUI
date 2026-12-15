@@ -22,6 +22,9 @@ nucleo = "0.5"
 futures = "0.3"
 pulldown-cmark = "0.13.6"
 libc = "0.2"
+# removable drives and formatting them through udisks2 (#192), the
+# same zbus the shell and Kamuy build
+zbus = { version = "5", default-features = false, features = ["async-io", "blocking-api"] }
 # checksums in the details pane; all three are already in the build
 # through other crates, at these versions
 sha2 = "0.10"

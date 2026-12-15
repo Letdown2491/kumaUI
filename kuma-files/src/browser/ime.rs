@@ -18,6 +18,8 @@ pub(super) enum ImeTarget {
     /// A field of the connect form, other than its password.
     ConnectField,
     CompressName,
+    /// The format dialog's name; its passwords take none.
+    FormatName,
     Checksum,
     Path,
     Rename,
@@ -29,6 +31,11 @@ impl Browser {
     pub(super) fn ime_target(&self) -> Option<ImeTarget> {
         if self.conflict_dialog.is_some() {
             return None;
+        }
+        if let Some(dialog) = &self.format_dialog {
+            return (dialog.state == format::FormatState::Asking
+                && dialog.field == format::FormatField::Name)
+                .then_some(ImeTarget::FormatName);
         }
         if let Some(dialog) = &self.connect {
             return if dialog.session.is_some() {
@@ -64,6 +71,7 @@ impl Browser {
                 &dialog.fields[dialog.focus]
             }
             ImeTarget::CompressName => &self.compress.as_ref()?.name,
+            ImeTarget::FormatName => &self.format_dialog.as_ref()?.name,
             ImeTarget::Checksum => &self.sum_field,
             ImeTarget::Path => &self.path_field,
             ImeTarget::Rename => &self.tab().rename_field,
@@ -76,6 +84,7 @@ impl Browser {
             ImeTarget::ConnectPrompt => &mut self.connect.as_mut()?.input,
             ImeTarget::ConnectField => self.connect.as_mut()?.focused_mut(),
             ImeTarget::CompressName => &mut self.compress.as_mut()?.name,
+            ImeTarget::FormatName => &mut self.format_dialog.as_mut()?.name,
             ImeTarget::Checksum => &mut self.sum_field,
             ImeTarget::Path => &mut self.path_field,
             ImeTarget::Rename => &mut self.tab_mut().rename_field,

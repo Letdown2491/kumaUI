@@ -47,6 +47,7 @@ mod checksum;
 mod connect;
 mod drag;
 mod filters;
+mod format;
 mod history;
 mod ime;
 mod inspector;
@@ -240,6 +241,10 @@ pub(crate) struct Browser {
     connect: Option<ConnectDialog>,
     /// Compress dialog state: target name, caret, and format.
     compress: Option<CompressDialog>,
+    /// Formatting a removable drive (#192).
+    format_dialog: Option<format::FormatDialog>,
+    /// The removable drives udisks2 lists, mounted or not.
+    drives: Vec<crate::udisks::Drive>,
     /// Installed applications, scanned once on first Open With.
     desktop_apps: Option<Arc<Vec<DesktopApp>>>,
     /// The apps listed in the open-with picker, indexed by item action.
@@ -548,6 +553,8 @@ impl Browser {
             conflict_dialog: None,
             connect: None,
             compress: None,
+            format_dialog: None,
+            drives: crate::udisks::drives(),
             desktop_apps: None,
             openwith_apps: Vec::new(),
             inspector: true,

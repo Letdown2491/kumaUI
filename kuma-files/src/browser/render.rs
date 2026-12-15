@@ -245,6 +245,11 @@ impl Render for Browser {
                 PlaceSection::Removable => removable_items.push(row),
             }
         }
+        // drives that aren't mounted, dimmed: a click mounts one Fedora
+        // can read, and offers a format for one it can't (#192)
+        for drive in self.drives.iter().filter(|d| d.mounts.is_empty()) {
+            removable_items.push(self.drive_row(drive, cx).into_any_element());
+        }
 
         let in_trash = self.tab().source == Source::Trash;
         let in_recent = self.tab().source == Source::Recent;
@@ -1328,6 +1333,7 @@ impl Render for Browser {
                     // does not lift an element above later siblings
                     .children(self.conflict_overlay(cx))
                     .children(self.compress_overlay(cx))
+                    .children(self.format_overlay(cx))
                     .children(self.connect_overlay(cx))
                     .children(self.quicklook_overlay(window, cx))
                     .children(self.accent_overlay(cx))

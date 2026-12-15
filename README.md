@@ -105,6 +105,7 @@ For example, `kuma-shell msg volume-up`. The volume, microphone, brightness, med
 - **Copy, move, rename, compress, and extract.** You can cancel most long operations while they run. Cancelling a copy or move keeps the files already done, and Ctrl+Z undoes it. The history button in the status bar lists this session's operations, with Undo for the newest one that can be undone.
 - **Search** by typing. It filters the folder right away, then looks in the folders inside it. You can also search inside files. The funnel button filters by type, size, and date modified.
 - **Checksums** in the details pane: compute a file's SHA-256 or another type, then paste the value a download page lists to compare.
+- **Format a USB drive or memory card** as exFAT, FAT32, NTFS, or ext4, with a password if you like. Its menu in the sidebar has Format…. A drive Fedora can't read, such as a blank card, shows in the sidebar too.
 - **Connect to a server** over SFTP, FTP, or SMB. Network bookmarks stay in the sidebar, so you can reconnect later.
 - **Go back in time** on systems with kumaOS snapshots. Browse an older version of a folder and restore files from it.
 
