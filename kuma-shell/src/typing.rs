@@ -86,6 +86,40 @@ pub fn text(content: impl Into<SharedString>, selected: bool) -> Div {
         .child(content.into())
 }
 
+/// What an input method is composing, drawn after a field's text and
+/// underlined until it is typed or taken back (#210).
+pub fn composing(content: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .underline()
+        .text_color(rgb(crate::theme::current().text))
+        .child(content.into())
+}
+
+/// An input method's edit to a field that types only at its end, the
+/// way `edit` does: typing replaces a selection of all of the text.
+/// True when the text changed.
+pub fn ime_edit(
+    text: &mut String,
+    selected: &mut bool,
+    composing: &mut Option<String>,
+    edit: kuma_platform::ime::ImeEdit,
+) -> bool {
+    match edit {
+        kuma_platform::ime::ImeEdit::Compose(next) => {
+            *composing = next;
+            false
+        }
+        kuma_platform::ime::ImeEdit::Commit(typed) => {
+            if std::mem::take(selected) {
+                text.clear();
+            }
+            text.push_str(&typed);
+            true
+        }
+    }
+}
+
 /// The text a key types. Not its name: shift+a and caps lock both name
 /// the key "a", and only `key_char` has the capital.
 fn typed(keystroke: &Keystroke) -> Option<&str> {
@@ -102,6 +136,79 @@ fn typed(keystroke: &Keystroke) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A field drawn the way the shell's are: typing by `edit`, with the
+    /// input method's handler registered while it paints (#210).
+    struct Field {
+        focus: gpui::FocusHandle,
+        text: String,
+        composing: Option<String>,
+        stop: bool,
+    }
+
+    impl kuma_platform::ime::ImeField for Field {
+        fn ime_state(&self, _: &App) -> Option<kuma_platform::ime::ImeState> {
+            Some(kuma_platform::ime::ImeState {
+                before: self.text.clone(),
+                ..Default::default()
+            })
+        }
+
+        fn ime_edit(
+            &mut self,
+            edit: kuma_platform::ime::ImeEdit,
+            _: &mut gpui::Window,
+            _: &mut gpui::Context<Self>,
+        ) {
+            ime_edit(&mut self.text, &mut false, &mut self.composing, edit);
+        }
+    }
+
+    impl Render for Field {
+        fn render(
+            &mut self,
+            _: &mut gpui::Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            div()
+                .size_full()
+                .relative()
+                .track_focus(&self.focus)
+                .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, _, cx| {
+                    if edit(&mut this.text, &mut false, &event.keystroke, cx) && this.stop {
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(kuma_platform::ime::anchor(cx.entity(), self.focus.clone()))
+        }
+    }
+
+    fn typed_into(stop: bool) -> String {
+        let mut app = gpui::TestApp::new();
+        let mut window = app.open_window(|window, cx| {
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            Field {
+                focus,
+                text: String::new(),
+                composing: None,
+                stop,
+            }
+        });
+        app.run_until_parked();
+        // not through window.update, which would hold the field the
+        // input method's handler types into
+        window.simulate_keystroke("f");
+        window.update(|field, _, _| field.text.clone())
+    }
+
+    #[test]
+    fn a_field_with_an_input_method_types_a_key_once() {
+        // the handler is registered: a key the field lets through is
+        // typed a second time by it, which is why every field stops one
+        assert_eq!(typed_into(false), "ff");
+        assert_eq!(typed_into(true), "f");
+    }
 
     fn key(name: &str, key_char: Option<&str>) -> Keystroke {
         let mut keystroke = Keystroke::parse_with_os(name, gpui::OperatingSystem::Linux).unwrap();

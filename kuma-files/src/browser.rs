@@ -48,6 +48,7 @@ mod connect;
 mod drag;
 mod filters;
 mod history;
+mod ime;
 mod inspector;
 mod keys;
 mod markdown;
@@ -477,6 +478,8 @@ pub(crate) struct Browser {
     snapshots: crate::snapshots::KumaSnapshots,
     /// Current-name filter, typed straight into the listing.
     filter: String,
+    /// What an input method is composing after the filter (#210).
+    filter_composing: Option<String>,
     /// The type, size, and date filters (#120), the chip row's
     /// visibility, and which chip's menu is open.
     filters: Filters,
@@ -634,6 +637,7 @@ impl Browser {
             watched: None,
             snapshots: crate::snapshots::KumaSnapshots::discover(),
             filter: String::new(),
+            filter_composing: None,
             filters: Filters::default(),
             filter_bar: false,
             filter_menu: None,

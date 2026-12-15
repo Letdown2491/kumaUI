@@ -42,6 +42,7 @@ pub mod desktop;
 pub mod files;
 pub mod format;
 pub mod imaging;
+pub mod ime;
 pub mod logging;
 pub mod niri;
 pub mod open;

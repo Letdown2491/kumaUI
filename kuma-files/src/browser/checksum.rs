@@ -473,6 +473,8 @@ impl Browser {
                 this.sum_editing = true;
                 cx.notify();
             }))
+            .relative()
+            .children(self.ime_anchor(ime::ImeTarget::Checksum, cx))
             .children(input::field_children(
                 &self.sum_field,
                 false,

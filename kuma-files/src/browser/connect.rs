@@ -1048,6 +1048,12 @@ impl Browser {
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.set_connect_focus(ix, cx);
                                 }))
+                                .relative()
+                                .children(
+                                    focused
+                                        .then(|| self.ime_anchor(ime::ImeTarget::ConnectField, cx))
+                                        .flatten(),
+                                )
                                 .children(input::field_children(
                                     &dialog.fields[ix],
                                     masked,
@@ -1138,6 +1144,8 @@ impl Browser {
                                 .px_1()
                                 .py_0p5()
                                 .text_color(theme::text())
+                                .relative()
+                                .children(self.ime_anchor(ime::ImeTarget::ConnectPrompt, cx))
                                 .children(input::field_children(
                                     &dialog.input,
                                     dialog.mask,

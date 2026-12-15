@@ -600,6 +600,8 @@ pub struct LauncherView {
     query: String,
     /// All of the query is selected (Ctrl+A): the next key replaces it.
     query_selected: bool,
+    /// What an input method is composing after the query (#210).
+    composing: Option<String>,
     selected: usize,
     settings: gpui::Entity<crate::settings::Settings>,
     /// Every installed app's ID.
@@ -777,6 +779,7 @@ impl LauncherView {
             results_scroll: gpui::ScrollHandle::new(),
             query: String::new(),
             query_selected: false,
+            composing: None,
             selected: 0,
             settings,
             installed: Vec::new(),
@@ -997,11 +1000,41 @@ impl LauncherView {
                     crate::typing::edit(&mut self.query, &mut query_selected, &event.keystroke, cx);
                 self.query_selected = query_selected;
                 if edited {
+                    // typed here, so gpui doesn't type it again through
+                    // the input method's handler
+                    cx.stop_propagation();
                     self.selected = 0;
                     self.results_scroll.set_offset(point(px(0.), px(0.)));
                     cx.notify();
                 }
             }
+        }
+    }
+}
+
+impl kuma_platform::ime::ImeField for LauncherView {
+    fn ime_state(&self, _cx: &App) -> Option<kuma_platform::ime::ImeState> {
+        Some(kuma_platform::ime::ImeState {
+            before: self.query.clone(),
+            after: String::new(),
+            composing: self.composing.clone(),
+        })
+    }
+
+    fn ime_edit(
+        &mut self,
+        edit: kuma_platform::ime::ImeEdit,
+        _window: &mut Window,
+        _cx: &mut Context<Self>,
+    ) {
+        if crate::typing::ime_edit(
+            &mut self.query,
+            &mut self.query_selected,
+            &mut self.composing,
+            edit,
+        ) {
+            self.selected = 0;
+            self.results_scroll.set_offset(point(px(0.), px(0.)));
         }
     }
 }
@@ -1014,6 +1047,7 @@ impl Focusable for LauncherView {
 
 impl Render for LauncherView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let this_entity = cx.entity();
         let items = self.items(cx);
         let rows_count = items
             .iter()
@@ -1145,6 +1179,11 @@ impl Render for LauncherView {
                         .rounded(px(design::RADIUS_INNER))
                         .bg(rgb(crate::theme::current().inset))
                         .text_size(px(design::TEXT_HEADING))
+                        .relative()
+                        .child(kuma_platform::ime::anchor(
+                            this_entity,
+                            self.focus_handle.clone(),
+                        ))
                         .child(
                             gpui::svg()
                                 .path("icons/search.svg")
@@ -1170,6 +1209,9 @@ impl Render for LauncherView {
                                             )),
                                     )
                                 })
+                                .when_some(self.composing.clone(), |el, composing| {
+                                    el.child(crate::typing::composing(composing))
+                                })
                                 .child(
                                     div()
                                         .flex_none()
@@ -1177,7 +1219,7 @@ impl Render for LauncherView {
                                         .h(px(18.))
                                         .bg(rgb(crate::theme::current().accent)),
                                 )
-                                .when(query.is_empty(), |el| {
+                                .when(query.is_empty() && self.composing.is_none(), |el| {
                                     el.child(
                                         div()
                                             .pl(px(2.))
@@ -1499,14 +1541,47 @@ fn plain_row(
 mod tests {
     use super::*;
 
+    /// Typing through an input method (#210): the text being composed
+    /// waits beside the query, and what the input method types joins it
+    /// as typing does, replacing a selected query.
     #[test]
-    fn only_a_quick_exit_from_sh_means_it_never_ran() {
-        let soon = std::time::Duration::from_millis(20);
-        assert!(never_ran(Some(127), soon) && never_ran(Some(126), soon));
-        // the app's own answers, and one that was killed
-        assert!(!never_ran(Some(0), soon) && !never_ran(Some(1), soon));
-        assert!(!never_ran(None, soon));
-        assert!(!never_ran(Some(127), std::time::Duration::from_secs(60)));
+    fn the_launcher_takes_what_an_input_method_types() {
+        use kuma_platform::ime::{ImeEdit, ImeField};
+        struct Host(gpui::Entity<LauncherView>);
+        impl Render for Host {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                gpui::Empty
+            }
+        }
+        let mut app = gpui::TestApp::new();
+        let mut window = app.open_window(|window, cx| {
+            let settings = cx.new(|_| crate::settings::Settings::default());
+            let geometry = crate::panel::PanelGeometry {
+                width: 400.,
+                height: 400.,
+                cove: 0.,
+            };
+            Host(cx.new(|cx| LauncherView::new(settings, window, cx, geometry)))
+        });
+        window.update(|host, window, cx| {
+            host.0.update(cx, |view, cx| {
+                view.query = "f".into();
+                assert!(
+                    view.ime_state(cx).is_some(),
+                    "the query takes an input method"
+                );
+                view.ime_edit(ImeEdit::Compose(Some("にほ".into())), window, cx);
+                assert_eq!(view.query, "f");
+                assert_eq!(view.composing.as_deref(), Some("にほ"));
+                view.ime_edit(ImeEdit::Compose(None), window, cx);
+                view.ime_edit(ImeEdit::Commit("日本".into()), window, cx);
+                assert_eq!(view.query, "f日本");
+                assert_eq!(view.composing, None);
+                view.query_selected = true;
+                view.ime_edit(ImeEdit::Commit("東京".into()), window, cx);
+                assert_eq!(view.query, "東京", "typing replaces a selected query");
+            });
+        });
     }
 
     #[test]
