@@ -6,6 +6,13 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+## v0.19.0 (2026-12-15)
+
+kuma-shell 0.19.0
+kuma-files 0.14.0
+kuma-term 0.12.0
+kuma-monitor 0.10.0
+
 ### Added
 
 - Kuma Updates lists settings that only an update can add, such as the language or typing support you chose when installing kumaOS, with an Update button for them. It used to say everything was current, so only `kuma doctor` told you. This needs kumaOS 45.16.0 or later.
