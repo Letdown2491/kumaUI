@@ -161,20 +161,16 @@ work earns no bullet). Cut a release when the owner asks for one:
 
     ./scripts/release.sh
 
-The script infers the bump from the subsections (any Added or Removed:
-minor; only Changed and Fixed: patch), asks which apps move, bumps
-their Cargo.tomls, inserts the release heading and the version lines,
-refreshes the lock, and commits. Then it builds and installs that commit
-(`--tag` also tags vN). A test in each crate fails when Cargo.toml and
-the changelog's newest version line disagree, so a version bump
-without changelog bullets will not go green.
+The script infers the bump from the subsections. Before 1.0: any Added or Removed is minor, and only Changed and Fixed is patch. From 1.0: Removed is major (docs/compatibility.md promises nothing is removed before 2.0), Added is minor, and only Changed and Fixed is patch. A change that breaks a promise without removing anything needs `--major`. It asks which apps move, bumps their Cargo.tomls, inserts the release heading and the version lines, refreshes the lock, and commits. Then it builds and installs that commit (`--tag` also tags vN). A test in each crate fails when Cargo.toml and the changelog's newest version line disagree, so a version bump without changelog bullets will not go green.
+
+The release's own version (vN and the changelog heading) is the newest tag's, bumped the same way. It moves to 2.0 only when a 1.0 promise breaks, so it is not the highest app version.
 
 The script asks about one app at a time, and pressing Enter means yes. Every
 app you say yes to gets the same kind of bump. `kuma-greeter` always has the
 same version as kuma-shell. The script does not push anything or create the
 release on GitHub.
 
-kuma-platform is a shared library, not an app, so it has no changelog section or version line. After the app questions, the script checks whether anything under `kuma-platform/` changed since the newest `v*` tag. If it did, it offers a minor bump (any API change needs one at 0.x) and adds the crate's Cargo.toml to the release commit. If nothing changed, or the version was already raised by hand, it skips it. A kuma-platform change on its own does not make a release.
+kuma-platform is a shared library, not an app, so it has no changelog section or version line. After the app questions, the script checks whether anything under `kuma-platform/` changed since the newest `v*` tag. If it did, it offers a minor bump (any API change needs one at 0.x) and adds the crate's Cargo.toml to the release commit. If nothing changed, or the version was already raised by hand, it skips it. A kuma-platform change on its own does not make a release. kuma-platform stays at 0.x after kumaUI 1.0: it is internal, and docs/compatibility.md does not promise its API.
 
 Each of these needs the owner's OK. Push the release commit and its tag,
 and check that CI passes on that commit. This is required: never publish a release unless both smoke tests and every part of the memory probe passed on the release commit. Then create the GitHub release
@@ -187,12 +183,7 @@ The notes script stops if the changelog has no notes for that version. Check
 that the release on GitHub has its notes. No files are attached: kumaOS
 builds the apps from the release commit.
 
-App versions are independent: a release bumps only the apps that
-moved (kuma-shell 0.10.0 can ship alongside kuma-term 0.5.1, which
-bumps to 0.6.0 only when its own changes earn it). The one
-synchronization point is kumaUI 1.0.0, which aligns every app at
-1.0.0 together; until then apps version on their own cadence
-(#153).
+App versions are independent: a release bumps only the apps that moved (kuma-shell 0.10.0 can ship alongside kuma-term 0.5.1, which bumps to 0.6.0 only when its own changes earn it). The one time they line up is kumaUI 1.0.0, cut with `./scripts/release.sh --tag --align 1.0.0`, which moves every app to 1.0.0 without asking (#153, #225). After that, apps version on their own again.
 
 ## kumaOS
 

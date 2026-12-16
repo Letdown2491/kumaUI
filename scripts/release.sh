@@ -1,10 +1,16 @@
 #!/usr/bin/env bash
 # Cuts a release from CHANGELOG.md's Unreleased section.
 #
-# The bump is inferred from the subsections the bullets land under:
-# any Added or Removed infers a minor bump (at 0.x that is also where
-# breaking changes ride); only Changed and Fixed infer a patch. Kind
-# decides, not amount. The script asks which apps move, bumps their
+# The bump is inferred from the subsections the bullets land under.
+# Before 1.0, any Added or Removed infers a minor bump (at 0.x that is
+# also where breaking changes ride). From 1.0, Removed infers a major
+# bump, since docs/compatibility.md promises nothing is removed before
+# the next major version, and Added infers a minor. Only Changed and
+# Fixed infer a patch. Kind decides, not amount. A change that breaks a
+# promise without removing anything needs --major. The release's own
+# version (the vN tag and the changelog heading) is the last tag's,
+# bumped the same way; each app moves on its own. The script asks
+# which apps move, bumps their
 # Cargo.tomls, asks about kuma-platform if it changed since the last
 # tag, inserts the release heading with the version lines,
 # commits, then builds and installs through build.sh. The order is the
@@ -17,15 +23,37 @@
 # kumaOS is atomic (no host toolchain), so cargo only runs in the
 # container.
 #
-#   ./scripts/release.sh          # commit the release
-#   ./scripts/release.sh --tag    # also tag vN
+#   ./scripts/release.sh                  # commit the release
+#   ./scripts/release.sh --tag            # also tag vN
+#   ./scripts/release.sh --major          # a major bump, whatever the changelog says
+#   ./scripts/release.sh --align 1.0.0    # every app and the release to 1.0.0
+#
+# --align moves every app to the same version without asking, as
+# kumaUI 1.0.0 does once. It must be higher than every app's version.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 APPS=(kuma-shell kuma-files kuma-term kuma-monitor)
 DATE=$(date +%F)
 TAG=0
-[ "${1:-}" = "--tag" ] && TAG=1
+MAJOR=0
+ALIGN=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --tag) TAG=1 ;;
+    --major) MAJOR=1 ;;
+    --align)
+      ALIGN=${2:-}
+      shift
+      if ! [[ "$ALIGN" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+        echo "release: --align needs a version such as 1.0.0" >&2
+        exit 1
+      fi
+      ;;
+    *) echo "release: unknown argument $1" >&2; exit 1 ;;
+  esac
+  shift
+done
 
 if ! git diff --quiet || ! git diff --cached --quiet; then
   echo "release: the working tree is not clean; commit or stash first" >&2
@@ -35,14 +63,26 @@ fi
 # the Unreleased body: from its heading to the next release heading
 body=$(awk '/^## Unreleased$/{on=1; next} /^## /{on=0} on' CHANGELOG.md)
 
-if grep -q '^### \(Added\|Removed\)' <<<"$body"; then bump=minor
-elif grep -q '^### \(Changed\|Fixed\)' <<<"$body"; then bump=patch
-else
+if ! grep -q '^### \(Added\|Removed\|Changed\|Fixed\)' <<<"$body"; then
   echo "release: nothing to release under ## Unreleased; write the bullets first" >&2
   exit 1
 fi
+
+# the release's own version so far: the newest vN tag
+last_tag=$(git tag --list 'v*' --sort=-v:refname | head -1)
+last_release=${last_tag#v}
+last_major=${last_release%%.*}
+if [ "$MAJOR" = 1 ]; then bump="major"
+elif [ "${last_major:-0}" -ge 1 ] && grep -q '^### Removed' <<<"$body"; then bump="major"
+elif grep -q '^### \(Added\|Removed\)' <<<"$body"; then bump="minor"
+else bump="patch"
+fi
 count=$(grep -c '^- ' <<<"$body" || true)
-echo "release: $count bullet(s) under Unreleased infer a $bump bump"
+if [ -n "$ALIGN" ]; then
+  echo "release: $count bullet(s) under Unreleased; every app moves to $ALIGN"
+else
+  echo "release: $count bullet(s) under Unreleased infer a $bump bump"
+fi
 
 bump_version() { # old bump -> new
   local maj min pat
@@ -54,24 +94,44 @@ bump_version() { # old bump -> new
   esac
 }
 
-declare -A bumped
-train=""
+# --align checks every app before changing any
+if [ -n "$ALIGN" ]; then
+  for app in "${APPS[@]}"; do
+    old=$(grep -m1 '^version = ' "$app/Cargo.toml" | cut -d'"' -f2)
+    if [ "$(printf '%s\n%s\n' "$old" "$ALIGN" | sort -V | tail -1)" != "$ALIGN" ] || [ "$old" = "$ALIGN" ]; then
+      echo "release: $app is already at $old, so it can't move to $ALIGN" >&2
+      exit 1
+    fi
+  done
+fi
+
+moved=0
 for app in "${APPS[@]}"; do
   old=$(grep -m1 '^version = ' "$app/Cargo.toml" | cut -d'"' -f2)
-  new=$(bump_version "$old" "$bump")
-  read -rp "release: bump $app $old -> $new? [Y/n] " answer
-  case "$answer" in n*|N*) continue ;; esac
-  bumped[$app]=$new
-  # the heading names the train's version: the highest number moved today
-  train=$(printf '%s\n%s\n' "$train" "$new" | sort -V | tail -1)
+  if [ -n "$ALIGN" ]; then
+    new=$ALIGN
+    echo "release: $app $old -> $new"
+  else
+    new=$(bump_version "$old" "$bump")
+    read -rp "release: bump $app $old -> $new? [Y/n] " answer
+    case "$answer" in n*|N*) continue ;; esac
+  fi
+  moved=1
   # the [package] version is the only line-start match: dependencies
   # carry their version keys inside braces or later tables
   sed -i "s/^version = \"$old\"/version = \"$new\"/" "$app/Cargo.toml"
 done
 
-if [ -z "$train" ]; then
+if [ "$moved" = 0 ]; then
   echo "release: no app bumped; nothing to do" >&2
   exit 1
+fi
+
+# the release's own version: the newest tag bumped the same way, so it
+# never goes backwards when only an app with a lower version moves
+if [ -n "$ALIGN" ]; then train=$ALIGN
+elif [ -z "$last_tag" ]; then train=$(bump_version 0.0.0 "$bump")
+else train=$(bump_version "$last_release" "$bump")
 fi
 
 # kuma-platform is a library the apps share, not an app: it has no
@@ -80,7 +140,6 @@ fi
 # minor bump, since at 0.x any API change needs one, even in a release
 # that only fixes things for users. A bump made by hand since then counts.
 platform=kuma-platform
-last_tag=$(git tag --list 'v*' --sort=-v:refname | head -1)
 platform_old=$(grep -m1 '^version = ' "$platform/Cargo.toml" | cut -d'"' -f2)
 if [ -z "$last_tag" ]; then
   echo "release: no earlier v* tag; skipping $platform"
