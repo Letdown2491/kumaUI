@@ -2528,6 +2528,22 @@ mod tests {
         assert_eq!(saved(&settings), file);
     }
 
+    /// The same for v0.19.0, which added the workspace each app opens
+    /// on and the workspaces' icons: the newest format 1.0 promises.
+    #[test]
+    fn every_setting_of_v0_19_is_still_read() {
+        let text = include_str!("../testdata/config-v0.19.0.toml");
+        let settings = Settings::from_text(text).unwrap();
+        assert_eq!(
+            settings.dock.workspaces.get("firefox"),
+            Some(&WorkspacePick::Name("Web".into()))
+        );
+        assert_eq!(settings.workspaces.icon_only, vec!["Web".to_string()]);
+        let file: toml::Table = toml::from_str(text).unwrap();
+        assert_read(&file, &settings.table().unwrap(), "");
+        assert_eq!(saved(&settings), file);
+    }
+
     fn assert_read(file: &toml::Table, read: &toml::Table, at: &str) {
         for (key, value) in file {
             let name = format!("{at}{key}");

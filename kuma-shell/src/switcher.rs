@@ -44,7 +44,14 @@ impl Step {
         }
     }
 
+    /// The step a `kuma-shell msg switcher` argument names: `next`,
+    /// `previous` or `windows`. `back`, the older spelling, keeps
+    /// working until 2.0, and the shell still writes it into niri's
+    /// local.kdl, so going back to 0.19 keeps Alt+Shift+Tab (#222).
     pub fn named(name: &str) -> Option<Step> {
+        if name.eq_ignore_ascii_case("previous") {
+            return Some(Step::Back);
+        }
         [Step::Next, Step::Back, Step::Windows]
             .into_iter()
             .find(|step| step.name().eq_ignore_ascii_case(name))

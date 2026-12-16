@@ -130,7 +130,7 @@ load_popups() {
 		sleep 0.25
 	done
 	for i in $(seq 6); do
-		tell updates
+		tell msg updates
 		sleep 0.7
 	done
 }
@@ -138,11 +138,11 @@ load_popups() {
 load_panels() {
 	local i
 	for i in $(seq 16); do
-		tell settings
+		tell msg settings
 		sleep 0.5
 	done
 	for i in $(seq 4); do
-		tell launcher-toggle
+		tell msg launcher
 		sleep 2
 	done
 }
@@ -158,7 +158,7 @@ open_wallpapers_page() {
 	mkfifo "$XDG_RUNTIME_DIR/pointer"
 	python3 -I "$here/virtual-pointer.py" "$width" "$height" <"$XDG_RUNTIME_DIR/pointer" &
 	exec 9>"$XDG_RUNTIME_DIR/pointer"
-	tell settings
+	tell msg settings
 	sleep 2
 	while read -r x y; do
 		printf 'move %d %d\n' $((x + 376)) $((y + 296)) >&9
@@ -171,16 +171,16 @@ open_wallpapers_page() {
 	done < <(jq -r '.[].rect | "\(.x) \(.y)"' <<<"$outputs")
 	exec 9>&-
 	grep -q 'settings page: Wallpapers' "$LOG" || fail "the click missed Wallpapers in the menu"
-	tell settings
+	tell msg settings
 }
 
 load_wallpapers() {
 	local i
 	[ -e "$XDG_RUNTIME_DIR/pointer" ] || open_wallpapers_page
 	for i in 1 2; do
-		tell settings
+		tell msg settings
 		sleep 6
-		tell settings
+		tell msg settings
 		sleep 1
 	done
 }

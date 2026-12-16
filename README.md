@@ -80,23 +80,23 @@ On kumaOS, this widget shows when a new kumaOS release or Fedora updates are ava
 
 | Command | What it does |
 |---|---|
-| `launcher-toggle` | Open or close the launcher |
-| `switcher [next\|back\|windows]` | Step the app switcher to the next app, the one before, or the selected app's next window, opening it if needed |
+| `launcher` | Open or close the launcher |
+| `switcher [next\|previous\|windows]` | Step the app switcher to the next app, the one before, or the selected app's next window, opening it if needed |
 | `quick-settings` | Open or close quick settings |
 | `keep-awake` | Turn Keep awake on for 1 hour, or off |
 | `settings [page]` | Open Settings, on a page if you name one: `bar`, `widgets`, `dock`, `displays`, `idle`, `wallpapers`, or `about` |
 | `notifications` | Open or close the notifications panel |
-| `notifications-dnd` | Turn Do Not Disturb on or off |
+| `do-not-disturb` | Turn Do Not Disturb on or off |
 | `updates`, `nostr` | Open or close that panel |
 | `volume-up`, `volume-down`, `volume-mute` | Change the volume |
 | `mic-mute` | Mute or unmute the microphone |
 | `brightness-up [step]`, `brightness-down [step]` | Change the brightness, by 5% unless you give a step |
 | `media play-pause`, `media stop`, `media next`, `media previous` | Control the media player |
 | `workspace <number>` | Go to a workspace, counting from 1 |
-| `layout <next\|prev\|number>` | Change the keyboard layout, counting from 0 |
-| `notify <title> <message>` | Show a notification. The first word is the title |
+| `layout <next\|previous\|number>` | Change the keyboard layout, counting from 1 |
+| `notify <title> <message>` | Show a notification. Quote a title with spaces. With only a message, there is no title |
 
-For example, `kuma-shell msg volume-up`. The volume, microphone, brightness, media, workspace, and layout commands work even when the shell is not running.
+For example, `kuma-shell msg volume-up`. The volume, microphone, brightness, media, workspace, and layout commands work even when the shell is not running. These commands keep working through every 1.x release, and [docs/compatibility.md](docs/compatibility.md) lists the older names that still work.
 
 ## Koguma, the file manager
 
@@ -229,6 +229,7 @@ cargo build --release -p kuma-files --no-default-features
 
 - [CHANGELOG.md](CHANGELOG.md): what changed in each release
 - [docs/widgets.md](docs/widgets.md): how to write a bar widget
+- [docs/compatibility.md](docs/compatibility.md): what keeps working through every 1.x release
 - [docs/file-formats.md](docs/file-formats.md): the settings and saved-state files, and what keeps working between versions
 - [CONTEXT.md](CONTEXT.md): how the code is organized, and what its terms mean
 - [docs/adr/](docs/adr/): the main technical decisions, and the reasons for them

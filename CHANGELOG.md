@@ -6,6 +6,16 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+### Added
+
+- [docs/compatibility.md](docs/compatibility.md) lists what keeps working through every 1.x release: your settings and saved files, bar widgets, the `kuma-shell msg` commands, and the apps' arguments and names.
+- `kuma-shell msg launcher` and `kuma-shell msg do-not-disturb` are the new names for `launcher-toggle` and `notifications-dnd`, and `previous` now works for `switcher`, `layout` and `media`. The old names keep working until 2.0, so key bindings need no change.
+
+### Changed
+
+- `kuma-shell msg layout <number>` counts keyboard layouts from 1, like workspaces, so `layout 1` is the first layout. It used to count from 0: if a key binding of yours uses `layout 0`, add 1 to its number.
+- `kuma-shell msg notify` takes its first argument as the title, so a quoted title can have spaces. A single argument is a message with no title. It used to take the first word as the title.
+
 ## v0.19.0 (2026-12-15)
 
 kuma-shell 0.19.0

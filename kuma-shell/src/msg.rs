@@ -19,7 +19,7 @@ use crate::settings_view::Page;
 pub enum Request {
     Launcher,
     /// Toggle do-not-disturb: the bell's sleep, not the panel. The
-    /// CLI's `notifications-dnd` verb.
+    /// CLI's `do-not-disturb` command.
     Notifications,
     /// Open the notifications panel: the CLI's `notifications` verb,
     /// the expected pair with the DND toggle beside it.

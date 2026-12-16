@@ -1,6 +1,6 @@
 # Settings and saved-state files
 
-These are the files kumaUI keeps in your home folder, and what you can rely on when you update, go back to an older version, or edit one by hand.
+These are the files kumaUI keeps in your home folder, and what you can rely on when you update, go back to an older version, or edit one by hand. They are one part of [what 1.0 promises](compatibility.md).
 
 ## What we promise
 
@@ -29,7 +29,7 @@ Going back has limits. You need to go back to a version that has these rules: th
 
 ### config.toml
 
-A TOML file with the sections `bar`, `background`, `theme`, `night_light`, `notifications`, `dock`, `launcher`, `idle`, `clock`, `sysinfo`, and `weather`. [This sample](../kuma-shell/testdata/config-v0.17.0.toml) has every setting in 0.17.0.
+A TOML file with the sections `bar`, `background`, `theme`, `night_light`, `notifications`, `dock`, `launcher`, `idle`, `clock`, `sysinfo`, `weather`, and `workspaces`. [This sample](../kuma-shell/testdata/config-v0.19.0.toml) has every setting in 0.19.0, including the workspace each app opens on (`dock.workspaces`) and the workspaces' icons.
 
 - **Missing setting:** the default is used.
 - **Unknown setting or choice:** ignored, and kept in the file.
