@@ -99,8 +99,7 @@ impl Theme {
         }
         // spike knob: blow the font up for shape debugging
         if let Ok(pt) = std::env::var("KUMA_TERM_FONT_PT")
-            && let Ok(pt) = pt.parse::<f32>()
-            && pt > 0.0
+            && let Some(pt) = font_size(&pt)
         {
             theme.font_size_pt = pt;
         }
@@ -227,9 +226,7 @@ fn apply_config(theme: &mut Theme, path: &Path, depth: u8) {
                 }
             }
             "font_size" => {
-                if let Ok(size) = value.parse::<f32>()
-                    && size > 0.0
-                {
+                if let Some(size) = font_size(value) {
                     theme.font_size_pt = size;
                 }
             }
@@ -307,9 +304,29 @@ pub fn apply_shell_palette(theme: &mut Theme, text: &str) {
     theme.cursor_text = rgb8(palette.accent_text);
 }
 
+/// The font sizes, in points, that make sense: the zoom keys stay in
+/// this range too. A size outside it, or one that is not a number, is
+/// ignored: a tiny one would ask for billions of cells.
+pub(crate) const MIN_FONT_PT: f32 = 6.0;
+pub(crate) const MAX_FONT_PT: f32 = 72.0;
+
+fn font_size(value: &str) -> Option<f32> {
+    let size = value.trim().parse::<f32>().ok()?;
+    (MIN_FONT_PT..=MAX_FONT_PT).contains(&size).then_some(size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_font_size_that_makes_no_sense_is_ignored() {
+        assert_eq!(font_size("11"), Some(11.0));
+        assert_eq!(font_size("0.001"), None);
+        assert_eq!(font_size("inf"), None);
+        assert_eq!(font_size("NaN"), None);
+        assert_eq!(font_size("500"), None);
+    }
 
     #[test]
     fn builtin_theme_parses_nothing() {

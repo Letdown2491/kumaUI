@@ -79,7 +79,7 @@ The shell still writes `switcher back` into niri's `local.kdl` for Alt+Shift+Tab
 
 | Program | Arguments | Desktop file | App ID |
 |---|---|---|---|
-| `kuma-shell` | None to run the shell, or `msg <command>` | None | `kuma-shell`, `kuma-shell-dock`, `kuma-shell-wallpaper`, `kuma-shell-switcher`, and `kuma-shell-display-prompt` (layer surface namespaces) |
+| `kuma-shell` | None to run the shell, or `msg <command>` | None | None: the shell has no windows, only layer surfaces, whose names are not promised |
 | `kuma-files` (Koguma) | An optional folder, file, or `file://` URI. A folder opens in Koguma, a file in its viewer, and nothing reopens the last tabs. | `kuma-files.desktop` | `kuma-files` |
 | `kuma-term` (Higuma) | `-e <command> [arguments...]` runs a command instead of your shell. Everything after `-e` belongs to the command. | `kuma-term.desktop` | `kuma-term` |
 | `kuma-monitor` (Kamuy) | None | `kuma-monitor.desktop` | `kuma-monitor` |
@@ -93,6 +93,7 @@ These can change in any release:
 
 - **Environment variables,** such as `KUMA_TERM_FONT_PT`, `KUMA_TERM_OPACITY`, and `KOGUMA_NO_HWACCEL`. They are for testing and debugging. Settings belong in the files above.
 - **The sockets:** the one `kuma-shell msg` talks to, and the one an app uses to hand a second launch to the first. The commands and arguments are the way in.
+- **The shell's layer surface names** (namespaces), which niri's `layer-rule` can match.
 - **Log messages,** and the arguments that only kumaUI's own programs and tests use, such as `kuma-greeter --headless`.
 - **kuma-platform,** the library the apps share. It is not for other programs, and stays at 0.x.
 - **What the shell needs from kumaOS.** [Widgets in kumaOS](widgets-deploy.md#what-the-shell-reads-from-kuma-and-since-when) lists it, and kumaOS's own contract covers that side.

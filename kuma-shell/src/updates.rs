@@ -82,6 +82,10 @@ pub enum Job {
     Fedora,
 }
 
+/// kuma as root, by its full path: through PATH, a `kuma` in
+/// ~/.local/bin would get root once the password is typed.
+const KUMA_AS_ROOT: &str = "/usr/bin/kuma";
+
 impl Job {
     fn name(self) -> &'static str {
         match self {
@@ -92,8 +96,8 @@ impl Job {
 
     fn args(self) -> [&'static str; 3] {
         match self {
-            Job::Release => ["kuma", "upgrade", "--yes"],
-            Job::Fedora => ["kuma", "update", "--yes"],
+            Job::Release => [KUMA_AS_ROOT, "upgrade", "--yes"],
+            Job::Fedora => [KUMA_AS_ROOT, "update", "--yes"],
         }
     }
 }
@@ -954,7 +958,7 @@ fn version_parts(version: &str) -> Option<Vec<u64>> {
 /// kuma writes its own notes; see `step_text`); stdout carries the closing
 /// document that says whether anything was staged.
 fn run_action(job: Job, watch: Arc<Mutex<Option<String>>>, done: Arc<AtomicBool>) -> ApplyOutcome {
-    let mut child = match Command::new("pkexec")
+    let mut child = match Command::new(crate::firmware::PKEXEC)
         .args(job.args())
         .arg("--json")
         .stdin(Stdio::null())

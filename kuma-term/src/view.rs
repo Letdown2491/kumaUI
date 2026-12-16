@@ -276,10 +276,8 @@ const MARKS_CAP: usize = 1000;
 /// Height of the tab bar, shown only while more than one tab is open.
 const TAB_BAR_H: f32 = 22.0;
 
-/// The zoom chords' floor and ceiling, in points: beyond these the
-/// glyphs stop being readable anyway.
-const MIN_FONT_PT: f32 = 6.0;
-const MAX_FONT_PT: f32 = 32.0;
+// the zoom chords' floor and ceiling, in points, the config's range
+use crate::theme::{MAX_FONT_PT, MIN_FONT_PT};
 
 pub struct TerminalView {
     /// one session per tab; at least one always exists
@@ -881,7 +879,9 @@ impl TerminalView {
                 cx.notify();
             }
             UiEvent::Title(title) => {
-                self.tabs[index].title = Some(title);
+                // cleaned once, here: every place the title shows
+                // reads this
+                self.tabs[index].title = Some(clean_title(&title));
                 cx.notify();
             }
             UiEvent::ResetTitle => {
@@ -968,7 +968,7 @@ impl TerminalView {
                 log::debug!("command finished: {code:?}");
             }
             UiEvent::Cwd { host, path } => {
-                if cwd_host_is_local(host.as_deref()) {
+                if cwd_report_is_local(host.as_deref()) {
                     self.tabs[index].cwd = Some(path);
                 } else {
                     log::info!("ignoring a cwd report from another host: {host:?}");
@@ -1896,10 +1896,12 @@ fn mouse_button_code(button: MouseButton) -> Option<u8> {
 /// ordinary keystrokes, with the trailing \r executing it at the
 /// prompt. Kitty strips them for the same reason.
 /// One path as a single shell word: bare when every character is safe,
-/// in single quotes otherwise, a `'` closing the quotes for an escaped
-/// `\'`. bash, zsh, and fish all read that the same way. A path with a
-/// control character, such as a newline, has no quoting all three
-/// share, so it gets None.
+/// in single quotes otherwise. A `'` or a `\` is written outside the
+/// quotes as `\'` or `\\`: fish reads both of those as escapes even
+/// inside single quotes, so a quoted run holds neither, and bash, zsh,
+/// and fish all read the result the same way. A path with a control
+/// character, such as a newline, has no quoting all three share, so it
+/// gets None.
 fn shell_quote(path: &str) -> Option<String> {
     if path.chars().any(char::is_control) {
         return None;
@@ -1908,7 +1910,28 @@ fn shell_quote(path: &str) -> Option<String> {
     if !path.is_empty() && path.chars().all(safe) {
         return Some(path.to_string());
     }
-    Some(format!("'{}'", path.replace('\'', r"'\''")))
+    let mut word = String::new();
+    let mut quoted = false;
+    for c in path.chars() {
+        if c == '\'' || c == '\\' {
+            if quoted {
+                word.push('\'');
+                quoted = false;
+            }
+            word.push('\\');
+            word.push(c);
+        } else {
+            if !quoted {
+                word.push('\'');
+                quoted = true;
+            }
+            word.push(c);
+        }
+    }
+    if quoted {
+        word.push('\'');
+    }
+    Some(word)
 }
 
 /// What a drop types: each path quoted, separated by spaces, with a
@@ -1933,11 +1956,16 @@ fn dropped_paths_text(paths: &[std::path::PathBuf]) -> Option<String> {
 }
 
 fn paste_payload(text: &str) -> Vec<u8> {
-    text.replace("\r\n", "\r")
-        .replace('\n', "\r")
-        .replace("\x1b[201~", "")
-        .replace("\x1b[200~", "")
-        .into_bytes()
+    let mut text = text.replace("\r\n", "\r").replace('\n', "\r");
+    // until none is left: one pass over `ESC[20` `ESC[201~` `1~` would
+    // leave the marker its removal put back together
+    loop {
+        let stripped = text.replace("\x1b[201~", "").replace("\x1b[200~", "");
+        if stripped == text {
+            return text.into_bytes();
+        }
+        text = stripped;
+    }
 }
 
 impl Focusable for TerminalView {
@@ -1964,6 +1992,18 @@ fn open_link(url: &str, cx: &App) {
     }
 }
 
+/// A folder report steers where new tabs start, so it counts only when
+/// it names this machine. OSC 9;9 and a bare `file:///` name no host,
+/// and an ssh session's remote shell could send either, so neither
+/// counts. Local shells name their host: fish and Fedora's vte.sh both
+/// send `file://<hostname>/...`.
+fn cwd_report_is_local(host: Option<&str>) -> bool {
+    host.is_some() && cwd_host_is_local(host)
+}
+
+/// A `file://` link's host: none means this machine, as it does for
+/// `ls --hyperlink` and most tools. A link is opened only on a click,
+/// and links.rs refuses programs and desktop files.
 fn cwd_host_is_local(host: Option<&str>) -> bool {
     match host {
         None | Some("localhost") | Some("127.0.0.1") | Some("::1") => true,
@@ -3863,27 +3903,32 @@ const WINDOW_TITLE_MAX: usize = 120;
 /// program's output (a `cat` of a crafted file can set it), so control
 /// characters are dropped and it is capped, as the tab label does.
 fn window_title(title: Option<&str>, cwd: Option<&str>, home: Option<&str>) -> String {
-    let clean = title.map(|title| {
-        let printable: String = title.chars().filter(|c| !c.is_control()).collect();
-        let printable = printable.trim();
-        if printable.chars().count() > WINDOW_TITLE_MAX {
-            let mut cut: String = printable.chars().take(WINDOW_TITLE_MAX).collect();
-            cut.push('…');
-            cut
-        } else {
-            printable.to_string()
-        }
-    });
-    if let Some(title) = clean.filter(|title| !title.is_empty()) {
+    if let Some(title) = title.map(clean_title).filter(|title| !title.is_empty()) {
         return title;
     }
     let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) else {
         return "Higuma".to_string();
     };
-    match home.and_then(|home| cwd.strip_prefix(home)) {
+    // a program reports the folder too, so it gets the same cleaning
+    clean_title(&match home.and_then(|home| cwd.strip_prefix(home)) {
         Some("") => "~".to_string(),
         Some(rest) if rest.starts_with('/') => format!("~{rest}"),
         _ => cwd.to_string(),
+    })
+}
+
+/// Text a program sent, made fit to show: no control characters, no
+/// spaces at the ends, and at most WINDOW_TITLE_MAX characters. The
+/// tab label, the close question, and the window title all use it.
+fn clean_title(title: &str) -> String {
+    let printable: String = title.chars().filter(|c| !c.is_control()).collect();
+    let printable = printable.trim();
+    if printable.chars().count() > WINDOW_TITLE_MAX {
+        let mut cut: String = printable.chars().take(WINDOW_TITLE_MAX).collect();
+        cut.push('…');
+        cut
+    } else {
+        printable.to_string()
     }
 }
 
@@ -3891,6 +3936,28 @@ fn window_title(title: Option<&str>, cwd: Option<&str>, home: Option<&str>) -> S
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[test]
+    fn a_folder_report_without_a_host_does_not_steer_new_tabs() {
+        assert!(!cwd_report_is_local(None));
+        assert!(cwd_report_is_local(Some("localhost")));
+        assert!(!cwd_report_is_local(Some("elsewhere.example")));
+        // a link with no host still opens locally
+        assert!(cwd_host_is_local(None));
+    }
+
+    #[test]
+    fn titles_and_folders_from_programs_are_cleaned() {
+        let long = "x".repeat(WINDOW_TITLE_MAX + 50);
+        let cleaned = clean_title(&format!("line1\nline2\x1b[31m{long}"));
+        assert!(!cleaned.chars().any(char::is_control));
+        assert!(cleaned.chars().count() <= WINDOW_TITLE_MAX + 1);
+        // the folder branch of the window title, from OSC 7
+        assert_eq!(
+            window_title(None, Some("/tmp/\nFAKE\x1b[31m"), None),
+            "/tmp/FAKE[31m"
+        );
+    }
 
     fn theme() -> Theme {
         Theme::builtin()
@@ -4133,6 +4200,12 @@ mod tests {
             b"one\rtwo\rthree".to_vec()
         );
         assert_eq!(paste_payload("plain"), b"plain".to_vec());
+        // a marker hidden inside another comes out too, however deep
+        assert_eq!(
+            paste_payload("a\x1b[20\x1b[201~1~rm -rf ~\n"),
+            b"arm -rf ~\r".to_vec()
+        );
+        assert_eq!(paste_payload("\x1b[20\x1b[20\x1b[201~1~1~x"), b"x".to_vec());
     }
 
     #[test]
@@ -5050,9 +5123,9 @@ mod tests {
         let reset = window.update(|view, _, _| view.cell_w);
         assert_eq!(reset, initial, "ctrl+0 did not reset the size");
 
-        // the ceiling clamps: pressing past 32pt stops growing
+        // the ceiling clamps: pressing past MAX_FONT_PT stops growing
         window.update(|view, window, cx| {
-            for _ in 0..40 {
+            for _ in 0..100 {
                 view.on_key(&chord("ctrl-="), window, cx);
             }
         });
@@ -5064,7 +5137,7 @@ mod tests {
 
         // and the floor below 6pt stops shrinking
         window.update(|view, window, cx| {
-            for _ in 0..60 {
+            for _ in 0..150 {
                 view.on_key(&chord("ctrl-minus"), window, cx);
             }
         });
@@ -5486,7 +5559,13 @@ mod tests {
         assert_eq!(quote("/tmp/it's"), r"'/tmp/it'\''s'");
         assert_eq!(quote("/tmp/$(rm -rf ~)"), "'/tmp/$(rm -rf ~)'");
         assert_eq!(quote("/tmp/a;b&c|d*e`f`"), "'/tmp/a;b&c|d*e`f`'");
-        assert_eq!(quote(r"/tmp/back\slash"), r"'/tmp/back\slash'");
+        // fish reads \\ and \' as escapes inside single quotes, so
+        // neither is ever written there
+        assert_eq!(quote(r"/tmp/back\slash"), r"'/tmp/back'\\'slash'");
+        assert_eq!(
+            quote(r"/tmp/a\'; touch pwned; #"),
+            r"'/tmp/a'\\\''; touch pwned; #'"
+        );
         assert_eq!(quote("/tmp/caf\u{e9}"), "'/tmp/caf\u{e9}'");
         // a newline has no quoting every shell shares
         assert_eq!(shell_quote("/tmp/two\nlines"), None);

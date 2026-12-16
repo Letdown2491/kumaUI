@@ -17,7 +17,7 @@ use serde_json::json;
 /// niri's xdg tiled states are a CSD hint, not a tiling signal, so
 /// the IPC is the only voice; a niri older than the field reads as
 /// None, which answers not tiled.
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 pub(crate) struct NiriWindow {
     #[serde(default)]
     pub pid: Option<u32>,

@@ -350,6 +350,7 @@ fn program_status(body: &[u8]) -> Option<ProgramStatus> {
                     .and_then(|s| s.parse::<u8>().ok())
                     .filter(|p| *p <= 100);
             }
+            b"id" => status.id = status_id(value),
             b"app" => status.app = Some(String::from_utf8_lossy(value).into_owned()),
             b"msg" => {
                 status.message = Some(
@@ -362,6 +363,27 @@ fn program_status(body: &[u8]) -> Option<ProgramStatus> {
         }
     }
     has_state.then_some(status)
+}
+
+/// The longest id, and the most levels it may have.
+const STATUS_ID_MAX: usize = 128;
+const STATUS_ID_DEPTH: usize = 8;
+
+/// An OSC 7501 id: levels joined by `/` (`build/test`), each made of
+/// letters, digits, `.`, `_` and `-`. One that breaks that shape is
+/// the root record's (None), as the field's doc says.
+fn status_id(value: &[u8]) -> Option<String> {
+    let id = std::str::from_utf8(value).ok()?;
+    let level_ok = |level: &str| {
+        !level.is_empty()
+            && level
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    (id.len() <= STATUS_ID_MAX
+        && id.split('/').count() <= STATUS_ID_DEPTH
+        && id.split('/').all(level_ok))
+    .then(|| id.to_owned())
 }
 
 /// Standard-alphabet base64, tolerant of the `-w0` unpadded spelling
@@ -448,6 +470,28 @@ fn percent_decode(path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_status_report_names_its_record() {
+        let status = program_status(b"state=working:id=build/test").unwrap();
+        assert_eq!(status.id.as_deref(), Some("build/test"));
+        let status = program_status(b"state=clear:id=build").unwrap();
+        assert_eq!(status.id.as_deref(), Some("build"));
+        // a broken id is the root record's
+        for bad in [
+            &b"a//b"[..],
+            b"/a",
+            b"a b",
+            b"\x1b[31m",
+            b"a/b/c/d/e/f/g/h/i",
+        ] {
+            let mut body = b"state=done:id=".to_vec();
+            body.extend_from_slice(bad);
+            assert_eq!(program_status(&body).unwrap().id, None, "{bad:?}");
+        }
+        let long = format!("state=done:id={}", "x".repeat(200));
+        assert_eq!(program_status(long.as_bytes()).unwrap().id, None);
+    }
 
     fn feed(tap: &mut Tap, bytes: &[u8]) -> Vec<OscEvent> {
         tap.feed(bytes)

@@ -15,6 +15,33 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 - `kuma-shell msg layout <number>` counts keyboard layouts from 1, like workspaces, so `layout 1` is the first layout. It used to count from 0: if a key binding of yours uses `layout 0`, add 1 to its number.
 - `kuma-shell msg notify` takes its first argument as the title, so a quoted title can have spaces. A single argument is a message with no title. It used to take the first word as the title.
+- `kuma-shell msg nostr` with no link opens or closes the Nostr Signer panel, as the README says. It used to only open it.
+- Koguma's format dialog erases a drive only when you click its button. Enter in the name field no longer starts it, and clicking a locked encrypted drive in the sidebar says Koguma can't unlock it instead of offering to format it.
+- Higuma's font size can be 6 to 72 points, in its settings and with the zoom keys. A size outside that range is ignored.
+- Higuma only starts new tabs in a folder a shell reported if the report names this computer, so a remote shell over ssh can't choose where a local tab opens.
+
+### Fixed
+
+- Higuma: pasting text with a hidden end-of-paste marker inside another can no longer run the rest of the paste as typed commands.
+- Higuma: dropping a file whose name has a backslash and a quote can no longer run commands in fish.
+- Higuma: titles and folders a program reports are cleaned of control characters and cut to length everywhere they show, not only in the window title.
+- Higuma: a program printing notifications in a loop no longer freezes every tab. Notifications are sent from one queue, and a flood is dropped.
+- Higuma: program status reports with an `id` keep their own records, as the protocol says, instead of all landing on one.
+- Koguma: a move to another drive that can't delete every original no longer deletes the finished copy too. The files are then in both places, never in neither.
+- Koguma: extracting an archive next to a folder of the same name makes a new folder, such as "Photos (2)", instead of writing over the files in that folder.
+- Koguma: an SVG can no longer make Koguma read other files, such as one that would read until memory runs out.
+- Koguma: `kuma-files .` and other relative folders open the folder you ran it from, also when Koguma is already open.
+- Koguma: adding or removing a bookmark keeps other apps' network bookmarks in the shared bookmarks file.
+- Koguma and Kamuy: a saved state file with a byte that isn't UTF-8 is still read, instead of being treated as missing and saved over.
+- Kamuy: pressing Ctrl+K again after a process ended can no longer end the process that moved into its row. The keys act only on the process you chose.
+- Kamuy: one failed request to niri no longer folds every app into the background list for a moment.
+- Photos over about 22 megapixels and 8K wallpapers decode again. The limit on decoded size was too low for them.
+- The shell: a second password request while one is open no longer makes the first one fail with "Wrong password".
+- The shell runs `pkexec`, `kuma` and `fwupdmgr` by their full paths when installing updates, so a program of the same name earlier in your PATH can't get root.
+- The shell shows no notification toasts or app switcher on a locked screen, even when the compositor refused the session lock.
+- The shell keeps at most 16 KiB of a notification's text, so an app can't fill its memory with huge notifications.
+- Tray icons from apps that register by object path, such as those using libayatana-appindicator, now show.
+- A bar widget whose script leaves a background process holding its output no longer leaves a zombie process behind on every run.
 
 ## v0.19.0 (2026-12-15)
 

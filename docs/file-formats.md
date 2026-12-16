@@ -50,7 +50,7 @@ One setting per line: a name, a space, and a value. Lines starting with `#` are 
 |---|---|
 | `color0` to `color15`, `foreground`, `background`, `cursor`, `cursor_text_color` | A color, such as `#89b4fa` |
 | `font_family` | A font name, or `auto` |
-| `font_size` | Points |
+| `font_size` | Points, from 6 to 72 |
 | `font_fallbacks` | Font names with commas between them, or `none` |
 | `scrollback_lines` | Up to 1000000 |
 | `background_opacity`, `background_opacity_unfocused` | 0 to 1 |
@@ -66,7 +66,7 @@ This file is the exception to the rules above. If the shell finds anything it do
 
 ### Koguma's and Kamuy's state
 
-One `name=value` per line. The value is everything after the first `=`. Unknown names and values are kept, and lines without a `=` are dropped.
+One `name=value` per line. The value is everything after the first `=`. Unknown names and values are kept, and lines without a `=` are dropped. A byte that isn't UTF-8, such as one from a hand edit in another encoding, reads as a replacement character, and the rest of the file is kept.
 
 | Koguma | Value |
 |---|---|

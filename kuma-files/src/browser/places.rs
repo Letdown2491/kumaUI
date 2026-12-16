@@ -135,6 +135,30 @@ pub(super) fn parse_bookmarks(text: &str) -> Vec<(PathBuf, Option<String>)> {
         .collect()
 }
 
+/// The bookmarks file's new text: Koguma's folders, in order, then
+/// every line it doesn't own (another app's `sftp://`, `smb://` or
+/// `trash:///` bookmark) as it was. The file is shared with GTK's file
+/// chooser and other file managers.
+pub(super) fn bookmarks_text(existing: &str, marks: &[(PathBuf, Option<String>)]) -> String {
+    let mut text = String::new();
+    for (path, name) in marks {
+        text.push_str(&path_uri(path));
+        if let Some(name) = name {
+            text.push(' ');
+            text.push_str(name);
+        }
+        text.push('\n');
+    }
+    for line in existing.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() && !trimmed.starts_with("file://") {
+            text.push_str(line);
+            text.push('\n');
+        }
+    }
+    text
+}
+
 impl Browser {
     /// The computed place list with the user's drag order applied.
     /// Unknown paths sort to the end, so a fresh bookmark or a just
@@ -371,15 +395,10 @@ impl Browser {
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
-        let mut text = String::new();
-        for (path, name) in marks {
-            text.push_str(&path_uri(path));
-            if let Some(name) = name {
-                text.push(' ');
-                text.push_str(name);
-            }
-            text.push('\n');
-        }
+        let existing = fs::read(&path)
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
+            .unwrap_or_default();
+        let text = bookmarks_text(&existing, marks);
         // the marks carry where you browse: the platform write keeps
         // the record atomic, fsynced, and 0600
         kuma_platform::files::write_atomic(std::path::Path::new(&path), text.as_bytes())
@@ -565,6 +584,17 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn other_apps_bookmarks_survive_a_rewrite() {
+        let existing = "file:///home/user/Old Old\nsftp://nas/share NAS\nsmb://box/media\n";
+        let marks = vec![(PathBuf::from("/home/user/New"), None)];
+        let text = bookmarks_text(existing, &marks);
+        assert_eq!(
+            text,
+            "file:///home/user/New\nsftp://nas/share NAS\nsmb://box/media\n"
+        );
+    }
 
     #[test]
     fn the_trash_check_finds_an_item_in_any_trash_folder() {

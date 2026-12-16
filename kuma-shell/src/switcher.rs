@@ -357,6 +357,11 @@ fn is_open(host: &Entity<SwitcherHost>, cx: &mut App) -> bool {
 
 /// A switcher key was pressed.
 pub fn step(step: Step, cx: &mut App) {
+    // window titles never show on a locked screen, whatever holds the
+    // lock (panels follow the same rule)
+    if crate::surfaces::locked(cx) {
+        return;
+    }
     let Some(host) = host(cx) else { return };
     if is_open(&host, cx) {
         host.update(cx, |host, cx| {

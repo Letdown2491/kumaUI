@@ -7,36 +7,59 @@
 //!
 //! Delivery is best-effort by design: no shell running, a wedged
 //! listener, a socket removed under us, all degrade to a logged miss,
-//! never a blocked pump (the write happens on its own thread, bounded
-//! by the stream timeouts).
+//! never a blocked pump. `send` only queues: one thread delivers, a
+//! few at a time, and a full queue drops what comes next, so a program
+//! printing notifications in a loop costs neither the terminal nor
+//! the shell.
 
 use std::io::Write;
+use std::sync::OnceLock;
+use std::sync::mpsc::{SyncSender, TrySendError, sync_channel};
 use std::time::Duration;
 
-/// Send a notification to the running shell. Returns when the line is
-/// handed off (or the attempt failed); never blocks longer than the
-/// timeouts.
+/// How many notifications may wait, and the pause between two: a
+/// burst gets through, a flood is dropped.
+const QUEUE: usize = 8;
+const SPACING: Duration = Duration::from_millis(250);
+
+/// Queue a notification for the running shell. Never blocks: the
+/// caller is the pump, which holds the grid while it reads.
 pub fn send(title: Option<&str>, body: &str) {
-    let payload = match title {
+    let payload = payload(title, body);
+    static QUEUE_TX: OnceLock<Option<SyncSender<String>>> = OnceLock::new();
+    let sender = QUEUE_TX.get_or_init(|| {
+        let (tx, rx) = sync_channel::<String>(QUEUE);
+        std::thread::Builder::new()
+            .name("term-notify".into())
+            .spawn(move || {
+                for line in rx {
+                    deliver(&line);
+                    std::thread::sleep(SPACING);
+                }
+            })
+            .map_err(|err| log::warn!("notify: no thread to send from: {err}"))
+            .ok()
+            .map(|_| tx)
+    });
+    match sender.as_ref().map(|tx| tx.try_send(payload)) {
+        Some(Ok(())) => {}
+        Some(Err(TrySendError::Full(_))) => log::info!("notify: too many at once, dropping one"),
+        Some(Err(TrySendError::Disconnected(_))) | None => {
+            log::info!("notify: nothing to send with")
+        }
+    }
+}
+
+/// The line the shell's MSG socket reads.
+fn payload(title: Option<&str>, body: &str) -> String {
+    match title {
         Some(title) => format!(
             "{{\"Notify\":{{\"title\":\"{}\",\"body\":\"{}\"}}}}",
             escape(title),
             escape(body)
         ),
         None => format!("{{\"Notify\":{{\"body\":\"{}\"}}}}", escape(body)),
-    };
-    // a thread per notification: rare by nature (a finished build, a
-    // done download), and the pump's read loop must never wait on a
-    // socket
-    std::thread::Builder::new()
-        .name("term-notify".into())
-        .spawn(move || deliver(&payload))
-        .and_then(|handle| {
-            handle
-                .join()
-                .map_err(|_| std::io::ErrorKind::BrokenPipe.into())
-        })
-        .unwrap_or_else(|err| log::warn!("notify send failed to start: {err}"));
+    }
 }
 
 /// The socket attempt, bounded: a wedged or bogus listener on the path
@@ -106,14 +129,7 @@ mod tests {
     fn the_wire_shape_is_the_shells_parse() {
         // round-trip against kuma-shell's own parser would be a
         // cross-crate dep; the shape is pinned here instead
-        let payload = match Some("title") {
-            Some(title) => format!(
-                "{{\"Notify\":{{\"title\":\"{}\",\"body\":\"{}\"}}}}",
-                escape(title),
-                escape("the body")
-            ),
-            None => String::new(),
-        };
+        let payload = payload(Some("title"), "the body");
         assert_eq!(
             payload,
             "{\"Notify\":{\"title\":\"title\",\"body\":\"the body\"}}"

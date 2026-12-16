@@ -11,16 +11,20 @@ use std::path::Path;
 /// The decode limits for untrusted input: without them, `image` 0.25
 /// caps allocation (512 MiB) but not dimensions, so a hostile
 /// 40000×40000 PNG in any browsed directory spikes ~1.5 GB per decode
-/// before the allocation cap notices. No desktop screen is near these
-/// bounds; a 16K×16K image still decodes whole.
+/// before the allocation cap notices. The allocation cap counts the
+/// decoded pixels: 256 MiB fits a 50 MP camera photo (about 150 MB as
+/// RGB) and an 8K wallpaper (about 100 MB). It was 64 MiB, which
+/// refused any photo over about 22 MP.
 fn limits() -> image::Limits {
     // non_exhaustive: build through the fields, not a literal
     let mut limits = image::Limits::default();
     limits.max_image_width = Some(16384);
     limits.max_image_height = Some(16384);
-    limits.max_alloc = Some(64 << 20);
+    limits.max_alloc = Some(DECODE_ALLOC_MAX);
     limits
 }
+
+const DECODE_ALLOC_MAX: u64 = 256 << 20;
 
 /// The byte-order lore, one home: RGBA8 pixels in, the `RenderImage`
 /// gpui paints from out.
@@ -106,6 +110,15 @@ pub fn decode_file(path: &Path) -> Option<gpui::RenderImage> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_camera_photo_and_an_8k_wallpaper_fit_the_limits() {
+        // what a decode reserves: width × height × 3 bytes for RGB
+        let photo_50mp: u64 = 8688 * 5792 * 3;
+        let wallpaper_8k: u64 = 7680 * 4320 * 3;
+        assert!(photo_50mp <= DECODE_ALLOC_MAX);
+        assert!(wallpaper_8k <= DECODE_ALLOC_MAX);
+    }
     use image::GenericImageView;
 
     #[test]

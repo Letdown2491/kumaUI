@@ -48,7 +48,7 @@ impl Browser {
             }
             return;
         };
-        let Ok(text) = fs::read_to_string(path) else {
+        let Some(text) = kuma_platform::config::read(&path) else {
             if let Some(dir) = cli_dir {
                 self.tab_mut().source = Source::Dir(dir.to_path_buf());
             }

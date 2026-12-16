@@ -251,7 +251,9 @@ impl PolkitState {
                     "polkit: refusing {}: a prompt is already open",
                     request.action_id
                 );
-                let _ = existing.reply.try_send(Outcome::Dismissed);
+                // the new request is the one refused: the open card
+                // keeps its own reply, so its password still counts
+                let _ = request.reply.try_send(Outcome::Dismissed);
                 self.prompt = Some(existing);
                 return false;
             }

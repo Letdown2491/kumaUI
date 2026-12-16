@@ -31,6 +31,9 @@ use crate::theme;
 struct BeatState {
     sampler: Sampler,
     stats: Stats,
+    /// niri's last good answer: a request that fails is one beat with
+    /// no news, not a session where every app lost its window
+    windows: Vec<niri::NiriWindow>,
 }
 
 /// What one beat produced: the table's snapshot and the cards'
@@ -49,14 +52,21 @@ impl BeatState {
         Self {
             sampler: Sampler::new(),
             stats: Stats::new(),
+            windows: Vec::new(),
         }
     }
 
     fn run(&mut self) -> BeatOut {
-        let windows = niri::windows().unwrap_or_else(|err| {
-            log::debug!("niri join unavailable this beat: {err:#}");
-            Vec::new()
-        });
+        let windows = match niri::windows() {
+            Ok(windows) => {
+                self.windows = windows.clone();
+                windows
+            }
+            Err(err) => {
+                log::debug!("niri join unavailable this beat: {err:#}");
+                self.windows.clone()
+            }
+        };
         let niri_tiled = windows
             .iter()
             .any(|w| w.pid == Some(std::process::id()) && w.is_floating == Some(false));
@@ -283,6 +293,10 @@ pub(crate) struct MonitorView {
     /// until the first arrow press or row click, so a window nobody
     /// has steered in wears no highlight.
     cursor: Option<usize>,
+    /// What the cursor was put on: the cursor follows it when the
+    /// rows move, and the kill keys act only while it is still the
+    /// row under the cursor.
+    aimed: Option<Target>,
     /// The drives and their health. Empty hides their card.
     drives: Vec<Drive>,
     /// The drive whose self-test is waiting for the password.
@@ -367,7 +381,7 @@ impl MonitorView {
         let state_path = Self::state_path();
         let text = state_path
             .as_deref()
-            .and_then(|path| std::fs::read_to_string(path).ok())
+            .and_then(kuma_platform::config::read)
             .unwrap_or_default();
         let saved = parse_state(&text);
         let sort = saved.sort.unwrap_or(SortKey::Cpu);
@@ -401,6 +415,7 @@ impl MonitorView {
             composing: None,
             copied_flash: None,
             cursor: None,
+            aimed: None,
             drives: Vec::new(),
             test_asked: None,
             test_refused: None,
@@ -557,6 +572,7 @@ impl MonitorView {
                 self.pending_sort = false;
                 sample::sort_groups(&mut self.groups, self.sort, self.sort_down);
             }
+            self.follow_aim();
         }
 
         push_hist(&mut self.history, snap.cpu_total, CPU_HIST);
@@ -767,6 +783,7 @@ impl MonitorView {
     /// Aim the cursor at a row. An open panel follows it.
     fn aim(&mut self, ix: usize, cx: &mut Context<Self>) {
         self.cursor = Some(ix);
+        self.aimed = self.cursor_target();
         if self.detail.is_some() {
             self.open_detail(cx);
         }
@@ -776,7 +793,12 @@ impl MonitorView {
     /// What the cursor's row is about. The background summary is about
     /// no process in particular.
     fn cursor_target(&self) -> Option<Target> {
-        match self.visible_items().into_iter().nth(self.cursor?)? {
+        let item = self.visible_items().into_iter().nth(self.cursor?)?;
+        self.item_target(item)
+    }
+
+    fn item_target(&self, item: Item) -> Option<Target> {
+        match item {
             Item::Group { key, .. } => Some(Target::App(key)),
             Item::Member { group, member } => {
                 let row = self.groups.get(group)?.members.get(member)?;
@@ -784,6 +806,23 @@ impl MonitorView {
             }
             Item::BgSummary { .. } => None,
         }
+    }
+
+    /// Move the cursor to where its row went after the table changed.
+    /// A row that is gone takes the cursor with it, so nothing is aimed
+    /// at whatever moved into its place.
+    fn follow_aim(&mut self) {
+        let Some(aimed) = self.aimed.clone() else {
+            return;
+        };
+        let found = self
+            .visible_items()
+            .into_iter()
+            .position(|item| self.item_target(item).as_ref() == Some(&aimed));
+        if found.is_none() {
+            self.aimed = None;
+        }
+        self.cursor = found;
     }
 
     /// Show the cursor row's details. The panel stays as it was on a
@@ -898,6 +937,7 @@ impl MonitorView {
         let count = self.visible_items().len();
         if count == 0 {
             self.cursor = None;
+            self.aimed = None;
             cx.notify();
             return;
         }
@@ -907,6 +947,7 @@ impl MonitorView {
             None => count - 1,
             Some(ix) => (ix + step) % count,
         });
+        self.aimed = self.cursor_target();
         self.scroll
             .scroll_to_item(self.cursor.unwrap(), ScrollStrategy::Center);
         if self.detail.is_some() {
@@ -921,6 +962,14 @@ impl MonitorView {
     /// that press arms the SIGKILL card instead: nothing dies on a
     /// second keypress without a yes.
     fn kill_key(&mut self, cx: &mut Context<Self>) {
+        // only the process the cursor was put on: a row that moved in
+        // under it since (the aimed one ended, or the table was sorted
+        // or filtered) is never signalled
+        if self.aimed.is_none() || self.cursor_target() != self.aimed {
+            self.follow_aim();
+            cx.notify();
+            return;
+        }
         let Some(row) = self.cursor_row() else {
             return;
         };
@@ -4408,6 +4457,40 @@ mod tests {
         assert!(app.ended);
         assert!(land_detail(&mut app, read(2.)));
         assert!(!app.ended);
+    }
+
+    #[test]
+    fn the_kill_key_never_signals_a_row_that_moved_in() {
+        use std::sync::Arc;
+
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(()),
+        );
+        let mut window = app.open_window(MonitorView::new);
+        app.run_until_parked();
+        // pids no process has: nothing real can be hit even if it fails
+        let (first, second) = (u32::MAX - 1, u32::MAX - 2);
+        window.update(|view, _, cx| {
+            view.groups = vec![fgroup(
+                "pair",
+                false,
+                vec![prow(first, "first"), prow(second, "second")],
+            )];
+            view.expanded_apps.insert("pair".into());
+            // the header, then the first member
+            view.move_cursor(true, cx);
+            view.move_cursor(true, cx);
+            assert_eq!(view.aimed, Some(Target::Process(first)));
+            // the first ends: the second moves up into its row
+            view.groups = vec![fgroup("pair", false, vec![prow(second, "second")])];
+            view.kill_key(cx);
+            assert!(view.sigterm_pid.is_none(), "nothing was signalled");
+            assert!(view.signal_flash.is_none());
+            // the cursor let go of the row that is gone
+            assert_eq!(view.aimed, None);
+            assert_eq!(view.cursor, None);
+        });
     }
 
     #[test]

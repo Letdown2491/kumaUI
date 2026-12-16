@@ -156,7 +156,7 @@ update those by hand. CI does not check dependencies for security problems
 
 A reader-facing change lands with its changelog bullet in the same
 commit: a bullet under `## Unreleased` in `CHANGELOG.md`, grouped under
-`### Added`, `### Changed`, or `### Fixed` (test-only and docs-only
+`### Added`, `### Changed`, `### Fixed`, or `### Removed` (test-only and docs-only
 work earns no bullet). Cut a release when the owner asks for one:
 
     ./scripts/release.sh

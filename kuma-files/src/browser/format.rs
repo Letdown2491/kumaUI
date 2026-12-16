@@ -150,6 +150,17 @@ impl Browser {
             return;
         };
         let Some(filesystem) = drive.mountable.clone() else {
+            // a locked encrypted drive is readable, just not by Koguma
+            // yet: a click must never lead straight to erasing it.
+            // Format… stays in its menu.
+            if drive.fs_type.as_deref() == Some("crypto_LUKS") {
+                self.status = format!(
+                    "{} is encrypted, and Koguma can't unlock it yet",
+                    drive.title()
+                );
+                cx.notify();
+                return;
+            }
             self.format_dialog = Some(FormatDialog::new(drive));
             cx.notify();
             return;
@@ -256,7 +267,9 @@ impl Browser {
         let control = keystroke.modifiers.control || keystroke.modifiers.platform;
         match key {
             "escape" => self.format_dialog = None,
-            "enter" => self.start_format(cx),
+            // erasing takes a click on its button: Enter in the name
+            // field is too easy to press by habit
+            "enter" => {}
             "tab" => dialog.cycle(keystroke.modifiers.shift),
             "up" | "down" => dialog.step_format(key == "down"),
             "a" if control => dialog.field_mut().select_all(),

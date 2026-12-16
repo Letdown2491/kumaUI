@@ -91,7 +91,10 @@ pub fn bounded_output(
             killed = true;
             match out_rx.recv_timeout(GRACE) {
                 Ok(bytes) => bytes,
-                Err(_) => return Err(std::io::Error::other("the process's output never ended")),
+                Err(_) => {
+                    reap(&mut child);
+                    return Err(std::io::Error::other("the process's output never ended"));
+                }
             }
         }
     };
@@ -108,6 +111,7 @@ pub fn bounded_output(
             match err_rx.recv_timeout(GRACE) {
                 Ok(bytes) => bytes,
                 Err(_) => {
+                    reap(&mut child);
                     return Err(std::io::Error::other(
                         "the process's error output never ended",
                     ));
@@ -173,6 +177,14 @@ fn kill_group(pid: u32) {
     unsafe {
         libc::kill(-(pid as i32), libc::SIGKILL);
     }
+}
+
+/// End and reap the direct child when its output never ended: a
+/// grandchild that left the group (setsid) can hold the pipes, but the
+/// child itself must not be left a zombie for every run.
+fn reap(child: &mut std::process::Child) {
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 #[cfg(test)]

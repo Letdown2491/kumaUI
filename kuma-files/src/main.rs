@@ -47,7 +47,9 @@ fn main() {
     // file:// URI, so both convert to a real path here, before the
     // socket handoff: activation lines carry paths and the pump
     // never parses URIs.
-    let mut dir = std::env::args().nth(1).map(|arg| arg_to_path(&arg));
+    let mut dir = std::env::args()
+        .nth(1)
+        .map(|arg| from_here(arg_to_path(&arg)));
     let file = dir.take_if(|path| path.is_file());
 
     // second launch while one is already up: hand the request over
@@ -127,6 +129,18 @@ fn main() {
 /// localhost host percent-decodes into a path; anything else rides
 /// as-is into the dir branch, where a bad path fails with an honest
 /// status, exactly like a nonexistent directory argument.
+/// A relative path made absolute against where Koguma was started: a
+/// running Koguma that takes the hand-over has its own working folder,
+/// so `kuma-files .` must say which folder it means. Anything that
+/// isn't a plain relative path (an absolute one, a URI Koguma can't
+/// open) is left as it is.
+fn from_here(path: PathBuf) -> PathBuf {
+    if path.as_os_str().is_empty() || path.is_absolute() || path.to_string_lossy().contains("://") {
+        return path;
+    }
+    std::path::absolute(&path).unwrap_or(path)
+}
+
 fn arg_to_path(arg: &str) -> PathBuf {
     let Some(rest) = arg.strip_prefix("file://") else {
         return PathBuf::from(arg);
@@ -179,6 +193,19 @@ mod tests {
         assert_eq!(arg_to_path("/tmp/a.png"), PathBuf::from("/tmp/a.png"));
         assert_eq!(arg_to_path("relative/dir"), PathBuf::from("relative/dir"));
         assert_eq!(arg_to_path(""), PathBuf::from(""));
+    }
+
+    #[test]
+    fn a_relative_folder_means_the_one_koguma_was_started_in() {
+        let here = std::env::current_dir().unwrap();
+        assert_eq!(from_here(PathBuf::from(".")), here.join("."));
+        assert_eq!(from_here(PathBuf::from("sub/dir")), here.join("sub/dir"));
+        assert_eq!(from_here(PathBuf::from("/tmp")), PathBuf::from("/tmp"));
+        assert_eq!(from_here(PathBuf::from("")), PathBuf::from(""));
+        assert_eq!(
+            from_here(PathBuf::from("file://nas/x")),
+            PathBuf::from("file://nas/x")
+        );
     }
 
     #[test]

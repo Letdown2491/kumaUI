@@ -335,18 +335,12 @@ fn main() {
                         }
                         kuma_shell::msg::Request::NostrPanel => {
                             // The keybind's landing: the same open, no
-                            // offer. A second press toggles closed; the
-                            // panel belongs to whoever opened it last.
-                            let open = kuma_shell::panel::is_open(
-                                &kuma_shell::panel::PanelKind::Nostr,
+                            // offer, and a second press closes it, as
+                            // the README promises for `msg nostr`.
+                            kuma_shell::panel::toggle_panel(
+                                kuma_shell::panel::PanelKind::Nostr,
                                 cx,
                             );
-                            if !open {
-                                kuma_shell::panel::toggle_panel(
-                                    kuma_shell::panel::PanelKind::Nostr,
-                                    cx,
-                                );
-                            }
                         }
                     });
                 }

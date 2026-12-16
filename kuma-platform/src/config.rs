@@ -20,6 +20,18 @@ pub fn state_file(app: &str) -> Option<PathBuf> {
     Some(crate::xdg::config_dir().join(app).join("state"))
 }
 
+/// Read a state file's text. A byte that isn't UTF-8 (a hand edit in
+/// another encoding) becomes U+FFFD instead of making the whole file
+/// unreadable: a file read as missing would be saved over, losing what
+/// a newer version kept in it. None only when the file can't be read.
+pub fn read(path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
+}
+
 /// Parse the file's text into records, in file order. Lines without
 /// `=` are skipped (blank lines, hand-edit debris); a value keeps
 /// everything after the first `=`, `=` included.
@@ -124,6 +136,17 @@ impl Loaded {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_state_file_with_a_stray_byte_still_reads() {
+        let path = std::env::temp_dir().join(format!("kuma-config-read-{}", std::process::id()));
+        std::fs::write(&path, b"view=list\nfrom_newer=caf\xe9\n").unwrap();
+        let text = read(&path).expect("read, not lost");
+        let records = parse(&text);
+        assert_eq!(records[0], ("view".to_string(), "list".to_string()));
+        assert_eq!(records[1].0, "from_newer");
+        let _ = std::fs::remove_file(&path);
+    }
 
     fn records(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs

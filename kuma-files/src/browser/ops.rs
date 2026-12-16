@@ -185,20 +185,20 @@ pub(super) fn move_entry(from: &Path, to: &Path, state: &RunState) -> io::Result
         Ok(()) => Ok(()),
         Err(err) if err.kind() == io::ErrorKind::CrossesDevices => {
             let meta = fs::symlink_metadata(from)?;
-            let outcome = if meta.is_dir() {
-                copy_dir_all_bounded(from, to, 0, state).and_then(|()| fs::remove_dir_all(from))
+            let copied = if meta.is_dir() {
+                copy_dir_all_bounded(from, to, 0, state)
             } else if meta.is_file() {
-                copy_file_progress(from, to, state).and_then(|_| fs::remove_file(from))
+                copy_file_progress(from, to, state).map(|_| ())
             } else {
                 // a symlink or special file: copying would follow what
                 // rename would have kept as a link; surface the
                 // refusal instead of moving the wrong thing
                 return Err(err);
             };
-            if let Err(err) = outcome {
-                // a move is all-or-nothing: whatever the copy left at
-                // the target comes back out, and the source is whole
-                // to retry
+            if let Err(err) = copied {
+                // the copy failed, so the source is still whole: what
+                // the copy left at the target comes back out, and the
+                // move can be tried again
                 if meta.is_dir() {
                     let _ = fs::remove_dir_all(to);
                 } else {
@@ -206,7 +206,21 @@ pub(super) fn move_entry(from: &Path, to: &Path, state: &RunState) -> io::Result
                 }
                 return Err(err);
             }
-            Ok(())
+            // the copy is complete. If removing the source fails partway
+            // (a read-only folder inside it), what was removed exists
+            // only at the target now, so the target must stay: the
+            // files are then in both places, never in neither
+            let removed = if meta.is_dir() {
+                fs::remove_dir_all(from)
+            } else {
+                fs::remove_file(from)
+            };
+            removed.map_err(|err| {
+                io::Error::new(
+                    err.kind(),
+                    format!("copied, but could not remove everything from the old place: {err}"),
+                )
+            })
         }
         Err(err) => Err(err),
     }
@@ -417,7 +431,9 @@ impl Op {
     /// unzip for zip, single-file decompressors for lone .gz/.bz2/...,
     /// file-roller as the catch-all for 7z, rar, and friends.
     pub(super) fn run_extract(archive: PathBuf, dest: PathBuf) -> Result<Option<Op>, String> {
-        fs::create_dir_all(&dest).map_err(|err| format!("extract: {err}"))?;
+        // every extractor below overwrites, so it only ever gets a
+        // folder this run made
+        let dest = new_folder(&dest).map_err(|err| format!("extract: {err}"))?;
         let name = archive
             .file_name()
             .and_then(|n| n.to_str())
@@ -718,6 +734,34 @@ pub(super) struct ConflictDialog {
     /// moves nothing, and the queue then refuses, so the cut survives
     /// too.
     pub(super) is_cut: bool,
+}
+
+/// Make a new, empty folder at `wanted`, or at "wanted (2)", "wanted
+/// (3)" and so on when that name is taken, and return where. Making it
+/// is the check, so a folder that appears in the meantime is never
+/// reused.
+pub(super) fn new_folder(wanted: &Path) -> io::Result<PathBuf> {
+    let parent = wanted.parent().unwrap_or(Path::new("."));
+    let name = wanted
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "Extracted".to_string());
+    for n in 1..=999 {
+        let path = if n == 1 {
+            wanted.to_path_buf()
+        } else {
+            parent.join(format!("{name} ({n})"))
+        };
+        match fs::create_dir(&path) {
+            Ok(()) => return Ok(path),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(err) => return Err(err),
+        }
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        "every name for the folder is taken",
+    ))
 }
 
 /// "name (copy).ext", then "name (copy 2).ext", and so on. After 999
@@ -1703,6 +1747,18 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn extracting_never_lands_in_a_folder_that_was_there() {
+        let lab = Lab::new("extract-new-folder");
+        let photos = lab.dir.join("Photos");
+        fs::create_dir(&photos).unwrap();
+        fs::write(photos.join("keep.jpg"), "mine").unwrap();
+        // Photos exists, so the archive gets Photos (2), then (3)
+        assert_eq!(new_folder(&photos).unwrap(), lab.dir.join("Photos (2)"));
+        assert_eq!(new_folder(&photos).unwrap(), lab.dir.join("Photos (3)"));
+        assert_eq!(fs::read_to_string(photos.join("keep.jpg")).unwrap(), "mine");
+    }
 
     #[test]
     fn rename_opens_with_the_name_selected_so_typing_replaces() {
