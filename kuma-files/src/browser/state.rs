@@ -239,13 +239,22 @@ impl Browser {
             ),
             ("scale".into(), self.scale.to_string()),
         ];
+        // the file is UTF-8 lines: a path that isn't UTF-8, or that holds
+        // a line break, would come back as another path, so it isn't kept
+        let exact = |path: &Path| {
+            path.to_str()
+                .filter(|text| !text.contains(['\n', '\r']))
+                .map(str::to_string)
+        };
         for (i, tab) in self.tabs.iter().enumerate() {
-            if let Some(dir) = tab.current_dir() {
-                records.push((format!("tab{i}"), dir.display().to_string()));
+            if let Some(dir) = tab.current_dir().and_then(exact) {
+                records.push((format!("tab{i}"), dir));
             }
         }
         for (i, path) in self.place_order.iter().enumerate() {
-            records.push((format!("place{i}"), path.display().to_string()));
+            if let Some(path) = exact(path) {
+                records.push((format!("place{i}"), path));
+            }
         }
         records.push(("active".into(), self.active.to_string()));
         records

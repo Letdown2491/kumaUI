@@ -2,7 +2,7 @@
 name = "kuma-files"
 version = "0.14.0"
 edition = "2024"
-description = "Koguma, kumaOS's file manager (starts as the gpui DnD spike for issue #25)"
+description = "Koguma, kumaOS's file manager"
 license = "MIT"
 repository = "https://github.com/Letdown2491/kumaUI"
 

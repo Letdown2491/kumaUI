@@ -69,6 +69,9 @@ pub(super) struct RunState {
     pub(super) ix: AtomicUsize,
     pub(super) count: AtomicUsize,
     pub(super) verb: std::sync::Mutex<&'static str>,
+    /// the inverse of the part of a failed op that did happen (the
+    /// first two of five trashed paths), so its undo isn't lost
+    pub(super) partial: std::sync::Mutex<Option<Op>>,
 }
 
 impl RunState {
@@ -80,6 +83,7 @@ impl RunState {
             ix: AtomicUsize::new(0),
             count: AtomicUsize::new(count),
             verb: std::sync::Mutex::new("working"),
+            partial: std::sync::Mutex::new(None),
         }
     }
 
@@ -122,6 +126,50 @@ pub(super) const CANCELLED: &str = "cancelled";
 
 pub(super) fn cancel_err() -> io::Error {
     io::Error::new(io::ErrorKind::Interrupted, CANCELLED)
+}
+
+/// Whether a name is taken, by anything: a dangling link counts, where
+/// `exists` would follow it and say no, and a write would go through it.
+pub(super) fn taken(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok()
+}
+
+/// Whether two paths name one file (the same inode on the same device).
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+        (Ok(a), Ok(b)) => a.dev() == b.dev() && a.ino() == b.ino(),
+        _ => false,
+    }
+}
+
+/// rename(2) that refuses to replace: a file made at the destination
+/// after the check is not destroyed. Filesystems without the flag fall
+/// back to a plain rename, the check just before having passed.
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    use std::os::unix::ffi::OsStrExt;
+    let c = |path: &Path| {
+        std::ffi::CString::new(path.as_os_str().as_bytes())
+            .map_err(|_| io::Error::from(io::ErrorKind::InvalidInput))
+    };
+    let (old, new) = (c(from)?, c(to)?);
+    let done = unsafe {
+        libc::renameat2(
+            libc::AT_FDCWD,
+            old.as_ptr(),
+            libc::AT_FDCWD,
+            new.as_ptr(),
+            libc::RENAME_NOREPLACE,
+        )
+    };
+    if done == 0 {
+        return Ok(());
+    }
+    let err = io::Error::last_os_error();
+    match err.raw_os_error() {
+        Some(libc::EINVAL | libc::ENOSYS) => fs::rename(from, to),
+        _ => Err(err),
+    }
 }
 
 /// Copy one regular file in chunks, advancing the run's byte counter
@@ -296,7 +344,7 @@ impl Op {
         match self {
             Op::Nop => Ok(None),
             Op::Copy { from, to, replace } => {
-                if to.exists() && !replace {
+                if taken(to) && !replace {
                     return Err(format!("{} already exists", to.display()));
                 }
                 if into_itself(from, to) {
@@ -311,7 +359,7 @@ impl Op {
                         // file-onto-file, so this is a plan/run race)
                         return Err(format!("copy: {} is a directory", to.display()));
                     }
-                    let made = !to.exists();
+                    let made = !taken(to);
                     if let Err(err) = copy_dir_all(from, to, state) {
                         // half a folder is worse than none: the copy
                         // made it, so it goes, and the paste can be
@@ -329,7 +377,7 @@ impl Op {
                     // drive) would otherwise leave the old file
                     // destroyed and the undo able only to delete the
                     // wreckage
-                    let aside = if *replace && to.exists() {
+                    let aside = if *replace && taken(to) {
                         let aside = move_aside_path(to);
                         fs::rename(to, &aside).map_err(|err| format!("copy: {err}"))?;
                         Some(aside)
@@ -375,7 +423,7 @@ impl Op {
                 if into_itself(from, to) {
                     return Err(format!("{} can't be moved into itself", from.display()));
                 }
-                if to.exists() {
+                if taken(to) {
                     if !replace {
                         return Err(format!("{} already exists", to.display()));
                     }
@@ -420,14 +468,34 @@ impl Op {
                 let before: HashSet<std::ffi::OsString> = os_limited::list()
                     .map(|items| items.into_iter().map(|item| item.id).collect())
                     .unwrap_or_default();
-                trash::delete_all(paths).map_err(|err| format!("trash: {err}"))?;
+                // one at a time: a failure on the third of five keeps
+                // the undo of the two already in the trash
+                let mut failure = None;
+                let mut trashed = 0;
+                for path in paths {
+                    if let Err(err) = trash::delete(path) {
+                        failure = Some(format!("trash: {}: {err}", path.display()));
+                        break;
+                    }
+                    trashed += 1;
+                }
+                let done = &paths[..trashed];
                 let all = os_limited::list().map_err(|err| format!("trash list: {err}"))?;
                 let items: Vec<TrashItem> = all
                     .into_iter()
                     .filter(|item| !before.contains(&item.id))
-                    .filter(|item| paths.contains(&item.original_path()))
+                    .filter(|item| done.contains(&item.original_path()))
                     .collect();
-                Ok(Some(Op::Restore { items }))
+                match failure {
+                    None => Ok(Some(Op::Restore { items })),
+                    Some(err) => {
+                        if !items.is_empty() {
+                            *state.partial.lock().unwrap_or_else(|p| p.into_inner()) =
+                                Some(Op::Restore { items });
+                        }
+                        Err(err)
+                    }
+                }
             }
             Op::Restore { items } => {
                 os_limited::restore_all(items.clone()).map_err(|err| format!("restore: {err}"))?;
@@ -999,6 +1067,14 @@ impl Browser {
                     }
                     Ok(None) => ran += 1,
                     Err(err) => {
+                        if let Some(inverse) = state
+                            .partial
+                            .lock()
+                            .unwrap_or_else(|p| p.into_inner())
+                            .take()
+                        {
+                            undo.push(inverse);
+                        }
                         // an error while the flag is set is the
                         // cancellation surfacing from inside the op
                         failure = state
@@ -1244,7 +1320,7 @@ impl Browser {
                 continue;
             }
             let to = live.join(&entry.name);
-            let conflict = to.exists();
+            let conflict = taken(&to);
             let can_replace = entry.path.is_file() && to.is_file();
             can_replace_all &= !conflict || can_replace;
             ops.push(PlannedOp {
@@ -1304,7 +1380,7 @@ impl Browser {
         for path in paths {
             let name = path.file_name().unwrap_or_default();
             let to = dest_dir.join(name);
-            let conflict = to.exists();
+            let conflict = taken(&to);
             let can_replace = path.is_file() && to.is_file();
             can_replace_all &= !conflict || can_replace;
             ops.push(PlannedOp {
@@ -1473,9 +1549,16 @@ impl Browser {
         if paths.is_empty() {
             return;
         }
-        match self.delete_armed {
-            Some(armed) if armed.elapsed() <= PURGE_ARM => {
-                self.delete_armed = None;
+        if self.busy {
+            // a copy may be reading these very files
+            self.status = "a file operation is still running".into();
+            cx.notify();
+            return;
+        }
+        match self.delete_armed.take() {
+            // the second press deletes what the first one armed, and
+            // only that: a selection that moved since arms afresh
+            Some((armed, ref was)) if armed.elapsed() <= PURGE_ARM && *was == paths => {
                 cx.spawn(async move |this, cx| {
                     let failure = cx
                         .background_spawn(async move {
@@ -1511,7 +1594,7 @@ impl Browser {
                 .detach();
             }
             _ => {
-                self.delete_armed = Some(Instant::now());
+                self.delete_armed = Some((Instant::now(), paths));
                 self.status = "press Shift+Delete again to delete permanently (no undo)".into();
                 cx.notify();
             }
@@ -1564,13 +1647,14 @@ impl Browser {
         if items.is_empty() {
             return;
         }
-        match self.purge_armed {
-            Some(armed) if armed.elapsed() <= PURGE_ARM => {
+        let ids: Vec<std::ffi::OsString> = items.iter().map(|item| item.id.clone()).collect();
+        match self.purge_armed.take() {
+            Some((armed, ref was)) if armed.elapsed() <= PURGE_ARM && *was == ids => {
                 self.disarm();
                 self.enqueue(vec![Op::Purge { items }], cx);
             }
             _ => {
-                self.purge_armed = Some(Instant::now());
+                self.purge_armed = Some((Instant::now(), ids));
                 self.status = "press Delete again to purge permanently (no undo)".into();
                 cx.notify();
             }
@@ -1610,8 +1694,18 @@ impl Browser {
             cx.notify();
             return;
         }
+        if target_name.contains(['/', '\0']) || target_name == "." || target_name == ".." {
+            // with_file_name("sub/x") would move the file, not name it
+            tab.renaming = Some(renaming);
+            self.status = "a name can't contain / or be . or ..".into();
+            cx.notify();
+            return;
+        }
         let dest = renaming.with_file_name(&target_name);
-        if dest.exists() {
+        // on FAT and exFAT, photo.JPG and photo.jpg are one file: a
+        // change of case alone finds itself, which is not a clash
+        let itself = same_file(&renaming, &dest);
+        if taken(&dest) && !itself {
             // rename(2) replaces its destination silently: a name that
             // already exists must refuse and keep the editor open,
             // not destroy the other file with no dialog and no undo
@@ -1623,7 +1717,12 @@ impl Browser {
             cx.notify();
             return;
         }
-        match fs::rename(&renaming, &dest) {
+        let renamed = if itself {
+            fs::rename(&renaming, &dest)
+        } else {
+            rename_no_replace(&renaming, &dest)
+        };
+        match renamed {
             Ok(()) => {
                 log::info!("rename: {} -> {}", renaming.display(), dest.display());
                 self.status = format!("renamed to {target_name}");
@@ -2021,6 +2120,67 @@ mod tests {
             String::from_utf8_lossy(&listed.stdout).trim(),
             "sub/report.txt"
         );
+        let _ = fs::remove_dir_all(&room);
+    }
+
+    #[test]
+    fn pasting_onto_a_dangling_link_never_writes_through_it() {
+        let room = room("dangling");
+        let from = room.join("new.txt");
+        fs::write(&from, "pasted").unwrap();
+        let to = room.join("link.txt");
+        std::os::unix::fs::symlink(room.join("elsewhere.txt"), &to).unwrap();
+        let op = Op::Copy {
+            from,
+            to: to.clone(),
+            replace: false,
+        };
+        assert!(op.run(&RunState::new(1)).is_err(), "a link's name is taken");
+        assert!(
+            !room.join("elsewhere.txt").exists(),
+            "the copy went through the link"
+        );
+        let _ = fs::remove_dir_all(&room);
+    }
+
+    #[test]
+    fn a_trash_that_fails_partway_keeps_the_undo_of_what_went() {
+        let room = room("trash-partial");
+        let first = room.join("first.txt");
+        fs::write(&first, "x").unwrap();
+        let state = RunState::new(1);
+        let outcome = Op::Trash {
+            paths: vec![first.clone(), room.join("missing.txt")],
+        }
+        .run(&state);
+        assert!(outcome.is_err(), "the missing file is a failure");
+        if first.exists() {
+            return; // no trash on this filesystem
+        }
+        let partial = state
+            .partial
+            .lock()
+            .unwrap()
+            .take()
+            .expect("an undo for first.txt");
+        partial.run(&RunState::new(1)).unwrap();
+        assert!(first.exists(), "the undo never brought first.txt back");
+        let _ = fs::remove_dir_all(&room);
+    }
+
+    #[test]
+    fn a_rename_never_replaces_and_knows_a_file_from_itself() {
+        let room = room("noreplace");
+        let (a, b) = (room.join("a.txt"), room.join("b.txt"));
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        assert!(rename_no_replace(&a, &b).is_err());
+        assert_eq!(fs::read_to_string(&b).unwrap(), "b");
+        assert!(rename_no_replace(&a, &room.join("c.txt")).is_ok());
+        // a hard link is the same file, as photo.JPG is photo.jpg on FAT
+        fs::hard_link(&b, room.join("b2.txt")).unwrap();
+        assert!(same_file(&b, &room.join("b2.txt")));
+        assert!(!same_file(&b, &room.join("c.txt")));
         let _ = fs::remove_dir_all(&room);
     }
 
@@ -2718,6 +2878,75 @@ mod browser_rename {
         window.update(|browser, _, _| {
             assert!(browser.tab().renaming.is_none());
         });
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_rename_with_a_slash_is_refused() {
+        let dir = std::env::temp_dir().join(format!("koguma-rename-slash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(dir.join("sub")).unwrap();
+        fs::write(dir.join("notes.txt"), "hello").unwrap();
+        let mut app = TestApp::with_text_system_and_assets(
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(icons::Assets),
+        );
+        let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
+        app.run_until_parked();
+        window.update(|browser, _, cx| {
+            let ix = browser
+                .tab()
+                .entries
+                .iter()
+                .position(|e| e.name == "notes.txt")
+                .unwrap();
+            browser.tab_mut().cursor = Some(ix);
+            browser.start_rename(cx);
+            browser.tab_mut().rename_field = input::Field::new("sub/x".to_string());
+            browser.commit_rename(cx);
+            assert!(browser.tab().renaming.is_some(), "the editor stays open");
+        });
+        app.run_until_parked();
+        assert!(dir.join("notes.txt").exists());
+        assert!(!dir.join("sub/x").exists(), "the rename moved the file");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn shift_delete_deletes_only_what_it_armed() {
+        let dir = std::env::temp_dir().join(format!("koguma-arm-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let (a, b) = (dir.join("a.txt"), dir.join("b.txt"));
+        fs::write(&a, "a").unwrap();
+        fs::write(&b, "b").unwrap();
+        let mut app = TestApp::with_text_system_and_assets(
+            Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
+            Arc::new(icons::Assets),
+        );
+        let mut window = app.open_window(|window, cx| Browser::new(Some(dir.clone()), window, cx));
+        app.run_until_parked();
+        let select = |browser: &mut Browser, path: &Path| {
+            let tab = browser.tab_mut();
+            tab.selection.clear();
+            tab.selection.insert(path.to_path_buf());
+        };
+        window.update(|browser, _, cx| {
+            select(browser, &a);
+            browser.delete_selection(cx);
+            // the selection moves (an arrow key) before the second press
+            select(browser, &b);
+            browser.delete_selection(cx);
+        });
+        app.run_until_parked();
+        assert!(
+            a.exists() && b.exists(),
+            "a press on a new selection only arms"
+        );
+        window.update(|browser, _, cx| browser.delete_selection(cx));
+        app.run_until_parked();
+        assert!(a.exists(), "a was deleted, though only b was armed");
+        assert!(!b.exists(), "the armed b was not deleted");
         let _ = fs::remove_dir_all(&dir);
     }
 

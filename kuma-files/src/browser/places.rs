@@ -465,8 +465,9 @@ impl Browser {
                 this.move_into(dragged, &move_target, cx);
             }))
             .on_drop(cx.listener(move |this, _paths: &ExternalPaths, _, cx| {
-                this.status =
-                    format!("external drop onto {external_name}: imports land with the queue");
+                this.status = format!(
+                    "can't drop onto {external_name}: dropping files from other apps isn't supported yet"
+                );
                 cx.notify();
             }))
             .px_3()

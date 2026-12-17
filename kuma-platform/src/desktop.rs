@@ -273,7 +273,7 @@ pub fn scan_applications_in(dirs: &[PathBuf], desktop: Option<&str>) -> Vec<Scan
 /// Turn a .desktop Exec line into an argv for one path: tokenize with
 /// quote awareness, substitute the field codes, and append the path
 /// when the line names none.
-pub fn exec_argv(exec: &str, path: &Path, app_name: &str) -> Vec<String> {
+pub fn exec_argv(exec: &str, path: &Path, app_name: &str) -> Vec<std::ffi::OsString> {
     let mut tokens: Vec<String> = Vec::new();
     let mut cur = String::new();
     let mut quote: Option<char> = None;
@@ -300,22 +300,39 @@ pub fn exec_argv(exec: &str, path: &Path, app_name: &str) -> Vec<String> {
         tokens.push(cur);
     }
 
-    let mut argv: Vec<String> = Vec::new();
+    // OsStrings: the path goes over as its bytes, so a name that isn't
+    // UTF-8 opens that file, not a mangled one
+    use std::os::unix::ffi::{OsStrExt as _, OsStringExt as _};
+    let mut argv: Vec<std::ffi::OsString> = Vec::new();
     let mut has_file = false;
     for token in tokens {
-        match token.as_str() {
-            "%f" | "%u" | "%F" | "%U" | "%d" | "%D" | "%n" | "%N" => {
-                argv.push(path.display().to_string());
-                has_file = true;
+        let mut out: Vec<u8> = Vec::new();
+        let mut chars = token.chars();
+        while let Some(ch) = chars.next() {
+            if ch != '%' {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+                continue;
             }
-            "%c" => argv.push(app_name.to_string()),
-            "%i" | "%k" | "%v" | "%m" => {}
-            field if field.starts_with('%') => {}
-            plain => argv.push(plain.to_string()),
+            match chars.next() {
+                Some('%') => out.push(b'%'),
+                // one path for each, also inside a token (--file=%f)
+                Some('f' | 'u' | 'F' | 'U') => {
+                    out.extend_from_slice(path.as_os_str().as_bytes());
+                    has_file = true;
+                }
+                Some('c') => out.extend_from_slice(app_name.as_bytes()),
+                // %i %k %v %m, the deprecated %d %D %n %N, and unknown
+                // codes are removed
+                _ => {}
+            }
+        }
+        if !out.is_empty() {
+            argv.push(std::ffi::OsString::from_vec(out));
         }
     }
     if !has_file {
-        argv.push(path.display().to_string());
+        argv.push(path.as_os_str().to_owned());
     }
     argv
 }
@@ -616,6 +633,19 @@ mod tests {
         assert_eq!(
             exec_argv("app %c", path, "Editor"),
             vec!["app", "Editor", "/tmp/a b.txt"]
+        );
+        // %% is a percent, a code inside a token substitutes there, and
+        // the deprecated codes go
+        assert_eq!(
+            exec_argv("app --file=%f 100%% %d %N", path, "App"),
+            vec!["app", "--file=/tmp/a b.txt", "100%"]
+        );
+        // a name that isn't UTF-8 goes over as it is
+        use std::os::unix::ffi::OsStrExt;
+        let odd = Path::new(std::ffi::OsStr::from_bytes(b"/tmp/caf\xe9"));
+        assert_eq!(
+            exec_argv("app %f", odd, "App")[1].as_bytes(),
+            b"/tmp/caf\xe9"
         );
     }
 

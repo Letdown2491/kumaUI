@@ -395,10 +395,12 @@ impl Render for Browser {
         let error_status = self.status.contains("failed") || self.status.contains("cannot");
         let purge_armed = self
             .purge_armed
-            .is_some_and(|armed| armed.elapsed() <= PURGE_ARM);
+            .as_ref()
+            .is_some_and(|(armed, _)| armed.elapsed() <= PURGE_ARM);
         let delete_armed = self
             .delete_armed
-            .is_some_and(|armed| armed.elapsed() <= PURGE_ARM);
+            .as_ref()
+            .is_some_and(|(armed, _)| armed.elapsed() <= PURGE_ARM);
 
         let status_text = if self.busy {
             self.progress.clone()
@@ -1682,8 +1684,9 @@ impl Browser {
                     this.internal_move(dragged, &target, cx);
                 }))
                 .on_drop(cx.listener(move |this, _paths: &ExternalPaths, _, cx| {
-                    this.status =
-                        format!("external drop onto {target_name}: imports land with the queue");
+                    this.status = format!(
+                        "can't drop onto {target_name}: dropping files from other apps isn't supported yet"
+                    );
                     cx.notify();
                 }))
         } else {

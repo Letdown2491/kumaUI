@@ -21,6 +21,15 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - Higuma only starts new tabs in a folder a shell reported if the report names this computer, so a remote shell over ssh can't choose where a local tab opens.
 
 ### Fixed
+- Koguma: a second Shift+Delete, or a second Delete in the trash, now acts only on what the first press armed. If the selection moved in between, it arms again instead. Shift+Delete also waits while a copy is running.
+- Koguma: pasting onto a link to a missing file no longer writes through the link, and a rename can no longer replace a file made at that name a moment before.
+- Koguma: a rename with `/` in the name is refused instead of moving the file, and changing only a name's case works on FAT and exFAT drives.
+- Koguma: if moving several files to the trash fails partway, Ctrl+Z still brings back the ones that went.
+- Koguma: dropping files from other apps says it isn't supported yet, instead of promising it.
+- Koguma: Connect to Server keeps the colon in an SSH key fingerprint, opens the right folder when another app mounts something at the same time, and accepts a user name with `@`, such as a Microsoft account.
+- Koguma: drives over 2 TiB are formatted with a GPT table, so the whole drive can be used.
+- Saving a settings or state file that is a link (from a dotfiles manager) now writes to the file it points at, keeping the link and the file's permissions.
+- Koguma: Open With hands over file names that aren't UTF-8 exactly, and follows the desktop entry rules for `%%`, codes inside an argument, and the old `%d` and `%n` codes.
 - `kuma-shell msg` exits with an error when the running shell refuses the request, so scripts can tell.
 - `kuma-shell msg workspace` takes 1 to 255 and shows the usage otherwise, and a huge brightness step no longer turns the screen off.
 - The lock screen and the greeter no longer send the password to a second secret question, such as a one-time code. They answer it with nothing, as the admin prompt does, so it fails honestly.

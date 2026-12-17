@@ -275,7 +275,10 @@ impl Browser {
         let Some((program, args)) = argv.split_first() else {
             return;
         };
-        log::info!("open with: launching {program} {args:?} on {}", entry.name);
+        log::info!(
+            "open with: launching {program:?} {args:?} on {}",
+            entry.name
+        );
         match Command::new(program).args(args).spawn() {
             Ok(mut child) => {
                 std::thread::spawn(move || {
