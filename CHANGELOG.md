@@ -6,6 +6,8 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+kumaUI 1.0: stable, audited, and promising not to break your setup before 2.0.
+
 ### Added
 
 - [docs/compatibility.md](docs/compatibility.md) lists what keeps working through every 1.x release: your settings and saved files, bar widgets, the `kuma-shell msg` commands, and the apps' arguments and names.
