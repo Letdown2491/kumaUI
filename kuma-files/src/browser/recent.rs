@@ -107,26 +107,28 @@ pub(super) fn secs_to_iso(secs: i64) -> String {
     )
 }
 
-/// Parse the bookmark entries out of an xbel document. Tolerant of
-/// single-line or multi-line forms: each <bookmark ...> starts a
-/// segment whose attributes run to the first '>'. Timestamps come
-/// from the spec's `visited` ISO attribute, falling back to a unix
-/// `timestamp` some writers use.
+/// Parse the bookmark entries out of an xbel document. Attribute
+/// values are XML-unescaped by the parser (GTK writes `&amp;` and
+/// `&apos;` in names). Timestamps come from the spec's `visited` ISO
+/// attribute, falling back to a unix `timestamp` some writers use. A
+/// document that won't parse has no entries.
 pub(super) fn parse_xbel(text: &str) -> Vec<RecentEntry> {
+    let Ok(doc) = roxmltree::Document::parse(text) else {
+        return Vec::new();
+    };
     let mut out: Vec<RecentEntry> = Vec::new();
-    for segment in text.split("<bookmark ").skip(1) {
-        let Some((attrs, _)) = segment.split_once('>') else {
+    for bookmark in bookmarks(&doc) {
+        let Some(path) = bookmark_path(&bookmark) else {
             continue;
         };
-        let Some(href) = attr_value(attrs, "href") else {
-            continue;
-        };
-        let Some(path) = href.strip_prefix("file://").map(uri_decode) else {
-            continue;
-        };
-        let modified = attr_value(attrs, "visited")
-            .and_then(|ts| iso_to_secs(&ts))
-            .or_else(|| attr_value(attrs, "timestamp").and_then(|ts| ts.parse::<i64>().ok()))
+        let modified = bookmark
+            .attribute("visited")
+            .and_then(iso_to_secs)
+            .or_else(|| {
+                bookmark
+                    .attribute("timestamp")
+                    .and_then(|ts| ts.parse::<i64>().ok())
+            })
             .unwrap_or(0);
         // a file may appear more than once (appended by different
         // apps); keep the newest visit
@@ -135,66 +137,140 @@ pub(super) fn parse_xbel(text: &str) -> Vec<RecentEntry> {
             None => out.push(RecentEntry { path, modified }),
         }
     }
-    out
-}
-
-/// One attribute out of a tag's attribute text: name="value".
-pub(super) fn attr_value(attrs: &str, name: &str) -> Option<String> {
-    let needle = format!("{name}=\"");
-    let start = attrs.find(&needle)? + needle.len();
-    let rest = &attrs[start..];
-    let end = rest.find('"')?;
-    Some(rest[..end].to_string())
-}
-
-/// Merge one open into the recency list: bump to front, newest
-/// first, capped so our writes stay bounded (the store may hold
-/// thousands of entries other apps put there).
-pub(super) fn merge_recent(
-    mut entries: Vec<RecentEntry>,
-    path: PathBuf,
-    timestamp: i64,
-    cap: usize,
-) -> Vec<RecentEntry> {
-    entries.retain(|entry| entry.path != path);
-    entries.insert(
-        0,
-        RecentEntry {
-            path,
-            modified: timestamp,
-        },
-    );
-    entries.sort_by(|a, b| {
+    out.sort_by(|a, b| {
         b.modified
             .cmp(&a.modified)
             .then_with(|| a.path.cmp(&b.path))
     });
-    entries.truncate(cap);
-    entries
-}
-
-/// Serialize recency entries back to the xbel shape GTK expects:
-/// ISO `visited` on the bookmark, plus a bookmark:application child
-/// carrying the same time in `modified`.
-pub(super) fn xbel_text(entries: &[RecentEntry]) -> String {
-    let mut out = String::from(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n\
-         <xbel version=\"1.0\"\n\
-         \x20     xmlns:bookmark=\"http://www.freedesktop.org/standards/desktop-bookmarks\"\n\
-         \x20     xmlns:mime=\"http://www.freedesktop.org/standards/thumbnail-module\">\n",
-    );
-    for entry in entries {
-        let iso = secs_to_iso(entry.modified);
-        out.push_str(&format!(
-            "  <bookmark href=\"{}\" visited=\"{}\">\n    <info>\n      <metadata owner=\"http://freedesktop.org\">\n        <bookmark:applications>\n          <bookmark:application name=\"kuma-files\" exec=\"&apos;kuma-files&apos; %u\" modified=\"{}\" count=\"1\"/>\n        </bookmark:applications>\n      </metadata>\n    </info>\n  </bookmark>\n",
-            xml_escape(&path_uri(&entry.path)),
-            iso,
-            iso,
-        ));
-    }
-    out.push_str("</xbel>\n");
     out
 }
+
+/// The document's `<bookmark>` elements.
+fn bookmarks<'a, 'input>(
+    doc: &'a roxmltree::Document<'input>,
+) -> impl Iterator<Item = roxmltree::Node<'a, 'input>> {
+    doc.root_element()
+        .children()
+        .filter(|node| node.is_element() && node.tag_name().name() == "bookmark")
+}
+
+/// The local file a bookmark names, if it names one.
+fn bookmark_path(bookmark: &roxmltree::Node) -> Option<PathBuf> {
+    bookmark
+        .attribute("href")?
+        .strip_prefix("file://")
+        .map(uri_decode)
+}
+
+/// The store's new text after one open of `path`: that file's bookmark
+/// gets the visit time and Koguma's application entry, or a new
+/// bookmark is added. Everything else (other apps' entries, MIME types,
+/// groups, private flags) stays as it was, byte for byte. None when
+/// the text isn't an xbel document: then it isn't Koguma's to rewrite.
+pub(super) fn noted(text: &str, path: &Path, now: i64) -> Option<String> {
+    let doc = roxmltree::Document::parse(text).ok()?;
+    let iso = secs_to_iso(now);
+    let mut edits: Vec<(std::ops::Range<usize>, String)> = Vec::new();
+    match bookmarks(&doc).find(|b| bookmark_path(b).as_deref() == Some(path)) {
+        Some(bookmark) => {
+            for name in ["visited", "modified"] {
+                if let Some(attr) = bookmark.attributes().find(|a| a.name() == name) {
+                    edits.push((attr.range_value(), iso.clone()));
+                }
+            }
+            if !bookmark.attributes().any(|a| a.name() == "visited")
+                && let Some(href) = bookmark.attributes().find(|a| a.name() == "href")
+            {
+                let at = href.range().end;
+                edits.push((at..at, format!(" visited=\"{iso}\"")));
+            }
+            let mine = bookmark.descendants().find(|n| {
+                n.tag_name().name() == "application" && n.attribute("name") == Some("kuma-files")
+            });
+            match mine {
+                Some(app) => {
+                    if let Some(attr) = app.attributes().find(|a| a.name() == "modified") {
+                        edits.push((attr.range_value(), iso.clone()));
+                    }
+                    if let Some(attr) = app.attributes().find(|a| a.name() == "count") {
+                        let count = attr.value().parse::<u64>().unwrap_or(0).saturating_add(1);
+                        edits.push((attr.range_value(), count.to_string()));
+                    }
+                }
+                None => {
+                    let apps = bookmark
+                        .descendants()
+                        .find(|n| n.is_element() && n.tag_name().name() == "applications");
+                    if let Some(apps) = apps {
+                        let range = apps.range();
+                        if let Some(close) = text[range.clone()].rfind("</") {
+                            let at = range.start + close;
+                            edits.push((at..at, format!("  {}\n          ", application(&iso))));
+                        }
+                    }
+                }
+            }
+        }
+        None => {
+            let root = doc.root_element().range();
+            let close = text[root.clone()].rfind("</")?;
+            let at = root.start + close;
+            edits.push((at..at, bookmark_text(path, &iso)));
+        }
+    }
+    edits.sort_by_key(|(range, _)| std::cmp::Reverse(range.start));
+    let mut out = text.to_string();
+    for (range, with) in edits {
+        out.replace_range(range, &with);
+    }
+    Some(out)
+}
+
+/// The store's new text without `path`'s bookmark (the Recent row
+/// menu's Forget). Everything else stays as it was.
+pub(super) fn forgotten(text: &str, path: &Path) -> Option<String> {
+    let doc = roxmltree::Document::parse(text).ok()?;
+    let mut ranges: Vec<std::ops::Range<usize>> = bookmarks(&doc)
+        .filter(|b| bookmark_path(b).as_deref() == Some(path))
+        .map(|b| {
+            // the bookmark's whole lines, when nothing else shares them
+            let mut range = b.range();
+            let line_start = text[..range.start].rfind('\n').map_or(0, |i| i + 1);
+            if text[line_start..range.start].trim().is_empty() {
+                range.start = line_start;
+                if text[range.end..].starts_with('\n') {
+                    range.end += 1;
+                }
+            }
+            range
+        })
+        .collect();
+    ranges.sort_by_key(|range| std::cmp::Reverse(range.start));
+    let mut out = text.to_string();
+    for range in ranges {
+        out.replace_range(range, "");
+    }
+    Some(out)
+}
+
+/// Koguma's `<bookmark:application>` element.
+fn application(iso: &str) -> String {
+    format!(
+        "<bookmark:application name=\"kuma-files\" exec=\"&apos;kuma-files&apos; %u\" modified=\"{iso}\" count=\"1\"/>"
+    )
+}
+
+/// One new bookmark, in the shape GTK writes.
+fn bookmark_text(path: &Path, iso: &str) -> String {
+    format!(
+        "  <bookmark href=\"{}\" added=\"{iso}\" modified=\"{iso}\" visited=\"{iso}\">\n    <info>\n      <metadata owner=\"http://freedesktop.org\">\n        <bookmark:applications>\n          {}\n        </bookmark:applications>\n      </metadata>\n    </info>\n  </bookmark>\n",
+        xml_escape(&path_uri(path)),
+        application(iso),
+    )
+}
+
+/// An empty store, for the first open.
+const EMPTY_XBEL: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<xbel version=\"1.0\"\n      xmlns:bookmark=\"http://www.freedesktop.org/standards/desktop-bookmarks\"\n      xmlns:mime=\"http://www.freedesktop.org/standards/shared-mime-info\">\n</xbel>\n";
 
 /// The freedesktop recency write: every open road notes here, the
 /// manager's Enter and the viewer's launches alike, so the Recent
@@ -203,8 +279,22 @@ pub(crate) fn write_recent(path: &Path) {
     let Some(store) = recent_xbel_path() else {
         return;
     };
-    let entries = Browser::read_recents();
-    let entries = merge_recent(entries, path.to_path_buf(), now_secs(), 1000);
+    let text = match fs::read_to_string(&store) {
+        Ok(text) => text,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => EMPTY_XBEL.to_string(),
+        Err(err) => {
+            log::warn!("recent read: {err}");
+            return;
+        }
+    };
+    let Some(updated) = noted(&text, path, now_secs()) else {
+        // another app's store Koguma can't read is not Koguma's to replace
+        log::warn!(
+            "recent: {} isn't an xbel document; left alone",
+            store.display()
+        );
+        return;
+    };
     if let Some(parent) = store.parent()
         && let Err(err) = fs::create_dir_all(parent)
     {
@@ -212,7 +302,7 @@ pub(crate) fn write_recent(path: &Path) {
         return;
     }
     // recents are browsing history: atomic, fsynced, 0600
-    if let Err(err) = kuma_platform::files::write_atomic(&store, xbel_text(&entries).as_bytes()) {
+    if let Err(err) = kuma_platform::files::write_atomic(&store, updated.as_bytes()) {
         log::error!("recent write: {err}");
     }
 }
@@ -251,13 +341,10 @@ impl Browser {
         else {
             return;
         };
-        let entries: Vec<_> = Self::read_recents()
-            .into_iter()
-            .filter(|entry| entry.path != path)
-            .collect();
         if let Some(store) = recent_xbel_path()
-            && let Err(err) =
-                kuma_platform::files::write_atomic(&store, xbel_text(&entries).as_bytes())
+            && let Ok(text) = fs::read_to_string(&store)
+            && let Some(updated) = forgotten(&text, &path)
+            && let Err(err) = kuma_platform::files::write_atomic(&store, updated.as_bytes())
         {
             log::error!("recent write: {err}");
         }
@@ -286,14 +373,14 @@ mod tests {
         let text = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"no\"?>\n\
 <xbel version=\"1.0\"\n\
       xmlns:bookmark=\"http://www.freedesktop.org/standards/desktop-bookmarks\">\n\
-  <bookmark href=\"file:///home/martin/notes.md\" visited=\"2026-10-05T09:30:00Z\">\n\
+  <bookmark href=\"file:///home/user/notes.md\" visited=\"2026-10-05T09:30:00Z\">\n\
     <info>\n\
       <metadata owner=\"http://freedesktop.org\">\n\
         <bookmark:application name=\"kuma-files\" exec=\"&apos;kuma-files&apos; %u\" modified=\"2026-10-05T09:30:00Z\" count=\"1\"/>\n\
       </metadata>\n\
     </info>\n\
   </bookmark>\n\
-  <bookmark href=\"file:///home/martin/My%20Reports/q1.odt\" timestamp=\"1700000100\">\n\
+  <bookmark href=\"file:///home/user/My%20Reports/q1.odt\" timestamp=\"1700000100\">\n\
     <info>\n\
       <metadata owner=\"http://freedesktop.org\"/>\n\
     </info>\n\
@@ -301,12 +388,12 @@ mod tests {
 </xbel>\n";
         let entries = parse_xbel(text);
         assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].path, PathBuf::from("/home/martin/notes.md"));
+        assert_eq!(entries[0].path, PathBuf::from("/home/user/notes.md"));
         // 2026-10-05T09:30:00Z as unix seconds
         assert_eq!(entries[0].modified, 1791192600);
         assert_eq!(
             entries[1].path,
-            PathBuf::from("/home/martin/My Reports/q1.odt")
+            PathBuf::from("/home/user/My Reports/q1.odt")
         );
         // unix timestamps still parse for older writers
         assert_eq!(entries[1].modified, 1700000100);
@@ -325,26 +412,105 @@ mod tests {
         );
     }
 
+    /// A store as GTK leaves it: another app's entry with its MIME
+    /// type, group and private flag, a name with an escaped `&`, and a
+    /// bookmark that isn't a local file.
+    const GTK_STORE: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<xbel version=\"1.0\"
+      xmlns:bookmark=\"http://www.freedesktop.org/standards/desktop-bookmarks\"
+      xmlns:mime=\"http://www.freedesktop.org/standards/shared-mime-info\">
+  <bookmark href=\"file:///home/user/a%20&amp;%20b.txt\" added=\"2026-01-01T10:00:00Z\" modified=\"2026-01-01T10:00:00Z\" visited=\"2026-01-01T10:00:00Z\">
+    <info>
+      <metadata owner=\"http://freedesktop.org\">
+        <mime:mime-type type=\"text/plain\"/>
+        <bookmark:groups>
+          <bookmark:group>gedit</bookmark:group>
+        </bookmark:groups>
+        <bookmark:applications>
+          <bookmark:application name=\"gedit\" exec=\"&apos;gedit %u&apos;\" modified=\"2026-01-01T10:00:00Z\" count=\"3\"/>
+        </bookmark:applications>
+        <bookmark:private/>
+      </metadata>
+    </info>
+  </bookmark>
+  <bookmark href=\"sftp://nas/share/report.pdf\" added=\"2026-01-02T10:00:00Z\" modified=\"2026-01-02T10:00:00Z\" visited=\"2026-01-02T10:00:00Z\">
+    <info>
+      <metadata owner=\"http://freedesktop.org\">
+        <mime:mime-type type=\"application/pdf\"/>
+      </metadata>
+    </info>
+  </bookmark>
+</xbel>
+";
+
     #[test]
-    fn recent_merge_bumps_to_front_and_caps() {
-        let a = PathBuf::from("/tmp/a.txt");
-        let b = PathBuf::from("/tmp/b.txt");
-        let c = PathBuf::from("/tmp/c.txt");
-        let entries = merge_recent(Vec::new(), a.clone(), 1, 3);
-        let entries = merge_recent(entries, b.clone(), 2, 3);
-        let entries = merge_recent(entries, a.clone(), 9, 3);
-        // a moved to the front, not duplicated
-        assert_eq!(entries.len(), 2);
-        assert_eq!(entries[0].path, a);
-        assert_eq!(entries[0].modified, 9);
-        let entries = merge_recent(entries, c.clone(), 10, 3);
-        let entries = merge_recent(entries, b.clone(), 11, 3);
-        assert_eq!(entries.len(), 3, "cap holds");
-        assert_eq!(entries[0].path, b);
-        assert_eq!(entries[1].path, c, "ties and order fall out of the sort");
-        // serializing and re-parsing gives the same list back
-        let round = parse_xbel(&xbel_text(&entries));
-        assert_eq!(round, entries);
+    fn names_with_escaped_characters_read_right() {
+        let entries = parse_xbel(GTK_STORE);
+        assert_eq!(entries.len(), 1, "only local files are listed");
+        assert_eq!(entries[0].path, PathBuf::from("/home/user/a & b.txt"));
+    }
+
+    #[test]
+    fn opening_a_known_file_changes_only_its_times_and_koguma_s_entry() {
+        let path = Path::new("/home/user/a & b.txt");
+        let now = iso_to_secs("2026-12-16T12:00:00Z").unwrap();
+        let once = noted(GTK_STORE, path, now).unwrap();
+        // other apps' data stays as it was
+        for kept in [
+            "<mime:mime-type type=\"text/plain\"/>",
+            "<bookmark:group>gedit</bookmark:group>",
+            "name=\"gedit\" exec=\"&apos;gedit %u&apos;\" modified=\"2026-01-01T10:00:00Z\" count=\"3\"",
+            "<bookmark:private/>",
+            "added=\"2026-01-01T10:00:00Z\"",
+            "href=\"file:///home/user/a%20&amp;%20b.txt\"",
+            "sftp://nas/share/report.pdf",
+        ] {
+            assert!(once.contains(kept), "lost: {kept}");
+        }
+        assert!(once.contains("visited=\"2026-12-16T12:00:00Z\""));
+        assert!(once.contains("name=\"kuma-files\""));
+        assert_eq!(parse_xbel(&once)[0].modified, now);
+        // a second open counts, and adds nothing new
+        let twice = noted(&once, path, now + 60).unwrap();
+        assert!(twice.contains("count=\"2\""));
+        assert_eq!(twice.matches("name=\"kuma-files\"").count(), 1);
+        assert_eq!(twice.len(), once.len());
+    }
+
+    #[test]
+    fn opening_a_new_file_adds_one_bookmark_and_keeps_the_rest() {
+        let path = Path::new("/home/user/new.md");
+        let out = noted(GTK_STORE, path, 1_800_000_000).unwrap();
+        let end = GTK_STORE.rfind("</xbel>").unwrap();
+        assert!(
+            out.starts_with(&GTK_STORE[..end]),
+            "the old entries changed"
+        );
+        assert_eq!(out.matches("<bookmark ").count(), 3);
+        assert_eq!(parse_xbel(&out)[0].path, path);
+        // a first open makes the store
+        let first = noted(EMPTY_XBEL, path, 1_800_000_000).unwrap();
+        assert_eq!(parse_xbel(&first).len(), 1);
+    }
+
+    #[test]
+    fn a_store_that_isn_t_xbel_is_left_alone() {
+        assert_eq!(noted("not xml <", Path::new("/tmp/x"), 0), None);
+        assert_eq!(forgotten("not xml <", Path::new("/tmp/x")), None);
+    }
+
+    #[test]
+    fn forgetting_removes_only_that_bookmark() {
+        let path = Path::new("/home/user/a & b.txt");
+        let out = forgotten(GTK_STORE, path).unwrap();
+        assert!(parse_xbel(&out).is_empty());
+        assert!(out.contains("sftp://nas/share/report.pdf"));
+        assert!(!out.contains("gedit"));
+        assert!(roxmltree::Document::parse(&out).is_ok());
+        assert!(
+            out.contains("\n  <bookmark href=\"sftp"),
+            "the lines around it moved"
+        );
     }
 
     #[test]

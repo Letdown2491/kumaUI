@@ -44,6 +44,45 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
 /// literal. `plus_as_space` is the form-encoding quirk: query
 /// components spell a space `+`; filesystem paths do not, and a
 /// literal `+` in a directory name must survive.
+/// Open a file to read, but only a regular one (links followed): opening
+/// a FIFO with no writer blocks forever, and a device file reads without
+/// end, so previews, thumbnails and searches must never wait on either.
+/// The file is opened non-blocking and checked again once open, so one
+/// swapped in after the first check still can't hang. Returns the file
+/// and its size.
+pub fn open_regular(path: &Path) -> io::Result<(std::fs::File, u64)> {
+    use std::os::unix::fs::OpenOptionsExt;
+    let not_regular = || io::Error::other(format!("{} is not a regular file", path.display()));
+    if !std::fs::metadata(path)?.is_file() {
+        return Err(not_regular());
+    }
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)?;
+    let meta = file.metadata()?;
+    if !meta.is_file() {
+        return Err(not_regular());
+    }
+    Ok((file, meta.len()))
+}
+
+/// A regular file's bytes, refused past `cap` (by its real size, not a
+/// link's).
+pub fn read_regular(path: &Path, cap: u64) -> io::Result<Vec<u8>> {
+    use std::io::Read;
+    let (file, len) = open_regular(path)?;
+    if len > cap {
+        return Err(io::Error::other(format!(
+            "{} is larger than {cap} bytes",
+            path.display()
+        )));
+    }
+    let mut bytes = Vec::with_capacity(len as usize);
+    file.take(cap).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
 pub fn percent_decode_bytes(text: &str, plus_as_space: bool) -> Vec<u8> {
     let bytes = text.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

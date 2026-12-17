@@ -150,7 +150,11 @@ pub(super) fn sniff_mime_cached(path: &Path, mtime: i64, len: u64) -> Option<&'s
 /// bytes stay `None` and the row keeps its generic icon.
 pub(super) fn sniff_mime(path: &Path) -> Option<&'static str> {
     let mut buf = [0u8; 4096];
-    let n = fs::File::open(path).ok()?.read(&mut buf).ok()?;
+    let n = kuma_platform::files::open_regular(path)
+        .ok()?
+        .0
+        .read(&mut buf)
+        .ok()?;
     let b = &buf[..n];
     if b.starts_with(b"\x89PNG") {
         Some("image/png")

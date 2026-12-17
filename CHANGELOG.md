@@ -42,6 +42,8 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - Koguma: undoing a trash works when something with the same name was trashed before.
 - Koguma: compressing files found by a search archives those files, not same-named ones in the current folder.
 - Koguma: copying a folder with a FIFO in it fails with a message instead of hanging.
+- Koguma: opening a file no longer rewrites the shared list of recent files. Other apps' entries, file types, groups and private flags are kept as they were, names with `&` or `'` are no longer damaged, and the list isn't cut to 1,000 entries. Forget removes only that file.
+- Koguma: a FIFO or device file no longer hangs the preview, thumbnails, content search or the book and video readers.
 - Koguma: a move to another drive that can't delete every original no longer deletes the finished copy too. The files are then in both places, never in neither.
 - Koguma: extracting an archive next to a folder of the same name makes a new folder, such as "Photos (2)", instead of writing over the files in that folder.
 - Koguma: an SVG can no longer make Koguma read other files, such as one that would read until memory runs out.

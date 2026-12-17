@@ -3,7 +3,6 @@
 //! alpha masks tinted by the element's text color.
 
 use std::borrow::Cow;
-use std::fs;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
@@ -337,8 +336,10 @@ fn svg_options() -> usvg::Options<'static> {
 /// intermediate. resvg executes nothing, and `svg_options` keeps it
 /// from reading other files, so an untrusted file is on par with an
 /// untrusted raster here.
+const SVG_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
 pub(crate) fn decode_svg_dynamic(path: &Path, max: u32) -> Option<image::DynamicImage> {
-    let bytes = fs::read(path).ok()?;
+    let bytes = kuma_platform::files::read_regular(path, SVG_MAX_BYTES).ok()?;
     decode_svg_bytes_dynamic(&bytes, max)
 }
 
