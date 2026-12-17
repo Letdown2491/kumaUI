@@ -6,9 +6,11 @@
 //! execute). Higuma opens local `file://` links through its own
 //! narrower rules (`kuma-term/src/links.rs`), never through here.
 //!
-//! The launch itself is gpui's (`open_uri`): the desktop portal
-//! first, the activation token so the browser does not steal focus
-//! badly, xdg-open behind it.
+//! The launch itself is gpui's (`open_uri`): it runs the `open`
+//! crate's commands (xdg-open and its kin) first, and the desktop
+//! portal only when they fail. A browser started by those commands
+//! inherits the app's open files, unlike the programs the shell starts
+//! itself; nothing secret is open by then, so this stays as it is.
 
 use gpui::App;
 

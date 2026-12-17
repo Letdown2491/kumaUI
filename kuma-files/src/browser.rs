@@ -434,8 +434,11 @@ pub(crate) struct Browser {
     /// The file the checksum section last showed: moving to another
     /// one drops the checksum and the field.
     sum_for: Option<PathBuf>,
-    purge_armed: Option<Instant>,
-    delete_armed: Option<Instant>,
+    /// when purge was armed, and for which trash items: a second press
+    /// purges only what the first one armed
+    purge_armed: Option<(Instant, Vec<std::ffi::OsString>)>,
+    /// the same for Shift+Delete, by path
+    delete_armed: Option<(Instant, Vec<PathBuf>)>,
     /// Armed confirm for the trash tab's Empty Trash button.
     empty_armed: Option<Instant>,
     /// Available bytes on the active tab's volume, fetched in the
@@ -690,6 +693,12 @@ impl Browser {
         browser.apply_theme();
         browser.places = browser.ordered_places();
         browser.start_dir_watch(cx);
+        // replaced files wait aside for an undo that can't come after quit
+        cx.on_app_quit(|browser: &mut Self, _| {
+            browser.clear_all_asides();
+            async {}
+        })
+        .detach();
         // the fold's niri half, seeded before the first paint: niri
         // tiles a window at birth and the window is not in niri's
         // list until it maps, so the best pre-paint answer is "tiled

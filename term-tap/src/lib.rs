@@ -127,6 +127,9 @@ impl Tap {
                 Stage::Body => match b {
                     0x07 => self.dispatch(&bytes[..=at], &mut events),
                     0x1b => self.stage = Stage::BodyEsc,
+                    // CAN and SUB cancel a sequence, as vte does: what
+                    // follows is ordinary output, never an OSC body
+                    0x18 | 0x1a => self.stage = Stage::Ground,
                     _ => self.push(b),
                 },
                 Stage::BodyEsc => {
@@ -347,9 +350,11 @@ fn program_status(body: &[u8]) -> Option<ProgramStatus> {
             b"progress" => {
                 status.progress = std::str::from_utf8(value)
                     .ok()
+                    .filter(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
                     .and_then(|s| s.parse::<u8>().ok())
                     .filter(|p| *p <= 100);
             }
+            b"id" => status.id = status_id(value),
             b"app" => status.app = Some(String::from_utf8_lossy(value).into_owned()),
             b"msg" => {
                 status.message = Some(
@@ -362,6 +367,27 @@ fn program_status(body: &[u8]) -> Option<ProgramStatus> {
         }
     }
     has_state.then_some(status)
+}
+
+/// The longest id, and the most levels it may have.
+const STATUS_ID_MAX: usize = 128;
+const STATUS_ID_DEPTH: usize = 8;
+
+/// An OSC 7501 id: levels joined by `/` (`build/test`), each made of
+/// letters, digits, `.`, `_` and `-`. One that breaks that shape is
+/// the root record's (None), as the field's doc says.
+fn status_id(value: &[u8]) -> Option<String> {
+    let id = std::str::from_utf8(value).ok()?;
+    let level_ok = |level: &str| {
+        !level.is_empty()
+            && level
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+    };
+    (id.len() <= STATUS_ID_MAX
+        && id.split('/').count() <= STATUS_ID_DEPTH
+        && id.split('/').all(level_ok))
+    .then(|| id.to_owned())
 }
 
 /// Standard-alphabet base64, tolerant of the `-w0` unpadded spelling
@@ -423,18 +449,21 @@ pub fn parse_file_uri(uri: &str) -> Option<(Option<String>, String)> {
 }
 
 /// Percent-decode a URI path segment: `%XX` hex pairs become their
-/// byte, everything else passes through. Invalid escapes stay literal
-/// (a shell that half-encodes still reports a usable path). The result
-/// must be valid UTF-8 to be a directory name; lossy would invent
-/// characters for a path nobody owns.
+/// byte, everything else passes through. An escape that isn't two hex
+/// digits stays literal (a folder named `100%` still reports), and a
+/// sign is not a digit (`%+4` is not byte 4). The result must be valid
+/// UTF-8 to be a directory name; lossy would invent characters for a
+/// path nobody owns.
 fn percent_decode(path: &str) -> Option<String> {
     let bytes = path.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut at = 0;
     while at < bytes.len() {
-        if bytes[at] == b'%' {
-            let hex = bytes.get(at + 1..at + 3)?;
-            let value = u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+        let hex = bytes
+            .get(at + 1..at + 3)
+            .filter(|pair| bytes[at] == b'%' && pair.iter().all(u8::is_ascii_hexdigit));
+        if let Some(pair) = hex {
+            let value = u8::from_str_radix(std::str::from_utf8(pair).ok()?, 16).ok()?;
             out.push(value);
             at += 3;
         } else {
@@ -449,11 +478,66 @@ fn percent_decode(path: &str) -> Option<String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_status_report_names_its_record() {
+        let status = program_status(b"state=working:id=build/test").unwrap();
+        assert_eq!(status.id.as_deref(), Some("build/test"));
+        let status = program_status(b"state=clear:id=build").unwrap();
+        assert_eq!(status.id.as_deref(), Some("build"));
+        // a broken id is the root record's
+        for bad in [
+            &b"a//b"[..],
+            b"/a",
+            b"a b",
+            b"\x1b[31m",
+            b"a/b/c/d/e/f/g/h/i",
+        ] {
+            let mut body = b"state=done:id=".to_vec();
+            body.extend_from_slice(bad);
+            assert_eq!(program_status(&body).unwrap().id, None, "{bad:?}");
+        }
+        let long = format!("state=done:id={}", "x".repeat(200));
+        assert_eq!(program_status(long.as_bytes()).unwrap().id, None);
+    }
+
     fn feed(tap: &mut Tap, bytes: &[u8]) -> Vec<OscEvent> {
         tap.feed(bytes)
             .into_iter()
             .map(|(_, event)| event)
             .collect()
+    }
+
+    #[test]
+    fn can_and_sub_end_an_osc_as_vte_does() {
+        let mut tap = Tap::default();
+        // ESC ] 9 ; then CAN: what follows is plain output, and the BEL
+        // after it must not turn that output into a notification
+        let events = feed(&mut tap, b"\x1b]9;\x18secret output\x07");
+        assert!(events.is_empty(), "{events:?}");
+        let events = feed(&mut tap, b"\x1b]9;\x1amore\x07");
+        assert!(events.is_empty(), "{events:?}");
+    }
+
+    #[test]
+    fn a_stray_percent_stays_and_a_sign_is_not_hex() {
+        assert_eq!(
+            parse_file_uri("file:///home/u/100%"),
+            Some((None, "/home/u/100%".to_string()))
+        );
+        assert_eq!(
+            parse_file_uri("file:///a%+4b"),
+            Some((None, "/a%+4b".to_string()))
+        );
+        assert_eq!(
+            parse_file_uri("file:///a%20b"),
+            Some((None, "/a b".to_string()))
+        );
+        assert_eq!(
+            program_status(b"state=working:progress=+5")
+                .unwrap()
+                .progress,
+            None
+        );
     }
 
     #[test]

@@ -128,16 +128,6 @@ pub(super) fn describe(ops: &[Op]) -> String {
             [one] => format!("Deleted {} permanently", one.name.to_string_lossy()),
             _ => format!("Deleted {} items permanently", items.len()),
         },
-        _ if ops.iter().all(|op| matches!(op, Op::Remove { .. })) => {
-            let paths: Vec<&Path> = ops
-                .iter()
-                .filter_map(|op| match op {
-                    Op::Remove { path, .. } => Some(path.as_path()),
-                    _ => None,
-                })
-                .collect();
-            format!("Deleted {} permanently", things(&paths))
-        }
         [Op::Extract { archive, .. }] => format!("Extracted {}", name(archive)),
         [Op::Compress { files, archive }] => {
             let files: Vec<&Path> = files.iter().map(PathBuf::as_path).collect();
@@ -148,6 +138,21 @@ pub(super) fn describe(ops: &[Op]) -> String {
 }
 
 /// "Just now", "2 min ago", "3 h ago".
+/// Delete the old targets a step's replaces set aside: once the step
+/// can't be undone they are only clutter beside the new files.
+pub(super) fn clear_asides(ops: &[Op]) {
+    for aside in ops.iter().filter_map(Op::aside) {
+        let cleared = match std::fs::symlink_metadata(aside) {
+            Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(aside),
+            Ok(_) => std::fs::remove_file(aside),
+            Err(_) => Ok(()),
+        };
+        if let Err(err) = cleared {
+            log::warn!("clearing {}: {err}", aside.display());
+        }
+    }
+}
+
 pub(super) fn ago(elapsed: Duration) -> String {
     let secs = elapsed.as_secs();
     match secs {
@@ -185,9 +190,17 @@ impl Browser {
         while total > UNDO_MAX_OPS && !self.undo.is_empty() {
             let step = self.undo.remove(0);
             total -= step.ops.len();
+            clear_asides(&step.ops);
             if let Some(record) = self.record_mut(step.record) {
                 record.undo = UndoState::Expired;
             }
+        }
+    }
+
+    /// Koguma is quitting: no undo will put the replaced files back.
+    pub(super) fn clear_all_asides(&mut self) {
+        for step in &self.undo {
+            clear_asides(&step.ops);
         }
     }
 
@@ -524,13 +537,6 @@ mod tests {
             }]),
             "Compressed x.png into photos.zip"
         );
-        assert_eq!(
-            describe(&[Op::Remove {
-                path: p("/d/old-build"),
-                is_dir: true
-            }]),
-            "Deleted old-build permanently"
-        );
     }
 
     #[test]
@@ -593,13 +599,21 @@ mod tests {
             for id in [old, new] {
                 browser.record_mut(id).unwrap().undo = UndoState::Undoable;
             }
-            let op = || Op::Remove {
-                path: PathBuf::from("/nonexistent"),
-                is_dir: false,
+            let op = || Op::Trash {
+                paths: vec![PathBuf::from("/nonexistent")],
             };
+            // the old step replaced a file: its aside goes with the step
+            let aside = lab.dir.join("notes.txt.kuma-old-1");
+            std::fs::write(&aside, "the replaced text").unwrap();
+            let mut old_ops: Vec<Op> = (1..UNDO_MAX_OPS).map(|_| op()).collect();
+            old_ops.push(Op::Unreplace {
+                to: lab.dir.join("notes.txt"),
+                aside: aside.clone(),
+                back: None,
+            });
             browser.undo.push(UndoStep {
                 record: old,
-                ops: (0..UNDO_MAX_OPS).map(|_| op()).collect(),
+                ops: old_ops,
             });
             browser.undo.push(UndoStep {
                 record: new,
@@ -609,6 +623,7 @@ mod tests {
             assert_eq!(browser.undo.len(), 1);
             assert_eq!(browser.record_mut(old).unwrap().undo, UndoState::Expired);
             assert_eq!(browser.next_undo(), Some(new));
+            assert!(!aside.exists(), "an expired step left its aside behind");
         });
     }
 }

@@ -4,3 +4,6 @@
 /.gertie/
 /docs/research/
 /.ci/
+
+# a local greeter test config: it names this machine's user and paths
+greetd-test.toml

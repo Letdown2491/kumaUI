@@ -20,6 +20,22 @@ use crate::imaging::{self, IconImage};
 
 const WATCHER_PATH: &str = "/StatusNotifierWatcher";
 const ITEM_PATH: &str = "/StatusNotifierItem";
+
+/// Where a registered item lives: its bus name, and its object path.
+/// An item registered by bus name lives at the usual path; one that
+/// registered by object path (libayatana-appindicator does) is kept as
+/// `<sender><path>`, the spelling other tray hosts use too.
+fn item_address(service: &str) -> (&str, &str) {
+    match service.find('/') {
+        Some(slash) => service.split_at(slash),
+        None => (service, ITEM_PATH),
+    }
+}
+
+/// Whether a registered item belongs to the bus name that just left.
+fn item_of(service: &str, name: &str) -> bool {
+    item_address(service).0 == name
+}
 /// The tray heartbeat: item signals own the fast path; this slow
 /// sweep catches silent items and reaps dead ones (their polls fail).
 const HEARTBEAT: Duration = Duration::from_secs(60);
@@ -426,8 +442,18 @@ impl TrayWatcher {
         #[zbus(header)] header: zbus::message::Header<'_>,
         service: &str,
     ) -> zbus::fdo::Result<()> {
-        // ":PID" form: the item lives at the caller's unique bus name
-        let destination = if service.starts_with(':') {
+        // ":PID" form: the item lives at the caller's unique bus name.
+        // An object path names where it lives on the caller's
+        // connection, and is kept with the caller's name in front.
+        let destination = if service.starts_with('/') {
+            let Some(sender) = header.sender() else {
+                return Err(zbus::fdo::Error::InvalidArgs("no sender".into()));
+            };
+            if zbus::zvariant::ObjectPath::try_from(service).is_err() {
+                return Err(zbus::fdo::Error::InvalidArgs("not an object path".into()));
+            }
+            format!("{sender}{service}")
+        } else if service.starts_with(':') {
             header
                 .sender()
                 .map(ToString::to_string)
@@ -567,10 +593,11 @@ async fn poll_item(
     service: &str,
     previous: Option<&TrayItem>,
 ) -> Option<TrayItem> {
+    let (bus, path) = item_address(service);
     let proxy = StatusNotifierItemProxy::builder(connection)
-        .destination(service)
+        .destination(bus)
         .ok()?
-        .path(ITEM_PATH)
+        .path(path)
         .ok()?
         .build()
         .await
@@ -786,9 +813,14 @@ async fn run_tray(
                 )
                 .await;
             }
-            Some(TrayInput::Expired(service)) => {
-                let registered = lock(&registry).iter().any(|row| row == &service);
-                if registered {
+            Some(TrayInput::Expired(name)) => {
+                // every item the departed name held, by name or by path
+                let gone: Vec<String> = lock(&registry)
+                    .iter()
+                    .filter(|row| item_of(row, &name))
+                    .cloned()
+                    .collect();
+                for service in gone {
                     forget_item(&service, &items, &registry, &watched, &updates);
                 }
             }
@@ -883,9 +915,10 @@ async fn item_proxy(
     connection: &zbus::Connection,
     service: &str,
 ) -> zbus::Result<zbus::Proxy<'static>> {
+    let (bus, path) = item_address(service);
     zbus::proxy::Builder::<zbus::Proxy>::new(connection)
-        .destination(service.to_string())?
-        .path(ITEM_PATH.to_string())?
+        .destination(bus.to_string())?
+        .path(path.to_string())?
         .interface("org.kde.StatusNotifierItem".to_string())?
         .cache_properties(zbus::proxy::CacheProperties::No)
         .build()
@@ -1072,9 +1105,10 @@ async fn activate_item(
     y: i32,
     secondary: bool,
 ) {
+    let (bus, path) = item_address(service);
     let builder = StatusNotifierItemProxy::builder(connection)
-        .destination(service)
-        .and_then(|builder| builder.path(ITEM_PATH));
+        .destination(bus)
+        .and_then(|builder| builder.path(path));
     let proxy = match builder {
         Ok(builder) => builder.build().await,
         Err(err) => {
@@ -1383,6 +1417,19 @@ pub fn start(cx: &mut App) -> Entity<TrayState> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_item_registered_by_path_is_found_at_that_path() {
+        assert_eq!(item_address(":1.42"), (":1.42", ITEM_PATH));
+        assert_eq!(item_address("org.kde.foo"), ("org.kde.foo", ITEM_PATH));
+        assert_eq!(
+            item_address(":1.42/org/ayatana/NotificationItem/app"),
+            (":1.42", "/org/ayatana/NotificationItem/app")
+        );
+        assert!(item_of(":1.42/org/ayatana/NotificationItem/app", ":1.42"));
+        assert!(item_of(":1.42", ":1.42"));
+        assert!(!item_of(":1.420", ":1.42"));
+    }
     use zbus::zvariant::{Array, Dict, Signature, StructureBuilder, Value};
 
     #[test]
@@ -1813,7 +1860,7 @@ mod tests {
         let item = pixmap_item(":1000", 7, first);
         state.absorb_items(vec![item.clone()]).unwrap();
         // the poll rebuilt the item from dbus: identical fields, fresh
-        // raster — the state must answer None, not repaint the tray
+        // raster: the state must answer None, not repaint the tray
         let again = pixmap_item(":1000", 7, render_image());
         assert!(state.absorb_items(vec![again]).is_none());
     }

@@ -90,6 +90,13 @@ impl Browser {
             cx.notify();
             return;
         };
+        // an archive named only ".zip" has no stem: run_extract names
+        // that folder "Extracted"
+        let stem = if stem.is_empty() {
+            "Extracted".to_string()
+        } else {
+            stem
+        };
         let Some(dest) = entry.path.parent().map(|dir| dir.join(stem)) else {
             return;
         };

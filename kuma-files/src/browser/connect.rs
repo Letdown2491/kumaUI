@@ -116,10 +116,11 @@ pub(super) fn compose_server_uri(
     let mut uri = format!("{}://", proto.scheme());
     let user = user.trim();
     if !user.is_empty() {
-        uri.push_str(user);
+        uri.push_str(&encode_part(user, false));
         uri.push('@');
     }
-    uri.push_str(host.trim());
+    // a host keeps its colons: an IPv6 address in brackets has them
+    uri.push_str(&encode_part(host.trim(), true));
     let port = port.trim();
     if proto != ConnectProto::Smb && !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) {
         uri.push(':');
@@ -129,10 +130,52 @@ pub(super) fn compose_server_uri(
         let share = share.trim().trim_start_matches('/');
         if !share.is_empty() {
             uri.push('/');
-            uri.push_str(share);
+            // a share path keeps its slashes (share/folder)
+            let parts: Vec<String> = share
+                .split('/')
+                .map(|part| encode_part(part, true))
+                .collect();
+            uri.push_str(&parts.join("/"));
         }
     }
     uri
+}
+
+/// Which new gvfs folder is this connection's: the one naming its
+/// host (`sftp:host=nas,user=me`, `smb-share:server=nas,share=x`), so a
+/// mount another app made meanwhile isn't opened instead. A lone new
+/// folder is taken when gvfs spelled the host its own way.
+fn new_mount<'a>(new: &[&'a String], host: &str) -> Option<&'a String> {
+    let host = host.to_lowercase();
+    let names_host = |name: &&&String| {
+        let name = name.to_lowercase();
+        name.split([':', ',']).any(|field| {
+            field
+                .strip_prefix("host=")
+                .or_else(|| field.strip_prefix("server="))
+                == Some(host.as_str())
+        })
+    };
+    match new.iter().find(names_host) {
+        Some(found) => Some(found),
+        None if new.len() == 1 => Some(new[0]),
+        None => None,
+    }
+}
+
+/// Percent-encode the characters that would change a URI's shape in
+/// one part of it: an `@` in a user name (Microsoft accounts) would
+/// otherwise end the user info early.
+fn encode_part(text: &str, keep_colon: bool) -> String {
+    let mut out = String::with_capacity(text.len());
+    for ch in text.chars() {
+        match ch {
+            ':' if keep_colon => out.push(ch),
+            '@' | ':' | '/' | '?' | '#' | '%' | ' ' => out.push_str(&format!("%{:02X}", ch as u8)),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 /// Split a pasted (or reconnected) server URI into protocol and
@@ -158,9 +201,11 @@ pub(super) fn parse_server_uri(
     };
     // a pasted password rides after ':' in the userinfo; drop it
     let user = match userinfo.split_once(':') {
-        Some((user, _)) => user.to_string(),
-        None => userinfo.to_string(),
+        Some((user, _)) => user,
+        None => userinfo,
     };
+    let decode = |text: &str| kuma_platform::files::percent_decode(text, false);
+    let user = decode(user);
     // bracketed IPv6 hosts: the brackets do not compose back
     let (host, port) = if let Some(inner) = hostport.strip_prefix('[') {
         match inner.split_once(']') {
@@ -175,10 +220,10 @@ pub(super) fn parse_server_uri(
     };
     Some((
         proto,
-        host,
+        decode(&host),
         user,
         port,
-        path.trim_start_matches('/').to_string(),
+        decode(path.trim_start_matches('/')),
     ))
 }
 
@@ -265,8 +310,8 @@ pub(super) fn poll_outcome(
 
 /// Is this path inside the session's gvfs-FUSE root?
 pub(super) fn is_gvfs_path(path: &std::path::Path) -> bool {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(|runtime| PathBuf::from(runtime).join("gvfs"))
+    kuma_platform::xdg::runtime_dir()
+        .map(|runtime| runtime.join("gvfs"))
         .is_some_and(|gvfs| path.starts_with(&gvfs))
 }
 
@@ -364,8 +409,6 @@ pub(super) fn gvfs_fuse_bin() -> Option<String> {
     }
     // unusual packaging: plain PATH scan, no probing (the daemon does
     // not have a help mode and must not be started here)
-    // unusual packaging: plain PATH scan, no probing (the daemon does
-    // not have a help mode and must not be started here)
     std::env::var_os("PATH")
         .map(|paths| {
             std::env::split_paths(&paths).find_map(|dir| {
@@ -386,10 +429,9 @@ pub(super) fn ensure_gvfs_fuse() {
     if gvfs_fuse_bin().is_none() {
         return;
     }
-    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+    let Some(runtime) = kuma_platform::xdg::runtime_dir() else {
         return;
     };
-    let runtime = PathBuf::from(runtime);
     let gvfs = runtime.join("gvfs");
     use std::os::unix::fs::MetadataExt;
     if let (Ok(parent), Ok(mount)) = (fs::metadata(&runtime), fs::metadata(&gvfs))
@@ -425,6 +467,7 @@ pub(super) fn run_mount_process(
     stderr: std::process::ChildStderr,
     child: Arc<Mutex<Option<std::process::Child>>>,
     gvfs_dir: PathBuf,
+    host: String,
     ev: mpsc::Sender<ConnectEvent>,
     answers: mpsc::Receiver<String>,
 ) {
@@ -474,13 +517,16 @@ pub(super) fn run_mount_process(
             Ok(0) | Err(_) => break,
             Ok(_) => {}
         }
-        let chunk = String::from_utf8_lossy(&buf);
-        let ends_colon = chunk.ends_with(':');
-        carry.push_str(chunk.trim_end_matches(':'));
-        if ends_colon && is_prompt(&carry) {
+        carry.push_str(&String::from_utf8_lossy(&buf));
+        // a colon ends a prompt ("Password:"), but is part of anything
+        // else ("SHA256:abc" in a host key), so only a prompt loses it
+        let asked = carry.strip_suffix(':').filter(|bare| is_prompt(bare));
+        if let Some(bare) = asked {
+            let bare = bare.to_string();
+            carry = bare.clone();
             // the last fragment is the prompt; the lines above it are
             // context the user needs (identity text, [1]/[2] choices)
-            let text = carry.rsplit('\n').next().unwrap_or("").trim().to_string();
+            let text = bare.rsplit('\n').next().unwrap_or("").trim().to_string();
             if let Some(pos) = carry.rfind('\n') {
                 for line in carry[..pos].lines() {
                     if !line.trim().is_empty() {
@@ -536,10 +582,8 @@ pub(super) fn run_mount_process(
     // changes nothing
     let mount = if ok {
         let after = snapshot();
-        after
-            .iter()
-            .find(|name| !before.contains(name))
-            .map(|name| gvfs_dir.join(name))
+        let new: Vec<&String> = after.iter().filter(|name| !before.contains(name)).collect();
+        new_mount(&new, &host).map(|name| gvfs_dir.join(name))
     } else {
         None
     };
@@ -560,7 +604,6 @@ pub(super) fn run_mount_process(
 }
 
 impl Browser {
-    /// Open the compress dialog over the current selection.
     /// The sidebar's Connect to Server entry: a blank dialog whose
     /// host field carries the caret, the pump starts on Enter.
     pub(super) fn open_connect_dialog(&mut self, cx: &mut Context<Self>) {
@@ -737,13 +780,13 @@ impl Browser {
             dialog.fields[FIELD_PORT].text(),
             dialog.fields[FIELD_SHARE].text(),
         );
-        let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        let Some(runtime) = kuma_platform::xdg::runtime_dir() else {
             dialog.status = "no session runtime dir".into();
             self.connect = Some(dialog);
             cx.notify();
             return;
         };
-        let gvfs_dir = PathBuf::from(runtime).join("gvfs");
+        let gvfs_dir = runtime.join("gvfs");
         // the FUSE bridge must be up before the mount lands, or the
         // pump's directory diff cannot see the new entry
         ensure_gvfs_fuse();
@@ -795,7 +838,9 @@ impl Browser {
         // dropping the Task handle would cancel it before it starts
         // (the race made rides go silent with just a live counter).
         cx.background_spawn(async move {
-            run_mount_process(stdin, stdout, stderr, child_cell, gvfs_dir, ev_tx, ans_rx);
+            run_mount_process(
+                stdin, stdout, stderr, child_cell, gvfs_dir, host, ev_tx, ans_rx,
+            );
         })
         .detach();
 
@@ -1177,6 +1222,80 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_user_with_an_at_sign_composes_and_parses_back() {
+        let uri = compose_server_uri(ConnectProto::Smb, "nas", "me@outlook.com", "", "My Share");
+        assert_eq!(uri, "smb://me%40outlook.com@nas/My%20Share");
+        let (proto, host, user, _, share) = parse_server_uri(&uri).unwrap();
+        assert_eq!(
+            (proto, host.as_str(), user.as_str(), share.as_str()),
+            (ConnectProto::Smb, "nas", "me@outlook.com", "My Share")
+        );
+    }
+
+    #[test]
+    fn the_new_mount_is_the_one_naming_the_host() {
+        let ours = "sftp:host=nas,user=me".to_string();
+        let other = "smb-share:server=other,share=x".to_string();
+        assert_eq!(new_mount(&[&other, &ours], "NAS"), Some(&ours));
+        assert_eq!(
+            new_mount(&[&other], "nas"),
+            Some(&other),
+            "a lone new mount is taken"
+        );
+        assert_eq!(new_mount(&[&other, &other], "nas"), None);
+    }
+
+    #[test]
+    fn a_fingerprint_keeps_its_colon() {
+        let dir = std::env::temp_dir().join(format!("kuma-connect-colon-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let mut child = std::process::Command::new("sh")
+            .arg("-c")
+            .arg("echo 'The host key is SHA256:abcdef'; exit 1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let (stdin, stdout, stderr) = (
+            child.stdin.take().unwrap(),
+            child.stdout.take().unwrap(),
+            child.stderr.take().unwrap(),
+        );
+        let child = Arc::new(Mutex::new(Some(child)));
+        let (ev_tx, ev_rx) = mpsc::channel::<ConnectEvent>();
+        let (_ans_tx, ans_rx) = mpsc::channel::<String>();
+        let pump_dir = dir.clone();
+        let handle = std::thread::spawn(move || {
+            run_mount_process(
+                stdin,
+                stdout,
+                stderr,
+                child,
+                pump_dir,
+                "host".into(),
+                ev_tx,
+                ans_rx,
+            )
+        });
+        let mut notes = Vec::new();
+        while let Ok(ev) = ev_rx.recv_timeout(std::time::Duration::from_secs(5)) {
+            match ev {
+                ConnectEvent::Note(line) => notes.push(line),
+                ConnectEvent::Done { .. } => break,
+                ConnectEvent::Prompt { .. } => panic!("no prompt here"),
+            }
+        }
+        handle.join().unwrap();
+        assert!(
+            notes.iter().any(|n| n.contains("SHA256:abcdef")),
+            "{notes:?}"
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn gvfs_poll_baselines_then_rescans_on_remote_movement() {
@@ -1612,7 +1731,16 @@ mod connect_tests {
         let (ans_tx, ans_rx) = mpsc::channel::<String>();
         let pump_dir = dir.clone();
         let handle = std::thread::spawn(move || {
-            run_mount_process(stdin, stdout, stderr, child, pump_dir, ev_tx, ans_rx)
+            run_mount_process(
+                stdin,
+                stdout,
+                stderr,
+                child,
+                pump_dir,
+                "host".into(),
+                ev_tx,
+                ans_rx,
+            )
         });
 
         let mut notes = Vec::new();
@@ -1679,7 +1807,16 @@ mod connect_tests {
         let (ans_tx, ans_rx) = mpsc::channel::<String>();
         let pump_dir = dir.clone();
         let handle = std::thread::spawn(move || {
-            run_mount_process(stdin, stdout, stderr, child, pump_dir, ev_tx, ans_rx)
+            run_mount_process(
+                stdin,
+                stdout,
+                stderr,
+                child,
+                pump_dir,
+                "host".into(),
+                ev_tx,
+                ans_rx,
+            )
         });
         let mut notes = Vec::new();
         loop {
@@ -1739,7 +1876,16 @@ mod connect_tests {
         let (ans_tx, ans_rx) = mpsc::channel::<String>();
         let pump_dir = dir.clone();
         let handle = std::thread::spawn(move || {
-            run_mount_process(stdin, stdout, stderr, child, pump_dir, ev_tx, ans_rx)
+            run_mount_process(
+                stdin,
+                stdout,
+                stderr,
+                child,
+                pump_dir,
+                "host".into(),
+                ev_tx,
+                ans_rx,
+            )
         });
         let mut answered = 0;
         loop {

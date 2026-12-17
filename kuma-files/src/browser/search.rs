@@ -108,7 +108,7 @@ pub(super) fn search_content_stream(
 /// the rest), trimmed and capped for the row's second line. `None`
 /// when the needle never appears.
 pub(super) fn file_first_hit(path: &Path, needle: &str) -> Option<String> {
-    let mut file = fs::File::open(path).ok()?;
+    let (mut file, _) = kuma_platform::files::open_regular(path).ok()?;
     let mut data = Vec::new();
     let mut buf = [0u8; 65536];
     loop {
@@ -488,6 +488,28 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn readers_pass_over_a_fifo_instead_of_waiting_on_it() {
+        let dir = std::env::temp_dir().join(format!("koguma-fifo-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let fifo = dir.join("x.png");
+        let made = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .is_ok_and(|status| status.success());
+        if !made {
+            return;
+        }
+        // each would block forever in open() on a FIFO with no writer
+        assert!(file_first_hit(&fifo, "x").is_none());
+        assert!(crate::browser::quicklook::read_text_capped(fifo.clone()).is_none());
+        assert!(crate::browser::mime::sniff_mime(&fifo).is_none());
+        assert!(crate::epub::read_epub_meta(&fifo).is_none());
+        assert!(crate::icons::decode_svg_dynamic(&fifo, 64).is_none());
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn content_walk_streams_hits_with_their_lines() {

@@ -276,10 +276,8 @@ const MARKS_CAP: usize = 1000;
 /// Height of the tab bar, shown only while more than one tab is open.
 const TAB_BAR_H: f32 = 22.0;
 
-/// The zoom chords' floor and ceiling, in points: beyond these the
-/// glyphs stop being readable anyway.
-const MIN_FONT_PT: f32 = 6.0;
-const MAX_FONT_PT: f32 = 32.0;
+// the zoom chords' floor and ceiling, in points, the config's range
+use crate::theme::{MAX_FONT_PT, MIN_FONT_PT};
 
 pub struct TerminalView {
     /// one session per tab; at least one always exists
@@ -313,7 +311,7 @@ pub struct TerminalView {
     /// Where to show the "Ctrl+click to open" hint, window coordinates:
     /// set where the pointer first came over a link without Ctrl held,
     /// cleared when it leaves the link (#203).
-    link_tip: Option<(f32, f32)>,
+    link_tip: Option<((f32, f32), String)>,
     cols: u16,
     lines: u16,
     /// a left-drag is actively stretching the selection
@@ -327,7 +325,7 @@ pub struct TerminalView {
     /// clipboard while nobody watches. The id stamps which prompt a
     /// keystroke or a deny timer belongs to, so a stale timer can
     /// never slam a newer card shut.
-    clipboard_ask: Option<(u64, String)>,
+    clipboard_ask: Option<ClipboardAsk>,
     /// A close waiting on the person because a program still runs (#204).
     close_ask: Option<CloseAsk>,
     /// the monotonic stamp source for `clipboard_ask`
@@ -409,10 +407,16 @@ impl TerminalView {
             cell_width: cell_w as u16,
             cell_height: cell_h as u16,
         };
+        let what = match &command {
+            Some(argv) => argv[0].clone(),
+            None => "the shell".to_string(),
+        };
         let tab =
             Self::start_session(&theme, 1, window_size, cx, command, None).unwrap_or_else(|err| {
-                // without a shell there is no terminal
-                panic!("kuma-term: cannot spawn the shell: {err}")
+                // without a shell there is no terminal: say why and stop,
+                // as `kuma-term -e` with a program that isn't there must
+                eprintln!("kuma-term: cannot start {what}: {err}");
+                std::process::exit(1)
             });
 
         // the wallpaper republishes the shell palette; swap the chrome
@@ -881,7 +885,9 @@ impl TerminalView {
                 cx.notify();
             }
             UiEvent::Title(title) => {
-                self.tabs[index].title = Some(title);
+                // cleaned once, here: every place the title shows
+                // reads this
+                self.tabs[index].title = Some(clean_title(&title));
                 cx.notify();
             }
             UiEvent::ResetTitle => {
@@ -932,7 +938,16 @@ impl TerminalView {
                 }
                 self.clipboard_ask_seq += 1;
                 let ask_id = self.clipboard_ask_seq;
-                self.clipboard_ask = Some((ask_id, text));
+                let from = self.tabs[index]
+                    .title
+                    .clone()
+                    .unwrap_or_else(|| "shell".to_string());
+                self.clipboard_ask = Some(ClipboardAsk {
+                    id: ask_id,
+                    text,
+                    from,
+                    since: std::time::Instant::now(),
+                });
                 cx.notify();
                 cx.spawn(async move |this, cx| {
                     cx.background_executor().timer(CLIPBOARD_ASK_TIMEOUT).await;
@@ -940,7 +955,7 @@ impl TerminalView {
                         if this
                             .clipboard_ask
                             .as_ref()
-                            .is_some_and(|(id, _)| *id == ask_id)
+                            .is_some_and(|ask| ask.id == ask_id)
                         {
                             this.clipboard_ask = None;
                             log::info!("osc 52 clipboard write: denied by timeout");
@@ -968,7 +983,7 @@ impl TerminalView {
                 log::debug!("command finished: {code:?}");
             }
             UiEvent::Cwd { host, path } => {
-                if cwd_host_is_local(host.as_deref()) {
+                if cwd_report_is_local(host.as_deref()) {
                     self.tabs[index].cwd = Some(path);
                 } else {
                     log::info!("ignoring a cwd report from another host: {host:?}");
@@ -1022,6 +1037,9 @@ impl TerminalView {
 
     /// Paste from the clipboard, bracketed when the shell asked for it.
     fn paste(&mut self, cx: &mut Context<Self>) {
+        if self.asking() {
+            return;
+        }
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
@@ -1033,11 +1051,20 @@ impl TerminalView {
     /// habit), stripped of its bracketed markers like any paste. An
     /// empty primary is a no-op, not an error.
     fn paste_primary(&mut self, cx: &mut Context<Self>) {
+        if self.asking() {
+            return;
+        }
         let Some(item) = cx.read_from_primary() else {
             return;
         };
         let Some(text) = item.text() else { return };
         self.paste_text(&text);
+    }
+
+    /// Whether a question (close, or the clipboard) waits for its answer:
+    /// every kind of input waits with it, pastes and drops included.
+    fn asking(&self) -> bool {
+        self.close_ask.is_some() || self.clipboard_ask.is_some()
     }
 
     /// One paste, however it arrived: bracketed when the shell asked,
@@ -1063,7 +1090,7 @@ impl TerminalView {
         cx: &mut Context<Self>,
     ) {
         // a pending question owns the keyboard, and a drop is input
-        if self.close_ask.is_some() || self.clipboard_ask.is_some() {
+        if self.asking() {
             return;
         }
         if let Some(text) = dropped_paths_text(paths) {
@@ -1330,10 +1357,18 @@ impl TerminalView {
         // forwarded, so the shell never reacts to a keystroke the user
         // made while looking at the security question
         if self.clipboard_ask.is_some() {
+            // a bare y, and not in the first moment: a program can print
+            // "Continue? [y/N]" as it asks, and the y meant for that
+            // must not approve a card nobody has read yet
+            let bare = !(k.modifiers.control || k.modifiers.alt || k.modifiers.platform);
+            let read = self
+                .clipboard_ask
+                .as_ref()
+                .is_some_and(|ask| ask.since.elapsed() >= CLIPBOARD_ASK_SETTLE);
             match k.key.as_str() {
-                "y" => {
-                    if let Some((_, text)) = self.clipboard_ask.take() {
-                        cx.write_to_clipboard(ClipboardItem::new_string(text));
+                "y" if bare && read => {
+                    if let Some(ask) = self.clipboard_ask.take() {
+                        cx.write_to_clipboard(ClipboardItem::new_string(ask.text));
                     }
                     cx.notify();
                 }
@@ -1683,20 +1718,21 @@ impl TerminalView {
         let (row, col, edge) = self.cell_at(event.position.x.as_f32(), event.position.y.as_f32());
         // the hint for a plain pointer over a link: Ctrl already shows
         // the hand, and a press or a drag is not a pointer at rest
-        let tip_wanted = !event.modifiers.control
-            && event.pressed_button.is_none()
-            && self.menu_at.is_none()
-            && self.url_at(row, col).is_some();
-        match (tip_wanted, self.link_tip.is_some()) {
-            (true, false) => {
-                self.link_tip = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+        let tip_wanted =
+            (!event.modifiers.control && event.pressed_button.is_none() && self.menu_at.is_none())
+                .then(|| self.url_at(row, col))
+                .flatten();
+        match (tip_wanted, &self.link_tip) {
+            (Some(url), Some((_, shown))) if url == *shown => {}
+            (Some(url), _) => {
+                self.link_tip = Some(((event.position.x.as_f32(), event.position.y.as_f32()), url));
                 cx.notify();
             }
-            (false, true) => {
+            (None, Some(_)) => {
                 self.link_tip = None;
                 cx.notify();
             }
-            _ => {}
+            (None, None) => {}
         }
         let previous_hover = self.hover;
         // the link affordance rides the modifier: the underline and hand
@@ -1888,18 +1924,13 @@ fn mouse_button_code(button: MouseButton) -> Option<u8> {
     }
 }
 
-/// The bytes a paste sends: newlines become carriage returns (what the
-/// shell's line discipline expects from a paste), and the bracketed
-/// paste markers are stripped from the payload. The markers belong to
-/// the emulator, not the clipboard: clipboard text carrying ESC[201~
-/// would end the bracketed block mid-paste and run the rest as
-/// ordinary keystrokes, with the trailing \r executing it at the
-/// prompt. Kitty strips them for the same reason.
 /// One path as a single shell word: bare when every character is safe,
-/// in single quotes otherwise, a `'` closing the quotes for an escaped
-/// `\'`. bash, zsh, and fish all read that the same way. A path with a
-/// control character, such as a newline, has no quoting all three
-/// share, so it gets None.
+/// in single quotes otherwise. A `'` or a `\` is written outside the
+/// quotes as `\'` or `\\`: fish reads both of those as escapes even
+/// inside single quotes, so a quoted run holds neither, and bash, zsh,
+/// and fish all read the result the same way. A path with a control
+/// character, such as a newline, has no quoting all three share, so it
+/// gets None.
 fn shell_quote(path: &str) -> Option<String> {
     if path.chars().any(char::is_control) {
         return None;
@@ -1908,7 +1939,28 @@ fn shell_quote(path: &str) -> Option<String> {
     if !path.is_empty() && path.chars().all(safe) {
         return Some(path.to_string());
     }
-    Some(format!("'{}'", path.replace('\'', r"'\''")))
+    let mut word = String::new();
+    let mut quoted = false;
+    for c in path.chars() {
+        if c == '\'' || c == '\\' {
+            if quoted {
+                word.push('\'');
+                quoted = false;
+            }
+            word.push('\\');
+            word.push(c);
+        } else {
+            if !quoted {
+                word.push('\'');
+                quoted = true;
+            }
+            word.push(c);
+        }
+    }
+    if quoted {
+        word.push('\'');
+    }
+    Some(word)
 }
 
 /// What a drop types: each path quoted, separated by spaces, with a
@@ -1932,12 +1984,24 @@ fn dropped_paths_text(paths: &[std::path::PathBuf]) -> Option<String> {
     (!words.is_empty()).then(|| format!("{} ", words.join(" ")))
 }
 
+/// The bytes a paste sends: newlines become carriage returns (what the
+/// shell's line discipline expects from a paste), and the bracketed
+/// paste markers are stripped from the payload. The markers belong to
+/// the emulator, not the clipboard: clipboard text carrying ESC[201~
+/// would end the bracketed block mid-paste and run the rest as
+/// ordinary keystrokes, with the trailing \r executing it at the
+/// prompt. Kitty strips them for the same reason.
 fn paste_payload(text: &str) -> Vec<u8> {
-    text.replace("\r\n", "\r")
-        .replace('\n', "\r")
-        .replace("\x1b[201~", "")
-        .replace("\x1b[200~", "")
-        .into_bytes()
+    let mut text = text.replace("\r\n", "\r").replace('\n', "\r");
+    // until none is left: one pass over `ESC[20` `ESC[201~` `1~` would
+    // leave the marker its removal put back together
+    loop {
+        let stripped = text.replace("\x1b[201~", "").replace("\x1b[200~", "");
+        if stripped == text {
+            return text.into_bytes();
+        }
+        text = stripped;
+    }
 }
 
 impl Focusable for TerminalView {
@@ -1946,11 +2010,6 @@ impl Focusable for TerminalView {
     }
 }
 
-/// Whether an OSC 7 report's host is this machine: `None` (the file
-/// URI's authority was empty), the loopback names, or a hostname that
-/// matches this one. A remote host's report (an ssh session's remote
-/// shell) must not steer a local spawn: the path would name a
-/// directory on the wrong machine.
 /// Open a link: a `file://` one by the local rules (#202), anything
 /// else through the platform's web-only opener.
 fn open_link(url: &str, cx: &App) {
@@ -1964,6 +2023,18 @@ fn open_link(url: &str, cx: &App) {
     }
 }
 
+/// A folder report steers where new tabs start, so it counts only when
+/// it names this machine. OSC 9;9 and a bare `file:///` name no host,
+/// and an ssh session's remote shell could send either, so neither
+/// counts. Local shells name their host: fish and Fedora's vte.sh both
+/// send `file://<hostname>/...`.
+fn cwd_report_is_local(host: Option<&str>) -> bool {
+    host.is_some() && cwd_host_is_local(host)
+}
+
+/// A `file://` link's host: none means this machine, as it does for
+/// `ls --hyperlink` and most tools. A link is opened only on a click,
+/// and links.rs refuses programs and desktop files.
 fn cwd_host_is_local(host: Option<&str>) -> bool {
     match host {
         None | Some("localhost") | Some("127.0.0.1") | Some("::1") => true,
@@ -2068,16 +2139,14 @@ fn local_host() -> Option<String> {
         .filter(|name| !name.is_empty())
 }
 
-/// The OSC 52 confirm card, kitty's prompt in this terminal's own
-/// skins: y allows the clipboard write, n or escape denies. A short
-/// content preview rides along, so an informed click is possible
-/// before the keystroke is.
 /// What Copy link puts on the clipboard: a file link's path, any other
 /// link as it is.
 fn link_copy_text(url: &str) -> String {
     match term_tap::parse_file_uri(url) {
-        Some((_, path)) => path,
-        None => url.to_string(),
+        // a path with a control character (a `%0a` in the link) would
+        // run at a prompt when pasted, so the link is copied as it is
+        Some((_, path)) if !path.chars().any(char::is_control) => path,
+        _ => url.to_string(),
     }
 }
 
@@ -2090,9 +2159,10 @@ fn link_copy_label(url: &str) -> &'static str {
     }
 }
 
-/// The hint over a link that Ctrl+click opens it, just below and right
-/// of where the pointer came onto the link.
-fn link_tip(at: (f32, f32), theme: &Theme) -> Div {
+/// The hint over a link that Ctrl+click opens it, and where to: the
+/// text of a link can say one address and lead to another. Just below
+/// and right of where the pointer came onto the link.
+fn link_tip(at: (f32, f32), target: &str, theme: &Theme) -> Div {
     let mut bg = hsla_of(theme.background);
     bg.a = 0.97;
     let mut ink = hsla_of(theme.foreground);
@@ -2111,7 +2181,22 @@ fn link_tip(at: (f32, f32), theme: &Theme) -> Div {
         .bg(bg)
         .text_size(px(11.))
         .text_color(ink)
-        .child("Ctrl+click to open")
+        .child(format!("Ctrl+click to open {}", shortened(target, 60)))
+}
+
+/// A link target cut to `max` characters, keeping its start (the
+/// scheme and host say where it goes) and its end.
+fn shortened(target: &str, max: usize) -> String {
+    let count = target.chars().count();
+    if count <= max {
+        return target.to_string();
+    }
+    let head: String = target.chars().take(max * 2 / 3).collect();
+    let tail: String = target
+        .chars()
+        .skip(count - (max - max * 2 / 3 - 1))
+        .collect();
+    format!("{head}…{tail}")
 }
 
 /// The right-click menu: Open link and Copy link when it opened over a
@@ -2301,7 +2386,26 @@ fn close_prompt(ask: &CloseAsk, theme: &Theme, cx: &Context<TerminalView>) -> Di
         )
 }
 
-fn clipboard_prompt(text: &str, theme: &Theme) -> Div {
+/// A program's OSC 52 request, waiting for the user's answer.
+#[derive(Clone)]
+struct ClipboardAsk {
+    /// the stamp that keeps a spent timer from denying a newer ask
+    id: u64,
+    text: String,
+    /// the asking tab's title, for the card
+    from: String,
+    since: std::time::Instant,
+}
+
+/// How long the card ignores y after it appears.
+const CLIPBOARD_ASK_SETTLE: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// The OSC 52 confirm card, kitty's prompt in this terminal's own
+/// skins: y allows the clipboard write, n or escape denies. A short
+/// content preview rides along, so an informed click is possible
+/// before the keystroke is. It names the tab that asked.
+fn clipboard_prompt(ask: &ClipboardAsk, theme: &Theme) -> Div {
+    let text = ask.text.as_str();
     let mut bg = hsla_of(theme.background);
     bg.a = 0.97;
     let ink = hsla_of(theme.foreground);
@@ -2323,12 +2427,10 @@ fn clipboard_prompt(text: &str, theme: &Theme) -> Div {
         .border_1()
         .border_color(border)
         .bg(bg)
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(ink)
-                .child("A program asked to set the clipboard"),
-        )
+        .child(div().text_size(px(12.)).text_color(ink).child(format!(
+            "A program in “{}” asked to set the clipboard",
+            ask.from
+        )))
         .when(!preview.is_empty(), |card| {
             card.child(
                 div()
@@ -2825,7 +2927,7 @@ impl Render for TerminalView {
                         root.child(close_prompt(ask, &self.theme, cx))
                     })
                     .when_some(self.clipboard_ask.clone(), |root, ask| {
-                        root.child(clipboard_prompt(&ask.1, &self.theme))
+                        root.child(clipboard_prompt(&ask, &self.theme))
                     })
                     .when_some(self.menu_at, |root, at| {
                         root.child(context_menu(
@@ -2837,8 +2939,8 @@ impl Render for TerminalView {
                         ))
                     })
                     .when_some(
-                        self.link_tip.filter(|_| self.menu_at.is_none()),
-                        |root, at| root.child(link_tip(at, &self.theme)),
+                        self.link_tip.clone().filter(|_| self.menu_at.is_none()),
+                        |root, (at, target)| root.child(link_tip(at, &target, &self.theme)),
                     )
                     .when_some(bar, |root, bar| root.child(bar)),
             )
@@ -3863,27 +3965,32 @@ const WINDOW_TITLE_MAX: usize = 120;
 /// program's output (a `cat` of a crafted file can set it), so control
 /// characters are dropped and it is capped, as the tab label does.
 fn window_title(title: Option<&str>, cwd: Option<&str>, home: Option<&str>) -> String {
-    let clean = title.map(|title| {
-        let printable: String = title.chars().filter(|c| !c.is_control()).collect();
-        let printable = printable.trim();
-        if printable.chars().count() > WINDOW_TITLE_MAX {
-            let mut cut: String = printable.chars().take(WINDOW_TITLE_MAX).collect();
-            cut.push('…');
-            cut
-        } else {
-            printable.to_string()
-        }
-    });
-    if let Some(title) = clean.filter(|title| !title.is_empty()) {
+    if let Some(title) = title.map(clean_title).filter(|title| !title.is_empty()) {
         return title;
     }
     let Some(cwd) = cwd.filter(|cwd| !cwd.is_empty()) else {
         return "Higuma".to_string();
     };
-    match home.and_then(|home| cwd.strip_prefix(home)) {
+    // a program reports the folder too, so it gets the same cleaning
+    clean_title(&match home.and_then(|home| cwd.strip_prefix(home)) {
         Some("") => "~".to_string(),
         Some(rest) if rest.starts_with('/') => format!("~{rest}"),
         _ => cwd.to_string(),
+    })
+}
+
+/// Text a program sent, made fit to show: no control characters, no
+/// spaces at the ends, and at most WINDOW_TITLE_MAX characters. The
+/// tab label, the close question, and the window title all use it.
+fn clean_title(title: &str) -> String {
+    let printable: String = title.chars().filter(|c| !c.is_control()).collect();
+    let printable = printable.trim();
+    if printable.chars().count() > WINDOW_TITLE_MAX {
+        let mut cut: String = printable.chars().take(WINDOW_TITLE_MAX).collect();
+        cut.push('…');
+        cut
+    } else {
+        printable.to_string()
     }
 }
 
@@ -3891,6 +3998,28 @@ fn window_title(title: Option<&str>, cwd: Option<&str>, home: Option<&str>) -> S
 mod tests {
     use super::*;
     use crate::theme::Theme;
+
+    #[test]
+    fn a_folder_report_without_a_host_does_not_steer_new_tabs() {
+        assert!(!cwd_report_is_local(None));
+        assert!(cwd_report_is_local(Some("localhost")));
+        assert!(!cwd_report_is_local(Some("elsewhere.example")));
+        // a link with no host still opens locally
+        assert!(cwd_host_is_local(None));
+    }
+
+    #[test]
+    fn titles_and_folders_from_programs_are_cleaned() {
+        let long = "x".repeat(WINDOW_TITLE_MAX + 50);
+        let cleaned = clean_title(&format!("line1\nline2\x1b[31m{long}"));
+        assert!(!cleaned.chars().any(char::is_control));
+        assert!(cleaned.chars().count() <= WINDOW_TITLE_MAX + 1);
+        // the folder branch of the window title, from OSC 7
+        assert_eq!(
+            window_title(None, Some("/tmp/\nFAKE\x1b[31m"), None),
+            "/tmp/FAKE[31m"
+        );
+    }
 
     fn theme() -> Theme {
         Theme::builtin()
@@ -4133,6 +4262,12 @@ mod tests {
             b"one\rtwo\rthree".to_vec()
         );
         assert_eq!(paste_payload("plain"), b"plain".to_vec());
+        // a marker hidden inside another comes out too, however deep
+        assert_eq!(
+            paste_payload("a\x1b[20\x1b[201~1~rm -rf ~\n"),
+            b"arm -rf ~\r".to_vec()
+        );
+        assert_eq!(paste_payload("\x1b[20\x1b[20\x1b[201~1~1~x"), b"x".to_vec());
     }
 
     #[test]
@@ -5050,9 +5185,9 @@ mod tests {
         let reset = window.update(|view, _, _| view.cell_w);
         assert_eq!(reset, initial, "ctrl+0 did not reset the size");
 
-        // the ceiling clamps: pressing past 32pt stops growing
+        // the ceiling clamps: pressing past MAX_FONT_PT stops growing
         window.update(|view, window, cx| {
-            for _ in 0..40 {
+            for _ in 0..100 {
                 view.on_key(&chord("ctrl-="), window, cx);
             }
         });
@@ -5064,7 +5199,7 @@ mod tests {
 
         // and the floor below 6pt stops shrinking
         window.update(|view, window, cx| {
-            for _ in 0..60 {
+            for _ in 0..150 {
                 view.on_key(&chord("ctrl-minus"), window, cx);
             }
         });
@@ -5486,7 +5621,13 @@ mod tests {
         assert_eq!(quote("/tmp/it's"), r"'/tmp/it'\''s'");
         assert_eq!(quote("/tmp/$(rm -rf ~)"), "'/tmp/$(rm -rf ~)'");
         assert_eq!(quote("/tmp/a;b&c|d*e`f`"), "'/tmp/a;b&c|d*e`f`'");
-        assert_eq!(quote(r"/tmp/back\slash"), r"'/tmp/back\slash'");
+        // fish reads \\ and \' as escapes inside single quotes, so
+        // neither is ever written there
+        assert_eq!(quote(r"/tmp/back\slash"), r"'/tmp/back'\\'slash'");
+        assert_eq!(
+            quote(r"/tmp/a\'; touch pwned; #"),
+            r"'/tmp/a'\\\''; touch pwned; #'"
+        );
         assert_eq!(quote("/tmp/caf\u{e9}"), "'/tmp/caf\u{e9}'");
         // a newline has no quoting every shell shares
         assert_eq!(shell_quote("/tmp/two\nlines"), None);

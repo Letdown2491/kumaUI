@@ -94,6 +94,27 @@ enum SignalOut {
     Action(u32, String),
 }
 
+/// The most of a client's text the shell keeps, in bytes. The list holds
+/// 50 notifications, but any program on the session bus can send one,
+/// so each also has a size: what fits a card and then some.
+const NAME_MAX: usize = 256;
+const SUMMARY_MAX: usize = 1024;
+const BODY_MAX: usize = 16 * 1024;
+
+/// `text` cut to at most `max` bytes on a character boundary, with an
+/// ellipsis to show it was cut.
+fn clip(mut text: String, max: usize) -> String {
+    if text.len() > max {
+        let mut end = max - '…'.len_utf8();
+        while !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        text.truncate(end);
+        text.push('…');
+    }
+    text
+}
+
 /// The daemon's dbus object. Methods park events on the channel and return
 /// immediately; the state on the main thread does everything visible.
 struct KumaDaemon {
@@ -126,11 +147,11 @@ impl KumaDaemon {
         let (icon, picture) = smol::unblock(move || notification_art::load(&sent)).await;
         let notification = Notification {
             id,
-            app_name,
+            app_name: clip(app_name, NAME_MAX),
             icon,
             picture,
-            summary,
-            body,
+            summary: clip(summary, SUMMARY_MAX),
+            body: clip(body, BODY_MAX),
             actions: parse_actions(&actions),
             urgency: urgency_from_hints(&hints),
             received_at: Timestamp::now(),
@@ -679,6 +700,12 @@ impl NotificationState {
     /// Open the toast window for one notification. The caller checked
     /// that it should be on stage.
     fn open_toast(&mut self, id: u32, cx: &mut Context<Self>) {
+        // nothing on a locked screen: when the compositor refused the
+        // session lock, the lock is only a surface, and a toast would
+        // show the message above it. It stays in the list for later.
+        if crate::surfaces::locked(cx) {
+            return;
+        }
         let Some(notification) = self.notifications.iter().find(|n| n.id == id).cloned() else {
             return;
         };
@@ -1073,6 +1100,15 @@ async fn run_daemon(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_huge_notification_is_cut_to_size() {
+        let body = "é".repeat(BODY_MAX);
+        let cut = clip(body, BODY_MAX);
+        assert!(cut.len() <= BODY_MAX);
+        assert!(cut.ends_with('…'));
+        assert_eq!(clip("short".into(), BODY_MAX), "short");
+    }
     use zbus::zvariant::Str;
 
     fn notification(id: u32) -> Notification {

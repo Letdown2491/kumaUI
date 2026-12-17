@@ -15,7 +15,7 @@ use gpui::{Rgba, rgb, rgba};
 /// The published file's path, or None when XDG_RUNTIME_DIR is unset
 /// (no session, no shell: the built-ins stand).
 pub fn path() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join("kuma-shell/palette"))
+    Some(crate::xdg::runtime_dir()?.join("kuma-shell/palette"))
 }
 
 /// The file's mtime, the handshake's change signal: an app notes the
@@ -144,10 +144,16 @@ pub fn parse(text: &str) -> Palette {
         let Some(hex) = parse_hex_color(value) else {
             continue;
         };
-        // the shell's panel colors arrive as RRGGBBAA (alpha in the
-        // low byte); app surfaces are opaque, so keep the top 24
-        // bits. Pure RGB values pass through untouched.
-        let hex = if hex > 0xFFFFFF { hex >> 8 } else { hex };
+        // the shell writes RRGGBB; an RRGGBBAA value (an older shell,
+        // or a hand edit) carries alpha in its low byte, and app
+        // surfaces are opaque, so it keeps its top 24 bits. Told apart
+        // by the digits written: 000000ff is opaque black, not blue.
+        let digits = value
+            .trim()
+            .trim_start_matches('#')
+            .trim_start_matches("0x")
+            .len();
+        let hex = if digits == 8 { hex >> 8 } else { hex };
         match key.trim() {
             "panel_bg" => palette.panel_bg = hex,
             "surface" => palette.surface = hex,

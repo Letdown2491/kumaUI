@@ -409,7 +409,7 @@ impl GreeterState {
 const WRONG_CREDENTIALS: &str = "wrong username or password";
 
 /// greetd's failure text is raw pam output, and a wrong username
-/// reads like a system fault (the mzrtin login of 2026-10-23: one
+/// reads like a system fault (a login of 2026-10-23 with one
 /// fat-fingered key showed a pam error card and a reboot followed).
 /// Cards by shape: the credential shapes (authentication failure,
 /// user unknown, the keyring's user lookup) say one honest line; a

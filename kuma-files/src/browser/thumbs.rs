@@ -207,9 +207,15 @@ impl Browser {
             cx.drop_image(hit.image, None);
         }
         self.thumb_wanted.insert(path.clone());
-        let Ok(meta) = fs::symlink_metadata(&path) else {
+        // the size and kind of what a link points at: a FIFO named x.png
+        // would hold a decode slot forever, and a link's own size says
+        // nothing about the file it names
+        let Ok(meta) = fs::metadata(&path) else {
             return;
         };
+        if !meta.is_file() {
+            return;
+        }
         if self.thumbs_failed.get(&path) == Some(&(mtime_secs(&meta), meta.len())) {
             return;
         }

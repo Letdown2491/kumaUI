@@ -22,15 +22,37 @@ pub fn socket_path() -> Result<PathBuf> {
     if let Ok(path) = std::env::var("NIRI_SOCKET") {
         return Ok(PathBuf::from(path));
     }
-    let runtime_dir = std::env::var("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
-    std::fs::read_dir(&runtime_dir)?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .find(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("niri.") && name.ends_with(".sock"))
+    let runtime_dir = crate::xdg::runtime_dir().context("XDG_RUNTIME_DIR is not set")?;
+    live_socket(&runtime_dir, "niri.").context("no niri IPC socket found in XDG_RUNTIME_DIR")
+}
+
+/// The socket in `dir` named `<prefix>*.sock` that answers a connect:
+/// a crashed compositor's socket stays behind and refuses, and
+/// read_dir's order would otherwise pick it as often as the live one.
+/// The newest wins when more than one answers.
+pub fn live_socket(dir: &std::path::Path, prefix: &str) -> Option<PathBuf> {
+    let mut found: Vec<(std::time::SystemTime, PathBuf)> = std::fs::read_dir(dir)
+        .ok()?
+        .filter_map(|entry| entry.ok())
+        .filter(|entry| {
+            entry
+                .file_name()
+                .to_str()
+                .is_some_and(|name| name.starts_with(prefix) && name.ends_with(".sock"))
         })
-        .context("no niri IPC socket found in XDG_RUNTIME_DIR")
+        .map(|entry| {
+            let made = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .unwrap_or(std::time::UNIX_EPOCH);
+            (made, entry.path())
+        })
+        .collect();
+    found.sort_by_key(|a| std::cmp::Reverse(a.0));
+    found
+        .into_iter()
+        .map(|(_, path)| path)
+        .find(|path| std::os::unix::net::UnixStream::connect(path).is_ok())
 }
 
 /// Send one request line and return niri's Ok payload. The error path

@@ -17,8 +17,10 @@ kumaUI uses gpui 0.3.0, commit `531fd5df2f7fb9c6f8406f885c5254dfa5755ba9`. The s
 
 Run this before the first build, and again when the version or anything in
 `patches/` changes. **It replaces `vendor/gpui`, so save any changes you made
-there as patches first.** It stops if a patch no longer applies. kumaOS and
+there as patches first.** It stops if a patch no longer applies, and then leaves the old copy as it was. kumaOS and
 CI use the same script, so every build uses the same gpui.
+
+The script writes `vendor/gpui/.kumaui-stamp`, the commit and a hash of `patches/`. `build.sh` compares it with what this checkout names and stops when they differ, so a pull that changes the patches can't build with the old copy.
 
 ## Change gpui
 

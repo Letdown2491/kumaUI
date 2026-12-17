@@ -266,13 +266,18 @@ pub enum InstallOutcome {
     Failed(String),
 }
 
+/// pkexec and what it runs as root are named by their full paths:
+/// through PATH, a program planted in ~/.local/bin would run as root
+/// once the password is typed.
+pub(crate) const PKEXEC: &str = "/usr/bin/pkexec";
+
 /// Install the newest release for one device: `fwupdmgr update` for
 /// that device alone, with every question answered (`--json` turns the
 /// prompts off) and no reboot of its own; the panel offers the restart.
 pub fn install(device_id: &str) -> InstallOutcome {
-    let child = Command::new("pkexec")
+    let child = Command::new(PKEXEC)
         .args([
-            "fwupdmgr",
+            "/usr/bin/fwupdmgr",
             "update",
             device_id,
             "--json",

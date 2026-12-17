@@ -16,8 +16,20 @@ use std::path::PathBuf;
 
 /// Where an app's state file lives: the config dir (the spec's
 /// fallback chain) under the app's name, then `state`.
-pub fn state_file(app: &str) -> Option<PathBuf> {
-    Some(crate::xdg::config_dir().join(app).join("state"))
+pub fn state_file(app: &str) -> PathBuf {
+    crate::xdg::config_dir().join(app).join("state")
+}
+
+/// Read a state file's text. A byte that isn't UTF-8 (a hand edit in
+/// another encoding) becomes U+FFFD instead of making the whole file
+/// unreadable: a file read as missing would be saved over, losing what
+/// a newer version kept in it. None only when the file can't be read.
+pub fn read(path: &std::path::Path) -> Option<String> {
+    let bytes = std::fs::read(path).ok()?;
+    Some(match String::from_utf8(bytes) {
+        Ok(text) => text,
+        Err(err) => String::from_utf8_lossy(err.as_bytes()).into_owned(),
+    })
 }
 
 /// Parse the file's text into records, in file order. Lines without
@@ -125,6 +137,17 @@ impl Loaded {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_state_file_with_a_stray_byte_still_reads() {
+        let path = std::env::temp_dir().join(format!("kuma-config-read-{}", std::process::id()));
+        std::fs::write(&path, b"view=list\nfrom_newer=caf\xe9\n").unwrap();
+        let text = read(&path).expect("read, not lost");
+        let records = parse(&text);
+        assert_eq!(records[0], ("view".to_string(), "list".to_string()));
+        assert_eq!(records[1].0, "from_newer");
+        let _ = std::fs::remove_file(&path);
+    }
+
     fn records(pairs: &[(&str, &str)]) -> Vec<(String, String)> {
         pairs
             .iter()
@@ -214,10 +237,10 @@ mod tests {
     #[test]
     fn render_drops_a_tearing_value_rather_than_saving_it_wrong() {
         let text = render([
-            ("tab0", "/home/martin/docs"),
+            ("tab0", "/home/user/docs"),
             ("tab1", "/odd\nname"),
             ("tab2", "/ok"),
         ]);
-        assert_eq!(text, "tab0=/home/martin/docs\ntab2=/ok\n");
+        assert_eq!(text, "tab0=/home/user/docs\ntab2=/ok\n");
     }
 }

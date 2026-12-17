@@ -2064,10 +2064,10 @@ impl Settings {
     /// atomically so a reader never sees a half file. Absent or
     /// unreadable on either side is fine; the built-ins backstop.
     pub fn publish_palette(&self) {
-        let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        let Some(runtime) = kuma_platform::xdg::runtime_dir() else {
             return;
         };
-        let dir = PathBuf::from(runtime).join("kuma-shell");
+        let dir = runtime.join("kuma-shell");
         if let Err(err) = std::fs::create_dir_all(&dir) {
             log::error!("palette dir: {err}");
             return;
@@ -2523,6 +2523,22 @@ mod tests {
     fn every_setting_of_v0_17_is_still_read() {
         let text = include_str!("../testdata/config-v0.17.0.toml");
         let settings = Settings::from_text(text).unwrap();
+        let file: toml::Table = toml::from_str(text).unwrap();
+        assert_read(&file, &settings.table().unwrap(), "");
+        assert_eq!(saved(&settings), file);
+    }
+
+    /// The same for v0.19.0, which added the workspace each app opens
+    /// on and the workspaces' icons: the newest format 1.0 promises.
+    #[test]
+    fn every_setting_of_v0_19_is_still_read() {
+        let text = include_str!("../testdata/config-v0.19.0.toml");
+        let settings = Settings::from_text(text).unwrap();
+        assert_eq!(
+            settings.dock.workspaces.get("firefox"),
+            Some(&WorkspacePick::Name("Web".into()))
+        );
+        assert_eq!(settings.workspaces.icon_only, vec!["Web".to_string()]);
         let file: toml::Table = toml::from_str(text).unwrap();
         assert_read(&file, &settings.table().unwrap(), "");
         assert_eq!(saved(&settings), file);

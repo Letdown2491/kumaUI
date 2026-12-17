@@ -6,6 +6,93 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+kumaUI 1.0: stable, audited, and promising not to break your setup before 2.0.
+
+### Added
+
+- [docs/compatibility.md](docs/compatibility.md) lists what keeps working through every 1.x release: your settings and saved files, bar widgets, the `kuma-shell msg` commands, and the apps' arguments and names.
+- `kuma-shell msg launcher` and `kuma-shell msg do-not-disturb` are the new names for `launcher-toggle` and `notifications-dnd`, and `previous` now works for `switcher`, `layout` and `media`. The old names keep working until 2.0, so key bindings need no change.
+
+### Changed
+
+- `kuma-shell msg layout <number>` counts keyboard layouts from 1, like workspaces, so `layout 1` is the first layout. It used to count from 0: if a key binding of yours uses `layout 0`, add 1 to its number.
+- `kuma-shell msg notify` takes its first argument as the title, so a quoted title can have spaces. A single argument is a message with no title. It used to take the first word as the title.
+- `kuma-shell msg nostr` with no link opens or closes the Nostr Signer panel, as the README says. It used to only open it.
+- Koguma's format dialog erases a drive only when you click its button. Enter in the name field no longer starts it, and clicking a locked encrypted drive in the sidebar says Koguma can't unlock it instead of offering to format it.
+- Higuma's font size can be 6 to 72 points, in its settings and with the zoom keys. A size outside that range is ignored.
+- Higuma only starts new tabs in a folder a shell reported if the report names this computer, so a remote shell over ssh can't choose where a local tab opens.
+
+### Fixed
+- kumaUI no longer reads the same app folders twice on kumaOS, where `XDG_DATA_DIRS` already names the Flatpak folders, and ignores a relative `XDG_DATA_HOME` or `XDG_RUNTIME_DIR` as the spec asks.
+- Koguma and Kamuy run without the single-instance socket when there is no `XDG_RUNTIME_DIR`, instead of making one in `/tmp` that another account could take first.
+- The shell and the apps find the running niri (or sway) by the socket that answers, not a crashed session's leftover.
+- A disk on a FUSE file system that reports huge sizes no longer shows a wrong use, and a CPU temperature below zero is read the same way everywhere.
+- Kamuy: the SIGKILL after a SIGTERM reaches only the process that was asked to close, even if its number has been reused since, and clicking another row drops the armed card. The card now says the process "has not closed yet".
+- Kamuy: a change made just before closing the window is saved.
+- Kamuy: unplugging a network or disk device no longer shows zero traffic for a second, and a failed read can no longer show a huge spike.
+- Kamuy: the details show the user's name for accounts that aren't in `/etc/passwd`, such as systemd-homed and network accounts, and a process that changes to another user (sudo, passwd) leaves the table.
+- Higuma: the clipboard question from a program ignores keys for its first half second and takes only a plain `y`, so a `y` typed for the program can't approve it. It names the tab that asked.
+- Higuma: the hint over a link shows where the link really goes, and Copy path copies a link with control characters in its path as the link, so it can't run anything when pasted.
+- Higuma: pasting with the middle button or the menu waits while a question is up, as dropping files does.
+- Higuma: a config file that includes itself is read once, `color+5` no longer sets color 5, and a color a program set is the one it reads back.
+- Higuma: a folder named with a stray `%`, such as `100%`, is reported and its links open, and an escape sequence cut short with CAN or SUB can no longer turn later output into a notification.
+- Koguma: a second Shift+Delete, or a second Delete in the trash, now acts only on what the first press armed. If the selection moved in between, it arms again instead. Shift+Delete also waits while a copy is running.
+- Koguma: pasting onto a link to a missing file no longer writes through the link, and a rename can no longer replace a file made at that name a moment before.
+- Koguma: a rename with `/` in the name is refused instead of moving the file, and changing only a name's case works on FAT and exFAT drives.
+- Koguma: if moving several files to the trash fails partway, Ctrl+Z still brings back the ones that went.
+- Koguma: dropping files from other apps says it isn't supported yet, instead of promising it.
+- Koguma: Connect to Server keeps the colon in an SSH key fingerprint, opens the right folder when another app mounts something at the same time, and accepts a user name with `@`, such as a Microsoft account.
+- Koguma: drives over 2 TiB are formatted with a GPT table, so the whole drive can be used.
+- Saving a settings or state file that is a link (from a dotfiles manager) now writes to the file it points at, keeping the link and the file's permissions.
+- Koguma: Open With hands over file names that aren't UTF-8 exactly, and follows the desktop entry rules for `%%`, codes inside an argument, and the old `%d` and `%n` codes.
+- `kuma-shell msg` exits with an error when the running shell refuses the request, so scripts can tell.
+- `kuma-shell msg workspace` takes 1 to 255 and shows the usage otherwise, and a huge brightness step no longer turns the screen off.
+- The lock screen and the greeter no longer send the password to a second secret question, such as a one-time code. They answer it with nothing, as the admin prompt does, so it fails honestly.
+- Editing a password field no longer leaves copies of it in freed memory.
+- A program sending its request to the shell a byte at a time can no longer hold up keybinds.
+- The weather fetch uses https only, also when it is redirected.
+- A nostrconnect link no longer keeps the signer's vault open while nobody is there.
+
+- Lock before suspend now makes the computer wait until the lock screen is up before it sleeps, at most 3 seconds, so waking it never shows the desktop for a moment.
+- Higuma: a tab closes when its shell exits, even when a program started from it in the background still has the terminal open, and `kuma-term -e` closes when its program ends.
+- Higuma: closing a tab hangs up its terminal, so programs still reading from it stop, and the tab's memory is freed.
+- Higuma asks before closing while a program started with `-e` runs, and while a pipeline whose first program already ended is still going.
+- Higuma: `kuma-term -e` with a program that isn't there says so and exits with 1, instead of crashing.
+- Higuma: a keyboard mode a program left behind no longer makes Ctrl+C, Ctrl+D and Ctrl+Z stop working. `reset` clears it, and a full-screen program's mode ends when it leaves the alternate screen.
+- Higuma: a program can no longer make Higuma buffer an endless escape sequence. Anything past 1 MiB is dropped.
+- Higuma: pasting text with a hidden end-of-paste marker inside another can no longer run the rest of the paste as typed commands.
+- Higuma: dropping a file whose name has a backslash and a quote can no longer run commands in fish.
+- Higuma: titles and folders a program reports are cleaned of control characters and cut to length everywhere they show, not only in the window title.
+- Higuma: a program printing notifications in a loop no longer freezes every tab. Notifications are sent from one queue, and a flood is dropped.
+- Higuma: program status reports with an `id` keep their own records, as the protocol says, instead of all landing on one.
+- Koguma copies folders with their links kept as links, dangling ones too, and with their permissions: a private folder stays private, and its files are never readable by others while they copy.
+- Koguma: a copy or move that fails or is cancelled partway removes its half-copied file or folder, and Ctrl+Z is offered only when there is something to undo.
+- Koguma refuses to copy or move a folder into itself, instead of copying until the disk is full.
+- Koguma: undoing a copy moves the copy to the trash instead of deleting it, so later edits to it can be got back.
+- Koguma: undoing a replacing move puts the replaced file back, as undoing a replacing copy already did. The replaced files waiting for an undo are cleared when the undo is no longer possible and when Koguma quits, instead of being left beside the new ones.
+- Koguma: undoing a trash works when something with the same name was trashed before.
+- Koguma: compressing files found by a search archives those files, not same-named ones in the current folder.
+- Koguma: copying a folder with a FIFO in it fails with a message instead of hanging.
+- Koguma: opening a file no longer rewrites the shared list of recent files. Other apps' entries, file types, groups and private flags are kept as they were, names with `&` or `'` are no longer damaged, and the list isn't cut to 1,000 entries. Forget removes only that file.
+- Koguma: a FIFO or device file no longer hangs the preview, thumbnails, content search or the book and video readers.
+- An app's desktop file in `~/.local/share/applications` now replaces the system's copy everywhere: one with `Hidden=true` or `NoDisplay=true` hides that app from the launcher, the dock and Open With, and one with another `Exec` is the one that runs. A later `NoDisplay=false` no longer undoes `Hidden=true`.
+- Koguma and Kamuy: two launches at the same moment open one window, not two instances, and a hiccup in accepting a launch no longer lets the next one start a second instance. Koguma hands over folder names exactly, also ones that aren't UTF-8 or that start or end with a space.
+- Koguma: a move to another drive that can't delete every original no longer deletes the finished copy too. The files are then in both places, never in neither.
+- Koguma: extracting an archive next to a folder of the same name makes a new folder, such as "Photos (2)", instead of writing over the files in that folder.
+- Koguma: an SVG can no longer make Koguma read other files, such as one that would read until memory runs out.
+- Koguma: `kuma-files .` and other relative folders open the folder you ran it from, also when Koguma is already open.
+- Koguma: adding or removing a bookmark keeps other apps' network bookmarks in the shared bookmarks file.
+- Koguma and Kamuy: a saved state file with a byte that isn't UTF-8 is still read, instead of being treated as missing and saved over.
+- Kamuy: pressing Ctrl+K again after a process ended can no longer end the process that moved into its row. The keys act only on the process you chose.
+- Kamuy: one failed request to niri no longer folds every app into the background list for a moment.
+- Photos over about 22 megapixels and 8K wallpapers decode again. The limit on decoded size was too low for them.
+- The shell: a second password request while one is open no longer makes the first one fail with "Wrong password".
+- The shell runs `pkexec`, `kuma` and `fwupdmgr` by their full paths when installing updates, so a program of the same name earlier in your PATH can't get root.
+- The shell shows no notification toasts or app switcher on a locked screen, even when the compositor refused the session lock.
+- The shell keeps at most 16 KiB of a notification's text, so an app can't fill its memory with huge notifications.
+- Tray icons from apps that register by object path, such as those using libayatana-appindicator, now show.
+- A bar widget whose script leaves a background process holding its output no longer leaves a zombie process behind on every run.
+
 ## v0.19.0 (2026-12-15)
 
 kuma-shell 0.19.0

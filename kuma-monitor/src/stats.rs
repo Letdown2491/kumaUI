@@ -71,8 +71,6 @@ pub(crate) struct MemInfo {
 }
 
 pub(crate) struct Stats {
-    net: Option<Counters>,
-    io: Option<Counters>,
     /// The previous beat's per-device counters, so the drop-downs'
     /// deltas match by name.
     net_devs: Vec<(String, u64, u64)>,
@@ -85,17 +83,9 @@ pub(crate) struct Stats {
     last: Instant,
 }
 
-/// Cumulative byte counters.
-struct Counters {
-    rx: u64,
-    tx: u64,
-}
-
 impl Stats {
     pub(crate) fn new() -> Self {
         Self {
-            net: None,
-            io: None,
             net_devs: Vec::new(),
             io_devs: Vec::new(),
             cores: Vec::new(),
@@ -136,26 +126,19 @@ impl Stats {
             .as_deref()
             .map(parse_net_devs)
             .unwrap_or_default();
-        let net_sums = sum_devs(&net_devs);
-        let (net_rx, net_tx) = Self::rates(self.net.as_ref(), &net_sums, dt);
-        self.net = Some(Counters {
-            rx: net_sums.0,
-            tx: net_sums.1,
-        });
+        // the totals are sums of each device's own delta: a delta of
+        // sums falls to zero when a device leaves, and after a failed
+        // read it would count all traffic since boot as one second's
         let nets = dev_rates(&net_devs, &self.net_devs, dt);
+        let (net_rx, net_tx) = sum_rates(&nets);
         self.net_devs = net_devs;
 
         let io_devs = std::fs::read_to_string("/proc/diskstats")
             .as_deref()
             .map(parse_disk_devs)
             .unwrap_or_default();
-        let io_sums = sum_devs(&io_devs);
-        let (io_read, io_write) = Self::rates(self.io.as_ref(), &io_sums, dt);
-        self.io = Some(Counters {
-            rx: io_sums.0,
-            tx: io_sums.1,
-        });
         let disks = dev_rates(&io_devs, &self.io_devs, dt);
+        let (io_read, io_write) = sum_rates(&disks);
         self.io_devs = io_devs;
 
         let core_usage = self.core_beat(&stat_text);
@@ -182,18 +165,6 @@ impl Stats {
             },
             core_usage,
         )
-    }
-
-    /// Deltas against the previous beat's counters; the first beat
-    /// has nothing to differ against and reads zero.
-    fn rates(prev: Option<&Counters>, current: &(u64, u64), dt: f64) -> (f64, f64) {
-        match prev {
-            Some(prev) if dt > 0. => (
-                current.0.saturating_sub(prev.rx) as f64 / dt,
-                current.1.saturating_sub(prev.tx) as f64 / dt,
-            ),
-            _ => (0., 0.),
-        }
     }
 
     /// Per-core usage against the previous beat: (busy time, total
@@ -254,16 +225,18 @@ fn parse_net_devs(text: &str) -> Vec<(String, u64, u64)> {
         if name.trim() == "lo" {
             continue;
         }
-        let fields: Vec<u64> = fields
+        // every field a number, or the line is skipped whole: dropping
+        // one would shift the tx bytes onto another counter
+        let Some(fields) = fields
             .split_whitespace()
-            .filter_map(|f| f.parse().ok())
-            .collect();
+            .map(|f| f.parse::<u64>().ok())
+            .collect::<Option<Vec<u64>>>()
+            .filter(|fields| fields.len() > 8)
+        else {
+            continue;
+        };
         // rx bytes then seven fields, then tx bytes
-        devs.push((
-            name.trim().to_string(),
-            fields.first().copied().unwrap_or(0),
-            fields.get(8).copied().unwrap_or(0),
-        ));
+        devs.push((name.trim().to_string(), fields[0], fields[8]));
     }
     devs.sort_by(|a, b| a.0.cmp(&b.0));
     devs
@@ -295,7 +268,14 @@ fn parse_disk_devs(text: &str) -> Vec<(String, u64, u64)> {
     devs
 }
 
+/// Rate totals across the devices.
+fn sum_rates(devs: &[(String, f64, f64)]) -> (f64, f64) {
+    devs.iter()
+        .fold((0., 0.), |(a, b), (_, x, y)| (a + x, b + y))
+}
+
 /// Byte totals across a device list.
+#[cfg(test)]
 fn sum_devs(devs: &[(String, u64, u64)]) -> (u64, u64) {
     devs.iter()
         .fold((0, 0), |(read, written), (_, a, b)| (read + a, written + b))
@@ -412,6 +392,24 @@ mod tests {
                     wlan0: 1000 2 0 0 0 0 0 0 3000 3 0 0 0 0 0 0\n\
                     eth0: 10 1 0 0 0 0 0 0 20 1 0 0 0 0 0 0";
         assert_eq!(sum_devs(&parse_net_devs(text)), (1010, 3020));
+    }
+
+    #[test]
+    fn a_device_leaving_or_a_failed_read_makes_no_false_rate() {
+        let prev = vec![
+            ("eth0".to_string(), 1000, 1000),
+            ("usb0".to_string(), 5000, 5000),
+        ];
+        // usb0 unplugged: eth0's own traffic still counts
+        let now = vec![("eth0".to_string(), 1100, 1200)];
+        assert_eq!(sum_rates(&dev_rates(&now, &prev, 1.)), (100., 200.));
+        // a read that failed last beat: no device has a delta yet
+        let after_failure = dev_rates(&now, &[], 1.);
+        assert_eq!(sum_rates(&after_failure), (0., 0.));
+        // a field that isn't a number skips the line, not the field
+        let text =
+            "eth0: 10 x 0 0 0 0 0 0 20 1 0 0 0 0 0 0\nwlan0: 1 2 0 0 0 0 0 0 3 4 0 0 0 0 0 0";
+        assert_eq!(parse_net_devs(text), vec![("wlan0".to_string(), 1, 3)]);
     }
 
     #[test]

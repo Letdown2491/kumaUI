@@ -2100,7 +2100,9 @@ pub fn set_mic_volume(percent: u8) -> anyhow::Result<()> {
 /// The MSG CLI path: read current brightness and step it, clamped.
 pub fn change_brightness(percent_delta: i32) -> anyhow::Result<()> {
     let current = read_brightness().context("no backlight found")?;
-    let new = (current.percent as i32 + percent_delta).clamp(0, 100) as u8;
+    let new = (current.percent as i32)
+        .saturating_add(percent_delta)
+        .clamp(0, 100) as u8;
     set_brightness(new)
 }
 
@@ -3054,9 +3056,9 @@ mod tests {
         // each stream, and a second Streams block under Video that
         // must not leak in
         let text = [
-            "PipeWire 'pipewire-0' [1.6.9, martin@motherbox, cookie:3081952736]",
+            "PipeWire 'pipewire-0' [1.6.9, user@host, cookie:3081952736]",
             " └─ Clients:",
-            "        33. WirePlumber [1.6.9, martin@motherbox]",
+            "        33. WirePlumber [1.6.9, user@host]",
             "Audio",
             " ├─ Devices:",
             " │      42. Radeon HD Audio Controller [alsa]",
@@ -3156,7 +3158,7 @@ mod tests {
                       /dev/sda1 /var btrfs rw\n\
                       /dev/sda2 /var/home ext4 rw\n";
         assert_eq!(
-            mount_fstype_of(mounts, "/var/home/martin").as_deref(),
+            mount_fstype_of(mounts, "/var/home/user").as_deref(),
             Some("ext4")
         );
         assert_eq!(mount_fstype_of(mounts, "/var").as_deref(), Some("btrfs"));

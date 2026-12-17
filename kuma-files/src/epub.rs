@@ -22,7 +22,7 @@ pub(crate) struct BookMeta {
 /// None when the container or the manifest is unreadable, so the
 /// caller falls back to the plain card.
 pub(crate) fn read_epub_meta(path: &Path) -> Option<BookMeta> {
-    let file = std::fs::File::open(path).ok()?;
+    let (file, _) = kuma_platform::files::open_regular(path).ok()?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).ok()?;
     let opf_path = open_opf(&mut zip)?;
     let opf_raw = read_entry(&mut zip, &opf_path)?;
@@ -42,7 +42,7 @@ pub(crate) fn read_epub_meta(path: &Path) -> Option<BookMeta> {
 /// against the OPF's own directory. None when unreadable or when the
 /// spine is empty; either way paging stays dormant.
 pub(crate) fn read_spine(path: &Path) -> Option<Vec<String>> {
-    let file = std::fs::File::open(path).ok()?;
+    let (file, _) = kuma_platform::files::open_regular(path).ok()?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).ok()?;
     let opf_path = open_opf(&mut zip)?;
     let opf_raw = read_entry(&mut zip, &opf_path)?;
@@ -73,7 +73,7 @@ pub(crate) fn read_spine(path: &Path) -> Option<Vec<String>> {
 pub(crate) fn read_chapter(path: &Path, chapter: usize) -> Option<Vec<ChapterBlock>> {
     let spine = read_spine(path)?;
     let href = spine.get(chapter.checked_sub(1)?)?;
-    let file = std::fs::File::open(path).ok()?;
+    let (file, _) = kuma_platform::files::open_regular(path).ok()?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(file)).ok()?;
     let bytes = read_entry(&mut zip, href)?;
     Some(chapter_blocks(&bytes))

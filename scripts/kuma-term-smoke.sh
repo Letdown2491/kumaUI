@@ -65,9 +65,13 @@ else
 	}
 fi
 
-# the engine must have spawned its shell (the pty child lives under us)
-if [ -n "$(find /proc/"$TERM_PID"/task -type d 2>/dev/null)" ]; then
-	pass "engine threads alive after settle"
+# the engine must have spawned its shell: a child process of the terminal
+children=$(awk -v parent="$TERM_PID" '$4 == parent { print $1 }' /proc/[0-9]*/stat 2>/dev/null)
+if [ -n "$children" ]; then
+	pass "the terminal's shell is running"
+else
+	cat /tmp/kuma-term.log
+	fail "the terminal started no shell"
 fi
 
 # a resize storm must not kill it
@@ -89,8 +93,8 @@ fi
 
 # shell-integration bytes: fish emits OSC 133/7 markers and OSC 7 cwd on
 # its own, so a real session feeds these to the parser constantly. The
-# emulator does not consume them; the property under test is that the
-# unknown-OSC stream rides through harmlessly and nothing panics.
+# emulator's tap reads them (prompt marks, the working folder); the
+# property under test is that the stream rides through and nothing panics.
 KUMA_TERM_COMMAND="printf '\033]133;A\033\\\\'; printf '\033]7;file://smokehost/tmp\033\\\\'; echo smoke; printf '\033]133;D;3\033\\\\'; sleep 30" \
 	"$TERM_BIN" >/tmp/kuma-term-bar.log 2>&1 &
 BAR_PID=$!
@@ -108,4 +112,17 @@ if grep -E "panicked at| ERROR " /tmp/kuma-term-bar.log; then
 else
 	pass "OSC fixtures rode clean"
 fi
+# -e (#228): the window closes when its program ends, even though a
+# job it left behind still holds the terminal, and a program that isn't
+# there is an error, not a panic
+code=0
+timeout 15 "$TERM_BIN" -e /bin/sh -c "trap '' HUP; sleep 20 & echo started; sleep 1" >/tmp/kuma-term-e.log 2>&1 || code=$?
+[ "$code" = 0 ] || { cat /tmp/kuma-term-e.log; fail "kuma-term -e did not close when its program ended (exit $code)"; }
+pass "-e closes when its program ends"
+code=0
+timeout 15 "$TERM_BIN" -e /no/such/program >/tmp/kuma-term-missing.log 2>&1 || code=$?
+[ "$code" = 1 ] || { cat /tmp/kuma-term-missing.log; fail "-e with a missing program exited $code, not 1"; }
+grep -q "cannot start /no/such/program" /tmp/kuma-term-missing.log \
+	|| { cat /tmp/kuma-term-missing.log; fail "-e with a missing program did not say why"; }
+pass "-e with a missing program says so"
 echo "SMOKE OK"

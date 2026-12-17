@@ -204,7 +204,7 @@ pub fn hottest_input(chip: &Path) -> Option<f32> {
         let Ok(text) = std::fs::read_to_string(entry.path()) else {
             continue;
         };
-        let Ok(milli) = text.trim().parse::<f32>() else {
+        let Some(milli) = temp_milli(&text) else {
             continue;
         };
         hottest = Some(hottest.map_or(milli, |best: f32| best.max(milli)));
@@ -231,7 +231,14 @@ fn collect_temp_inputs(dir: &Path, into: &mut Vec<(u32, PathBuf)>) {
 /// out. A missing or unparsable file is no reading at all.
 pub fn read_temp_input(path: &Path) -> Option<u32> {
     let text = std::fs::read_to_string(path).ok()?;
-    text.trim().parse::<u32>().ok().map(|milli| milli / 1000)
+    // below zero reads as 0 °C here, where a u32 parse dropped it
+    temp_milli(&text).map(|milli| (milli.max(0.) / 1000.) as u32)
+}
+
+/// One hwmon `temp*_input` reading, in millidegrees: both readers
+/// parse it this one way, negative readings included.
+fn temp_milli(text: &str) -> Option<f32> {
+    text.trim().parse::<i64>().ok().map(|milli| milli as f32)
 }
 
 // --------------------------------------------------------------- disk
@@ -295,15 +302,18 @@ pub fn statvfs_free_bytes(mount: &Path) -> Option<u64> {
 /// than total blocks (btrfs profiles do under some raids) is clamped
 /// to zero used, it does not wrap into an astronomic number.
 pub fn parse_statvfs(frsize: u64, blocks: u64, bfree: u64, bavail: u64) -> Option<DiskUsage> {
-    let total_mib = blocks * frsize / (1024 * 1024);
-    let used_mib = blocks.saturating_sub(bfree) * frsize / (1024 * 1024);
-    let user_avail_mib = bavail * frsize / (1024 * 1024);
-    let denominator = used_mib + user_avail_mib;
+    // saturating: a FUSE file system can report block counts whose
+    // product wraps a u64
+    let mib = |count: u64| count.saturating_mul(frsize) / (1024 * 1024);
+    let total_mib = mib(blocks);
+    let used_mib = mib(blocks.saturating_sub(bfree));
+    let user_avail_mib = mib(bavail);
+    let denominator = used_mib.saturating_add(user_avail_mib);
     if denominator == 0 {
         return None;
     }
     Some(DiskUsage {
-        percent: ((used_mib * 100) / denominator) as u8,
+        percent: (used_mib as u128 * 100 / denominator as u128).min(100) as u8,
         used_mib,
         total_mib,
         user_avail_mib,
@@ -399,5 +409,9 @@ mod tests {
         let disk = parse_statvfs(4096, 1_000, 2_000, 1_500).unwrap();
         assert_eq!(disk.used_mib, 0);
         assert_eq!(disk.percent, 0);
+        // a FUSE file system's huge counts don't wrap
+        let disk = parse_statvfs(1 << 20, u64::MAX, 0, u64::MAX).unwrap();
+        assert!(disk.total_mib > 0 && disk.percent <= 100);
+        assert_eq!(temp_milli("-5000\n"), Some(-5000.));
     }
 }

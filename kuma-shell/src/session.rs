@@ -689,7 +689,7 @@ pub fn log_out() -> Result<()> {
 
 /// Which layout to switch to: the neutral spelling both adapters
 /// translate. Next and Prev step the configured order; Index is the
-/// 0-based position in it.
+/// position in it, counting from 0 (the CLI's numbers count from 1).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LayoutTarget {
     Next,
@@ -697,13 +697,19 @@ pub enum LayoutTarget {
     Index(u8),
 }
 
-/// The MSG CLI's layout argument: `next`, `prev`, or a 0-based index.
-/// `layout 2` is the third configured layout.
+/// The MSG CLI's layout argument: `next`, `previous` (or the older
+/// `prev`), or a number counting from 1, like workspaces: `layout 2`
+/// is the second configured layout. Before 1.0 it counted from 0
+/// (#222).
 pub fn parse_layout_target(argument: &str) -> Option<LayoutTarget> {
     match argument {
         "next" => Some(LayoutTarget::Next),
-        "prev" => Some(LayoutTarget::Prev),
-        other => other.parse::<u8>().ok().map(LayoutTarget::Index),
+        "previous" | "prev" => Some(LayoutTarget::Prev),
+        other => other
+            .parse::<u8>()
+            .ok()
+            .and_then(|number| number.checked_sub(1))
+            .map(LayoutTarget::Index),
     }
 }
 
@@ -900,8 +906,13 @@ mod tests {
     #[test]
     fn the_layout_argument_parses_three_ways() {
         assert_eq!(parse_layout_target("next"), Some(LayoutTarget::Next));
+        assert_eq!(parse_layout_target("previous"), Some(LayoutTarget::Prev));
         assert_eq!(parse_layout_target("prev"), Some(LayoutTarget::Prev));
-        assert_eq!(parse_layout_target("2"), Some(LayoutTarget::Index(2)));
+        // counting from 1: the second layout is index 1, and there
+        // is no layout 0
+        assert_eq!(parse_layout_target("2"), Some(LayoutTarget::Index(1)));
+        assert_eq!(parse_layout_target("1"), Some(LayoutTarget::Index(0)));
+        assert_eq!(parse_layout_target("0"), None);
         // a garbage argument is not a target, and neither is a
         // negative: the indices are unsigned
         assert_eq!(parse_layout_target("sideways"), None);

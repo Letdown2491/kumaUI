@@ -114,6 +114,10 @@ impl Sampler {
         // then refreshed-and-dead, which remove_dead_processes
         // prunes; unrefreshed cache entries would linger forever).
         let live = live_user_pids(self.uid);
+        // the owner is checked every beat, not only for new pids: a
+        // process that became another user's (sudo, passwd) leaves the
+        // table rather than staying listed under the user's apps
+        let owned: std::collections::HashSet<u32> = live.iter().map(|pid| pid.as_u32()).collect();
         let mut update: Vec<Pid> = self.system.processes().keys().copied().collect();
         let seen: std::collections::HashSet<u32> = update.iter().map(|pid| pid.as_u32()).collect();
         update.extend(live.into_iter().filter(|pid| !seen.contains(&pid.as_u32())));
@@ -124,6 +128,7 @@ impl Sampler {
             .system
             .processes()
             .values()
+            .filter(|p| owned.contains(&p.pid().as_u32()))
             .map(|p| RawRow {
                 pid: p.pid().as_u32(),
                 parent: p.parent().map(|p| p.as_u32()),
