@@ -407,10 +407,16 @@ impl TerminalView {
             cell_width: cell_w as u16,
             cell_height: cell_h as u16,
         };
+        let what = match &command {
+            Some(argv) => argv[0].clone(),
+            None => "the shell".to_string(),
+        };
         let tab =
             Self::start_session(&theme, 1, window_size, cx, command, None).unwrap_or_else(|err| {
-                // without a shell there is no terminal
-                panic!("kuma-term: cannot spawn the shell: {err}")
+                // without a shell there is no terminal: say why and stop,
+                // as `kuma-term -e` with a program that isn't there must
+                eprintln!("kuma-term: cannot start {what}: {err}");
+                std::process::exit(1)
             });
 
         // the wallpaper republishes the shell palette; swap the chrome

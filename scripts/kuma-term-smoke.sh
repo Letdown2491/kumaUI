@@ -108,4 +108,17 @@ if grep -E "panicked at| ERROR " /tmp/kuma-term-bar.log; then
 else
 	pass "OSC fixtures rode clean"
 fi
+# -e (#228): the window closes when its program ends, even though a
+# job it left behind still holds the terminal, and a program that isn't
+# there is an error, not a panic
+code=0
+timeout 15 "$TERM_BIN" -e /bin/sh -c "trap '' HUP; sleep 20 & echo started; sleep 1" >/tmp/kuma-term-e.log 2>&1 || code=$?
+[ "$code" = 0 ] || { cat /tmp/kuma-term-e.log; fail "kuma-term -e did not close when its program ended (exit $code)"; }
+pass "-e closes when its program ends"
+code=0
+timeout 15 "$TERM_BIN" -e /no/such/program >/tmp/kuma-term-missing.log 2>&1 || code=$?
+[ "$code" = 1 ] || { cat /tmp/kuma-term-missing.log; fail "-e with a missing program exited $code, not 1"; }
+grep -q "cannot start /no/such/program" /tmp/kuma-term-missing.log \
+	|| { cat /tmp/kuma-term-missing.log; fail "-e with a missing program did not say why"; }
+pass "-e with a missing program says so"
 echo "SMOKE OK"

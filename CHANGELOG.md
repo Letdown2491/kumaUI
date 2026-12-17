@@ -23,6 +23,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 ### Fixed
 
 - Lock before suspend now makes the computer wait until the lock screen is up before it sleeps, at most 3 seconds, so waking it never shows the desktop for a moment.
+- Higuma: a tab closes when its shell exits, even when a program started from it in the background still has the terminal open, and `kuma-term -e` closes when its program ends.
+- Higuma: closing a tab hangs up its terminal, so programs still reading from it stop, and the tab's memory is freed.
+- Higuma asks before closing while a program started with `-e` runs, and while a pipeline whose first program already ended is still going.
+- Higuma: `kuma-term -e` with a program that isn't there says so and exits with 1, instead of crashing.
 - Higuma: pasting text with a hidden end-of-paste marker inside another can no longer run the rest of the paste as typed commands.
 - Higuma: dropping a file whose name has a backslash and a quote can no longer run commands in fish.
 - Higuma: titles and folders a program reports are cleaned of control characters and cut to length everywhere they show, not only in the window title.

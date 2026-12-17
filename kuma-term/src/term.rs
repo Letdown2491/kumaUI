@@ -516,8 +516,26 @@ fn scroll_display_to(term: &mut Term<UiProxy>, offset: usize) {
 /// The PTY master out of alacritty's Pty: the pump owns reading, input
 /// writes own the same fd through a clone. The child handle stays inside
 /// the Pty (its Drop sends SIGHUP and reaps), which the Engine keeps.
-fn pty_take_master(pty: &mut tty::Pty) -> std::fs::File {
-    pty.file().try_clone().expect("clone the PTY master")
+fn pty_take_master(pty: &mut tty::Pty) -> io::Result<std::fs::File> {
+    pty.file().try_clone()
+}
+
+/// How long the pump keeps reading after the child exits: its last
+/// output lands, then the tab closes even if a program it started (a
+/// disowned `firefox &`) still holds the terminal open.
+const EXIT_DRAIN: std::time::Duration = std::time::Duration::from_millis(200);
+
+/// A pidfd for the child: readable once it exits, without reaping it
+/// (the Pty's drop reaps). None on a kernel without pidfd_open, where
+/// the tab closes only once the terminal itself ends, as before.
+fn child_pidfd(pid: u32) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    if fd < 0 {
+        log::info!("no pidfd for the child: {}", io::Error::last_os_error());
+        return None;
+    }
+    Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
 }
 
 /// One tap event, processed with the grid parser advanced exactly to
@@ -557,12 +575,17 @@ fn handle_osc(term: &mut Term<UiProxy>, proxy: &UiProxy, event: OscEvent) {
 /// On Linux a PTY master read after child exit returns EIO once the
 /// kernel buffer drains, which is the drain-on-exit behavior alacritty's
 /// loop implemented: final output lands, then the Exit event closes the
-/// window.
+/// window. The child's pidfd ends the tab too, after [`EXIT_DRAIN`], when
+/// something else still holds the terminal. The stop pipe ends the pump
+/// without an Exit: its write end lives in the Engine, so dropping the
+/// Engine closes the pump's copy of the master.
 fn pump_thread(
     mut master: std::fs::File,
     term: Arc<FairMutex<Term<UiProxy>>>,
     proxy: UiProxy,
     kitty: Arc<crate::kitty::Modes>,
+    stop: std::io::PipeReader,
+    mut child: Option<std::os::fd::OwnedFd>,
 ) {
     // alacritty leaves the master nonblocking for its poller; the pump
     // wants blocking reads: zero idle CPU, the child's exit surfaces as
@@ -585,7 +608,55 @@ fn pump_thread(
     // the sequence's exact grid boundary (see handle_osc)
     let mut osc = OscTap::default();
     let mut buf = [0u8; 8192];
+    let mut child_gone: Option<std::time::Instant> = None;
     loop {
+        let mut fds = [
+            libc::pollfd {
+                fd: master.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: stop.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            libc::pollfd {
+                fd: child.as_ref().map_or(-1, |fd| fd.as_raw_fd()),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+        ];
+        let timeout = match child_gone {
+            Some(at) => EXIT_DRAIN.saturating_sub(at.elapsed()).as_millis() as i32,
+            None => -1,
+        };
+        let ready = unsafe { libc::poll(fds.as_mut_ptr(), fds.len() as libc::nfds_t, timeout) };
+        if ready < 0 {
+            let err = io::Error::last_os_error();
+            if err.kind() == io::ErrorKind::Interrupted {
+                continue;
+            }
+            log::warn!("pty poll failed: {err}");
+            proxy.forward(UiEvent::Exit);
+            return;
+        }
+        if fds[1].revents != 0 {
+            // the Engine is gone: so is the tab
+            return;
+        }
+        if ready == 0 || child_gone.is_some_and(|at| at.elapsed() >= EXIT_DRAIN) {
+            // the child exited and its last output is in
+            proxy.forward(UiEvent::Exit);
+            return;
+        }
+        if fds[2].revents != 0 {
+            child_gone = Some(std::time::Instant::now());
+            child = None;
+        }
+        if fds[0].revents == 0 {
+            continue;
+        }
         match master.read(&mut buf) {
             Ok(0) => {
                 // EOF: child gone, buffer drained
@@ -612,10 +683,10 @@ fn pump_thread(
                 // the grid took the bytes
                 drop(locked);
                 if tap.feed(bytes, &kitty) {
+                    // through the writer like every reply: a write here
+                    // blocks the pump when the program stops reading
                     let reply = format!("\x1b[?{}u", kitty.active());
-                    if let Err(err) = master.write_all(reply.as_bytes()) {
-                        log::warn!("keyboard mode reply failed: {err}");
-                    }
+                    proxy.forward(UiEvent::PtyWrite(reply.into_bytes()));
                 }
                 proxy.forward(UiEvent::Wakeup);
             }
@@ -738,6 +809,11 @@ pub struct Engine {
     /// mutates it as the program's CSI-u sequences arrive, the input
     /// encoder reads the active flags before every keystroke.
     kitty: Arc<crate::kitty::Modes>,
+    /// The pump's stop: dropping it (with the Engine) ends the pump,
+    /// which closes its copy of the master.
+    _stop: std::io::PipeWriter,
+    /// Started with `-e`: the child is the program, not a shell.
+    runs_program: bool,
 }
 
 /// One viewport row's cached decode: the hash of everything the line's
@@ -769,6 +845,9 @@ impl Engine {
         // the login shell so the headless smoke and visual tests can
         // drive exact content (the hook is env, so it persists into
         // child processes: exactly why `-e` never rides it)
+        // a program run with `-e` is the child itself: closing asks
+        // while it lives
+        let runs_program = command.is_some();
         let argv = command.or_else(|| {
             std::env::var("KUMA_TERM_COMMAND")
                 .ok()
@@ -810,16 +889,24 @@ impl Engine {
         // the pump thread only, so no lock is held while bytes decode.
         let pump_proxy = proxy.clone();
         let pump_term = term.clone();
-        let master = pty_take_master(&mut pty);
-        let pump_master = master
-            .try_clone()
-            .expect("clone the PTY master for the pump");
+        let master = pty_take_master(&mut pty)?;
+        let pump_master = master.try_clone()?;
         let kitty = Arc::new(crate::kitty::Modes::default());
         let pump_kitty = kitty.clone();
+        let (stop_reader, stop) = std::io::pipe()?;
+        let child = child_pidfd(pty.child().id());
         thread::Builder::new()
             .name("kuma-term-pty".into())
-            .spawn(move || pump_thread(pump_master, pump_term, pump_proxy, pump_kitty))
-            .expect("spawn the PTY pump");
+            .spawn(move || {
+                pump_thread(
+                    pump_master,
+                    pump_term,
+                    pump_proxy,
+                    pump_kitty,
+                    stop_reader,
+                    child,
+                )
+            })?;
 
         // The writer thread. The pump cleared O_NONBLOCK on the shared
         // open file description, so a pty write blocks until the child
@@ -827,9 +914,7 @@ impl Engine {
         // paste into a stopped program. The writer takes the blocking
         // write; the UI thread only queues.
         let (write_tx, write_rx) = std::sync::mpsc::sync_channel::<Vec<u8>>(64);
-        let writer_master = master
-            .try_clone()
-            .expect("clone the PTY master for the writer");
+        let writer_master = master.try_clone()?;
         thread::Builder::new()
             .name("kuma-term-write".into())
             .spawn(move || {
@@ -838,8 +923,7 @@ impl Engine {
                         log::warn!("pty write failed: {err}");
                     }
                 }
-            })
-            .expect("spawn the pty writer");
+            })?;
 
         Ok(Self {
             term,
@@ -851,6 +935,8 @@ impl Engine {
             selection_mode: None,
             line_cache: Vec::new(),
             kitty,
+            _stop: stop,
+            runs_program,
         })
     }
 
@@ -1291,18 +1377,42 @@ fn hash_color(hasher: &mut FxHasher, color: Color) {
 
 /// The program in front of the shell, by name (#204): the terminal's
 /// foreground process group, when it is not the shell's own. None at a
-/// prompt, or when the name cannot be read (the program just ended).
+/// prompt. A group whose first process already ended (`printf x | vim -`)
+/// is named by another member, or as "A program": something still runs.
+/// Under `-e` (`runs_program`) the child is the program, so it counts
+/// while it lives.
 pub fn running_program(
     shell: i32,
     foreground: i32,
+    runs_program: bool,
     name_of: impl Fn(i32) -> Option<String>,
+    member_of: impl Fn(i32) -> Option<i32>,
 ) -> Option<String> {
-    if foreground <= 0 || foreground == shell {
+    if foreground <= 0 || (foreground == shell && !runs_program) {
         return None;
     }
-    let name = name_of(foreground)?;
-    let name = name.trim();
-    (!name.is_empty()).then(|| name.to_string())
+    let named = |pid: i32| {
+        name_of(pid)
+            .map(|name| name.trim().to_string())
+            .filter(|name| !name.is_empty())
+    };
+    named(foreground)
+        .or_else(|| member_of(foreground).and_then(named))
+        .or_else(|| Some("A program".to_string()))
+}
+
+/// A live process in the group `pgid`, from `/proc/*/stat` (field 5).
+fn group_member(pgid: i32) -> Option<i32> {
+    std::fs::read_dir("/proc")
+        .ok()?
+        .flatten()
+        .find_map(|entry| {
+            let pid: i32 = entry.file_name().to_str()?.parse().ok()?;
+            let stat = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+            // the name in parentheses can hold spaces: count from its end
+            let fields: Vec<&str> = stat.get(stat.rfind(')')? + 2..)?.split(' ').collect();
+            (fields.get(2)?.parse::<i32>().ok()? == pgid).then_some(pid)
+        })
 }
 
 impl Engine {
@@ -1312,9 +1422,13 @@ impl Engine {
         let shell = self.pty.as_ref()?.child().id() as i32;
         use std::os::fd::AsRawFd;
         let foreground = unsafe { libc::tcgetpgrp(self.master.as_raw_fd()) };
-        running_program(shell, foreground, |pid| {
-            std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()
-        })
+        running_program(
+            shell,
+            foreground,
+            self.runs_program,
+            |pid| std::fs::read_to_string(format!("/proc/{pid}/comm")).ok(),
+            group_member,
+        )
     }
 }
 
@@ -1326,11 +1440,23 @@ impl Drop for Engine {
         // UI thread on a tab close: every tab frozen, no repaint, no
         // input, until the child exits. A throwaway reaper thread
         // takes the blocking wait instead.
+        // Every copy of the master has to close for the kernel to hang
+        // up the session: the pump's goes with the stop pipe (this
+        // Engine's `_stop`), the writer's when its queue's sender drops,
+        // and the Pty's own is swapped for /dev/null before its drop
+        // waits for the child. Without that, a program that ignores
+        // SIGHUP keeps the tab's terminal, and the pump, alive.
         if let Some(pty) = self.pty.take() {
-            std::thread::Builder::new()
+            use std::os::fd::AsRawFd;
+            if let Ok(null) = std::fs::File::open("/dev/null") {
+                unsafe { libc::dup2(null.as_raw_fd(), pty.file().as_raw_fd()) };
+            }
+            let reaper = std::thread::Builder::new()
                 .name("kuma-term-reaper".into())
-                .spawn(move || drop(pty))
-                .expect("spawn the pty reaper");
+                .spawn(move || drop(pty));
+            if let Err(err) = reaper {
+                log::warn!("no thread to reap the shell: {err}");
+            }
         }
     }
 }
@@ -1535,13 +1661,34 @@ mod tests {
             30 => Some("  ".to_string()),
             _ => None,
         };
+        let members = |pgid: i32| (pgid == 40).then_some(20);
+        let none = |_: i32| None;
         // at the prompt the shell's own group is in front
-        assert_eq!(running_program(10, 10, names), None);
-        assert_eq!(running_program(10, 20, names), Some("vim".to_string()));
-        // a group that already ended, an empty name, a failed read
-        assert_eq!(running_program(10, 40, names), None);
-        assert_eq!(running_program(10, 30, names), None);
-        assert_eq!(running_program(10, -1, names), None);
+        assert_eq!(running_program(10, 10, false, names, none), None);
+        assert_eq!(
+            running_program(10, 20, false, names, none),
+            Some("vim".to_string())
+        );
+        assert_eq!(running_program(10, -1, false, names, none), None);
+        // a pipeline whose first process ended: another member names it
+        assert_eq!(
+            running_program(10, 40, false, names, members),
+            Some("vim".to_string())
+        );
+        // a name that can't be read still means something runs
+        assert_eq!(
+            running_program(10, 30, false, names, none),
+            Some("A program".to_string())
+        );
+        assert_eq!(
+            running_program(10, 50, false, names, none),
+            Some("A program".to_string())
+        );
+        // under -e the child is the program
+        assert_eq!(
+            running_program(20, 20, true, names, none),
+            Some("vim".to_string())
+        );
     }
     use futures::StreamExt;
 
@@ -2141,6 +2288,101 @@ mod tests {
         assert_eq!(term.grid().display_offset(), max);
         scroll_display_to(&mut term, 2);
         assert_eq!(term.grid().display_offset(), 2);
+    }
+    /// Waits for the tab's Exit, polling so a broken pump fails the
+    /// test instead of hanging it.
+    fn exits_within(
+        rx: &mut futures::channel::mpsc::UnboundedReceiver<UiEvent>,
+        limit: std::time::Duration,
+    ) -> bool {
+        let deadline = std::time::Instant::now() + limit;
+        while std::time::Instant::now() < deadline {
+            match rx.try_recv() {
+                Ok(UiEvent::Exit) => return true,
+                Ok(_) => {}
+                Err(_) => std::thread::sleep(std::time::Duration::from_millis(20)),
+            }
+        }
+        false
+    }
+
+    fn sh(script: &str) -> Option<Vec<String>> {
+        Some(vec!["/bin/sh".into(), "-c".into(), script.into()])
+    }
+
+    const SMALL: WindowSize = WindowSize {
+        num_cols: 20,
+        num_lines: 5,
+        cell_width: 10,
+        cell_height: 20,
+    };
+
+    #[test]
+    fn the_tab_closes_when_its_shell_exits_though_a_child_keeps_the_terminal() {
+        if std::env::var("KUMA_TERM_SKIP_PTY_TEST").is_ok() {
+            return;
+        }
+        let _env = crate::PTY_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let (tx, mut rx) = futures::channel::mpsc::unbounded::<UiEvent>();
+        // the background sleep keeps the terminal open after sh exits,
+        // like `firefox & disown; exit`. sh -c has no job control, so
+        // the sleep shares sh's group, which the kernel sends SIGHUP
+        // when sh exits; ignoring it stands in for the separate group
+        // an interactive shell gives a job
+        let engine = Engine::new(
+            SMALL,
+            crate::theme::Theme::builtin(),
+            tx,
+            sh("trap '' HUP; sleep 5 & exit 0"),
+            None,
+        )
+        .expect("engine with a live pty");
+        assert!(
+            exits_within(&mut rx, std::time::Duration::from_secs(3)),
+            "the tab stayed open after its shell exited"
+        );
+        drop(engine);
+    }
+
+    #[test]
+    fn a_closed_tab_hangs_up_its_terminal() {
+        if std::env::var("KUMA_TERM_SKIP_PTY_TEST").is_ok() {
+            return;
+        }
+        let _env = crate::PTY_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
+        let dir = std::env::temp_dir().join(format!("kuma-term-hangup-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let ready = dir.join("ready");
+        let gone = dir.join("gone");
+        // ignoring SIGHUP, the only way out is the terminal ending: cat
+        // reads until the last copy of the master closes
+        let script = format!(
+            "trap '' HUP; touch '{}'; cat >/dev/null; touch '{}'",
+            ready.display(),
+            gone.display()
+        );
+        let (tx, _rx) = futures::channel::mpsc::unbounded::<UiEvent>();
+        let engine = Engine::new(SMALL, crate::theme::Theme::builtin(), tx, sh(&script), None)
+            .expect("engine with a live pty");
+        let waited = |path: &std::path::Path| {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
+                if path.exists() {
+                    return true;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            false
+        };
+        assert!(waited(&ready), "the shell never started");
+        drop(engine);
+        assert!(waited(&gone), "closing the tab left its terminal open");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A real PTY end to end: a child writes bytes, the pump parses them
