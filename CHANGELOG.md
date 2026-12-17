@@ -22,6 +22,7 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ### Fixed
 
+- Lock before suspend now makes the computer wait until the lock screen is up before it sleeps, at most 3 seconds, so waking it never shows the desktop for a moment.
 - Higuma: pasting text with a hidden end-of-paste marker inside another can no longer run the rest of the paste as typed commands.
 - Higuma: dropping a file whose name has a backslash and a quote can no longer run commands in fish.
 - Higuma: titles and folders a program reports are cleaned of control characters and cut to length everywhere they show, not only in the window title.
