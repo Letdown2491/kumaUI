@@ -21,6 +21,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - Higuma only starts new tabs in a folder a shell reported if the report names this computer, so a remote shell over ssh can't choose where a local tab opens.
 
 ### Fixed
+- kumaUI no longer reads the same app folders twice on kumaOS, where `XDG_DATA_DIRS` already names the Flatpak folders, and ignores a relative `XDG_DATA_HOME` or `XDG_RUNTIME_DIR` as the spec asks.
+- Koguma and Kamuy run without the single-instance socket when there is no `XDG_RUNTIME_DIR`, instead of making one in `/tmp` that another account could take first.
+- The shell and the apps find the running niri (or sway) by the socket that answers, not a crashed session's leftover.
+- A disk on a FUSE file system that reports huge sizes no longer shows a wrong use, and a CPU temperature below zero is read the same way everywhere.
 - Kamuy: the SIGKILL after a SIGTERM reaches only the process that was asked to close, even if its number has been reused since, and clicking another row drops the armed card. The card now says the process "has not closed yet".
 - Kamuy: a change made just before closing the window is saved.
 - Kamuy: unplugging a network or disk device no longer shows zero traffic for a second, and a failed read can no longer show a huge spike.

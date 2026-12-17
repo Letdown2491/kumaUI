@@ -233,8 +233,8 @@ pub fn parse(line: &str) -> Option<Request> {
 /// and its reply line must not grow without bound.
 fn transmit(request: &Request) -> anyhow::Result<String> {
     use std::io::{BufRead, BufReader, Read, Write};
-    let runtime_dir = std::env::var("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
-    let path = std::path::PathBuf::from(runtime_dir).join("kuma-shell.sock");
+    let runtime_dir = kuma_platform::xdg::runtime_dir().context("XDG_RUNTIME_DIR is not set")?;
+    let path = runtime_dir.join("kuma-shell.sock");
     let stream = std::os::unix::net::UnixStream::connect(&path)
         .with_context(|| format!("is kuma-shell running? (connect to {path:?} failed)"))?;
     let _ = stream.set_read_timeout(Some(REQUEST_READ_TIMEOUT));
@@ -327,14 +327,14 @@ fn read_request_line(
 /// The channel hands the request to the GUI main loop, which owns the
 /// entities; the accept thread never touches state.
 pub fn spawn_listener(txs: smol::channel::Sender<Request>) {
-    let Some(runtime_dir) = std::env::var("XDG_RUNTIME_DIR").ok() else {
+    let Some(runtime_dir) = kuma_platform::xdg::runtime_dir() else {
         return;
     };
     std::thread::spawn(move || {
         use std::io::Write;
         use std::os::unix::fs::PermissionsExt;
 
-        let path = std::path::PathBuf::from(runtime_dir).join("kuma-shell.sock");
+        let path = runtime_dir.join("kuma-shell.sock");
         let _ = std::fs::remove_file(&path);
         let Ok(listener) = std::os::unix::net::UnixListener::bind(&path) else {
             log::error!("failed to bind IPC socket at {path:?}");

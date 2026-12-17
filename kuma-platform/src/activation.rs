@@ -11,17 +11,16 @@ use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
-/// The activation socket's path, keyed by app id: the session runtime
-/// dir when the session names one, a uid-suffixed tmp file otherwise.
-fn socket_path_in(runtime: Option<std::ffi::OsString>, app_id: &str) -> PathBuf {
-    match runtime {
-        Some(runtime) => PathBuf::from(runtime).join(format!("{app_id}.sock")),
-        None => PathBuf::from(format!("/tmp/{app_id}-{}.sock", unsafe { libc::getuid() })),
-    }
+/// The activation socket's path, keyed by app id, in the session's
+/// runtime dir. There is no fallback: a socket in /tmp could be bound
+/// first by another account, which would then be handed this app's
+/// requests, so without a runtime dir there is no single instance.
+fn socket_path_in(runtime: Option<PathBuf>, app_id: &str) -> Option<PathBuf> {
+    Some(runtime?.join(format!("{app_id}.sock")))
 }
 
-pub fn socket_path(app_id: &str) -> PathBuf {
-    socket_path_in(std::env::var_os("XDG_RUNTIME_DIR"), app_id)
+pub fn socket_path(app_id: &str) -> Option<PathBuf> {
+    socket_path_in(crate::xdg::runtime_dir(), app_id)
 }
 
 /// Either we own the single-instance socket or another instance
@@ -34,11 +33,14 @@ pub fn socket_path(app_id: &str) -> PathBuf {
 fn become_single_instance_in(
     app_id: &str,
     request: &[u8],
-    runtime: Option<std::ffi::OsString>,
+    runtime: Option<PathBuf>,
 ) -> Option<std::os::unix::net::UnixListener> {
     use std::os::fd::AsRawFd as _;
     use std::os::unix::fs::OpenOptionsExt as _;
-    let path = socket_path_in(runtime, app_id);
+    let Some(path) = socket_path_in(runtime, app_id) else {
+        log::warn!("single instance: no XDG_RUNTIME_DIR, so {app_id} runs on its own");
+        return None;
+    };
     let lock_path = path.with_extension("lock");
     let lock = std::fs::OpenOptions::new()
         .create(true)
@@ -109,7 +111,7 @@ pub fn become_single_instance(
     app_id: &str,
     request: &[u8],
 ) -> Option<std::os::unix::net::UnixListener> {
-    become_single_instance_in(app_id, request, std::env::var_os("XDG_RUNTIME_DIR"))
+    become_single_instance_in(app_id, request, crate::xdg::runtime_dir())
 }
 
 /// Accept loop on a plain thread (blocking is fine there), forwarded
@@ -170,30 +172,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_socket_lives_in_the_runtime_dir_or_a_uid_tmp_file() {
+    fn the_socket_lives_in_the_runtime_dir_and_nowhere_else() {
         let named = socket_path_in(Some("/run/user/1000".into()), "kuma-test");
-        assert_eq!(named, PathBuf::from("/run/user/1000/kuma-test.sock"));
-
-        let fallback = socket_path_in(None, "kuma-test");
-        assert_eq!(
-            fallback,
-            PathBuf::from(format!("/tmp/kuma-test-{}.sock", unsafe { libc::getuid() }))
-        );
+        assert_eq!(named, Some(PathBuf::from("/run/user/1000/kuma-test.sock")));
+        assert_eq!(socket_path_in(None, "kuma-test"), None);
+        assert!(become_single_instance_in("kuma-test-none", b"", None).is_none());
     }
 
     #[test]
     fn a_stale_socket_is_removed_and_rebound() {
         let runtime = std::env::temp_dir();
         let app_id = "kuma-test-stale";
-        let path = socket_path_in(Some(runtime.clone().into_os_string()), app_id);
+        let path = socket_path_in(Some(runtime.clone()), app_id).unwrap();
         let _ = std::fs::remove_file(&path);
 
         // a listener that existed and died leaves the file behind: a
         // crashed instance's signature
         drop(std::os::unix::net::UnixListener::bind(&path).expect("stale bind"));
 
-        let listener = become_single_instance_in(app_id, b"", Some(runtime.into_os_string()))
-            .expect("stale socket recovers");
+        let listener =
+            become_single_instance_in(app_id, b"", Some(runtime)).expect("stale socket recovers");
         assert!(listener.local_addr().is_ok());
         // the rebound socket is live: a second bind cannot take it
         assert!(std::os::unix::net::UnixListener::bind(&path).is_err());

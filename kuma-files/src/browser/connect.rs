@@ -310,8 +310,8 @@ pub(super) fn poll_outcome(
 
 /// Is this path inside the session's gvfs-FUSE root?
 pub(super) fn is_gvfs_path(path: &std::path::Path) -> bool {
-    std::env::var_os("XDG_RUNTIME_DIR")
-        .map(|runtime| PathBuf::from(runtime).join("gvfs"))
+    kuma_platform::xdg::runtime_dir()
+        .map(|runtime| runtime.join("gvfs"))
         .is_some_and(|gvfs| path.starts_with(&gvfs))
 }
 
@@ -429,10 +429,9 @@ pub(super) fn ensure_gvfs_fuse() {
     if gvfs_fuse_bin().is_none() {
         return;
     }
-    let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+    let Some(runtime) = kuma_platform::xdg::runtime_dir() else {
         return;
     };
-    let runtime = PathBuf::from(runtime);
     let gvfs = runtime.join("gvfs");
     use std::os::unix::fs::MetadataExt;
     if let (Ok(parent), Ok(mount)) = (fs::metadata(&runtime), fs::metadata(&gvfs))
@@ -781,13 +780,13 @@ impl Browser {
             dialog.fields[FIELD_PORT].text(),
             dialog.fields[FIELD_SHARE].text(),
         );
-        let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        let Some(runtime) = kuma_platform::xdg::runtime_dir() else {
             dialog.status = "no session runtime dir".into();
             self.connect = Some(dialog);
             cx.notify();
             return;
         };
-        let gvfs_dir = PathBuf::from(runtime).join("gvfs");
+        let gvfs_dir = runtime.join("gvfs");
         // the FUSE bridge must be up before the mount lands, or the
         // pump's directory diff cannot see the new entry
         ensure_gvfs_fuse();

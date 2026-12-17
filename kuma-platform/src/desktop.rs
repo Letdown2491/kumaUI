@@ -198,28 +198,33 @@ pub fn parse_entry(text: &str, desktop: Option<&str>) -> Option<Entry> {
 /// the data dirs, the flatpak exports. The union of the copies (the
 /// shell's list missed XDG_DATA_HOME, kuma-files' missed flatpak).
 pub fn application_dirs() -> Vec<PathBuf> {
+    application_dirs_from(
+        crate::xdg::data_home(),
+        std::env::var("XDG_DATA_DIRS").ok().as_deref(),
+        std::env::var_os("HOME").map(PathBuf::from),
+    )
+}
+
+/// The rule behind `application_dirs`, given the variables, so a test
+/// can hand it the ones kumaOS sets.
+fn application_dirs_from(
+    data_home: Option<PathBuf>,
+    data_dirs: Option<&str>,
+    home: Option<PathBuf>,
+) -> Vec<PathBuf> {
     let mut dirs: Vec<PathBuf> = Vec::new();
-    let data_home = std::env::var("XDG_DATA_HOME")
-        .ok()
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| {
-            std::env::var("HOME")
-                .ok()
-                .map(|home| PathBuf::from(home).join(".local/share"))
-        });
     if let Some(dir) = data_home {
         dirs.push(dir.join("applications"));
     }
-    let data_dirs = std::env::var("XDG_DATA_DIRS")
-        .ok()
+    let data_dirs = data_dirs
         .filter(|value| !value.is_empty())
-        .unwrap_or_else(|| "/usr/local/share:/usr/share".to_string());
-    for dir in data_dirs.split(':').filter(|dir| !dir.is_empty()) {
+        .unwrap_or("/usr/local/share:/usr/share");
+    // relative entries are errors in the spec, and ignored
+    for dir in data_dirs.split(':').filter(|dir| dir.starts_with('/')) {
         dirs.push(PathBuf::from(dir).join("applications"));
     }
-    if let Ok(home) = std::env::var("HOME") {
-        dirs.push(PathBuf::from(home).join(".local/share/flatpak/exports/share/applications"));
+    if let Some(home) = home {
+        dirs.push(home.join(".local/share/flatpak/exports/share/applications"));
     }
     dirs.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
     // XDG_DATA_DIRS often names the flatpak exports already
@@ -694,21 +699,22 @@ mod tests {
 
     #[test]
     fn application_dirs_are_deduped_and_user_first() {
-        // no env mutation in tests (Rust 2024 makes it unsafe); the
-        // shape check is all we can pin down portably: every dir ends
-        // in applications, and none repeats
-        let dirs = application_dirs();
-        assert!(!dirs.is_empty());
-        let mut names: Vec<_> = dirs.iter().map(|d| d.display().to_string()).collect();
-        names.sort();
-        names.dedup();
-        assert_eq!(names.len(), dirs.len(), "dirs repeat: {dirs:?}");
-        for dir in &dirs {
-            assert!(
-                dir.ends_with("applications"),
-                "{} is not an applications dir",
-                dir.display()
-            );
-        }
+        // the variables as kumaOS sets them: XDG_DATA_DIRS names both
+        // flatpak export dirs first
+        let dirs = application_dirs_from(
+            Some(PathBuf::from("/home/user/.local/share")),
+            Some(
+                "/home/user/.local/share/flatpak/exports/share:/var/lib/flatpak/exports/share:/usr/local/share:/usr/share:relative",
+            ),
+            Some(PathBuf::from("/home/user")),
+        );
+        let expect = [
+            "/home/user/.local/share/applications",
+            "/home/user/.local/share/flatpak/exports/share/applications",
+            "/var/lib/flatpak/exports/share/applications",
+            "/usr/local/share/applications",
+            "/usr/share/applications",
+        ];
+        assert_eq!(dirs, expect.map(PathBuf::from));
     }
 }

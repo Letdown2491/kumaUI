@@ -382,7 +382,7 @@ impl MonitorView {
         // across launches. A missing or unreadable file is a first
         // launch, not an error; a malformed line dies quietly so a
         // future key cannot break an older reader.
-        let state_path = Self::state_path();
+        let state_path = Some(Self::state_path());
         let text = state_path
             .as_deref()
             .and_then(kuma_platform::config::read)
@@ -665,7 +665,7 @@ impl MonitorView {
     /// in the same dialect so a reader meets one convention. The
     /// location is the platform's (config::state_file). Not a settings
     /// system, just the knobs you set once and expect to keep.
-    fn state_path() -> Option<PathBuf> {
+    fn state_path() -> PathBuf {
         kuma_platform::config::state_file("kuma-monitor")
     }
 

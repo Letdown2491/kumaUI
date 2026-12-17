@@ -16,8 +16,8 @@ use std::path::PathBuf;
 
 /// Where an app's state file lives: the config dir (the spec's
 /// fallback chain) under the app's name, then `state`.
-pub fn state_file(app: &str) -> Option<PathBuf> {
-    Some(crate::xdg::config_dir().join(app).join("state"))
+pub fn state_file(app: &str) -> PathBuf {
+    crate::xdg::config_dir().join(app).join("state")
 }
 
 /// Read a state file's text. A byte that isn't UTF-8 (a hand edit in

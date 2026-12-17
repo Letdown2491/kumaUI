@@ -35,19 +35,14 @@ impl Browser {
     /// View state across restarts: one tiny key=value file under
     /// ~/.config. Not a settings system, just the knobs you set once
     /// and expect to keep.
-    pub(super) fn state_path() -> Option<PathBuf> {
+    pub(super) fn state_path() -> PathBuf {
         kuma_platform::config::state_file("kuma-files")
     }
 
     pub(super) fn load_state(&mut self, cli_dir: Option<&Path>) {
-        // no state file (or no config dir): the CLI dir, if any, is
-        // still the whole session, so do not drop it on the floor
-        let Some(path) = Self::state_path() else {
-            if let Some(dir) = cli_dir {
-                self.tab_mut().source = Source::Dir(dir.to_path_buf());
-            }
-            return;
-        };
+        // no state file: the CLI dir, if any, is still the whole
+        // session, so do not drop it on the floor
+        let path = Self::state_path();
         let Some(text) = kuma_platform::config::read(&path) else {
             if let Some(dir) = cli_dir {
                 self.tab_mut().source = Source::Dir(dir.to_path_buf());
@@ -174,9 +169,7 @@ impl Browser {
     }
 
     pub(super) fn save_state_now(&mut self) {
-        let Some(path) = Self::state_path() else {
-            return;
-        };
+        let path = Self::state_path();
         if let Some(dir) = path.parent()
             && let Err(err) = fs::create_dir_all(dir)
         {

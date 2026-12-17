@@ -2064,10 +2064,10 @@ impl Settings {
     /// atomically so a reader never sees a half file. Absent or
     /// unreadable on either side is fine; the built-ins backstop.
     pub fn publish_palette(&self) {
-        let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") else {
+        let Some(runtime) = kuma_platform::xdg::runtime_dir() else {
             return;
         };
-        let dir = PathBuf::from(runtime).join("kuma-shell");
+        let dir = runtime.join("kuma-shell");
         if let Err(err) = std::fs::create_dir_all(&dir) {
             log::error!("palette dir: {err}");
             return;

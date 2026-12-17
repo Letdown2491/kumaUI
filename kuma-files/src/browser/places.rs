@@ -227,8 +227,8 @@ impl Browser {
                 mounts.sort_by_key(|a| a.name.to_lowercase());
                 places.extend(mounts);
             };
-        if let Some(runtime) = std::env::var_os("XDG_RUNTIME_DIR") {
-            let mut gvfs = PathBuf::from(&runtime);
+        if let Some(runtime) = kuma_platform::xdg::runtime_dir() {
+            let mut gvfs = runtime;
             gvfs.push("gvfs");
             mount_root(gvfs, gvfs_mount_kind, &mut places);
         }

@@ -597,12 +597,10 @@ fn never_asks() -> Result<std::ffi::OsString, String> {
     static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     let dir = DIR
         .get_or_init(|| {
-            let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-                .filter(|dir| !dir.is_empty())
-                .ok_or_else(|| {
-                    "XDG_RUNTIME_DIR is not set, so kuma could not be checked safely".to_string()
-                })?;
-            let dir = PathBuf::from(runtime).join("kuma-shell").join("never-asks");
+            let runtime = kuma_platform::xdg::runtime_dir().ok_or_else(|| {
+                "XDG_RUNTIME_DIR is not set, so kuma could not be checked safely".to_string()
+            })?;
+            let dir = runtime.join("kuma-shell").join("never-asks");
             write_stand_in(&dir, SUDO)
                 .map_err(|err| format!("could not prepare the check: {err}"))?;
             Ok(dir)
