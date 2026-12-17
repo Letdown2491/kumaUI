@@ -72,11 +72,11 @@ impl SnapLab {
     pub(crate) fn new(name: &str) -> Self {
         let base =
             std::env::temp_dir().join(format!("koguma-snap-ux-{name}-{}", std::process::id()));
-        let live = base.join("home/martin/Documents");
+        let live = base.join("home/user/Documents");
         let store_doc = base
             .join(".snapshots")
             .join(Self::ID)
-            .join("home/martin/Documents");
+            .join("home/user/Documents");
         fs::create_dir_all(&live).unwrap();
         fs::create_dir_all(&store_doc).unwrap();
         fs::write(store_doc.join("notes.txt"), "snapshot version").unwrap();

@@ -49,11 +49,14 @@ const PAM_SERVICES: [&str; 3] = ["kuma-lock", "swaylock", "vlock"];
 /// arrive as secret questions and ignore their answers) get an empty
 /// string instead, so the typed password never rides into a prompt
 /// nobody reads. Anything PAM wants asked interactively (a re-prompt)
-/// is refused; a second secret factor is not carried.
+/// is refused; a second secret question gets an empty answer
+/// (`fingerprint::takes_password`).
 struct PasswordConversation {
     /// The typed password as PAM wants it: scrubbed when the
     /// conversation drops, not left in freed heap (see Drop).
     password: CString,
+    /// Whether the password has been given in this exchange.
+    answered: bool,
 }
 
 impl pam_client2::ConversationHandler for PasswordConversation {
@@ -62,12 +65,13 @@ impl pam_client2::ConversationHandler for PasswordConversation {
     }
 
     fn prompt_echo_off(&mut self, prompt: &CStr) -> Result<CString, pam_client2::ErrorCode> {
-        if fingerprint::finger_prompt(&prompt.to_string_lossy()) {
-            // pam_fprintd's status prompt: the answer is ignored, so
-            // nothing of the password goes along
-            return Ok(CString::default());
+        // pam_fprintd's status prompt ignores its answer, and a second
+        // secret has none: neither gets the password
+        if fingerprint::takes_password(&prompt.to_string_lossy(), false, &mut self.answered) {
+            Ok(self.password.clone())
+        } else {
+            Ok(CString::default())
         }
-        Ok(self.password.clone())
     }
 
     fn text_info(&mut self, msg: &CStr) {
@@ -90,7 +94,7 @@ impl Drop for PasswordConversation {
 
 /// Where Linux-PAM looks for a service. The first file found is the one
 /// it uses.
-const PAM_DIRS: [&str; 2] = ["/etc/pam.d", "/usr/lib/pam.d"];
+pub(crate) const PAM_DIRS: [&str; 2] = ["/etc/pam.d", "/usr/lib/pam.d"];
 
 /// Whether the <service> file PAM would use is usable. A missing file is skipped (the
 /// `other` policy rejects, see authenticate), and so is an existing file
@@ -242,6 +246,7 @@ fn authenticate_chain(user: &str, password: &str) -> Result<(), AuthError> {
         let conversation = PasswordConversation {
             password: CString::new(password.as_bytes())
                 .map_err(|_| AuthError::Systemic("the password holds a NUL byte".into()))?,
+            answered: false,
         };
         match pam_client2::Context::new(service, Some(user), conversation) {
             Ok(mut context) => {
@@ -728,9 +733,7 @@ impl LockState {
         if self.busy || self.password.is_empty() {
             return;
         }
-        let user = std::env::var("USER")
-            .or_else(|_| std::env::var("LOGNAME"))
-            .unwrap_or_default();
+        let user = fingerprint::current_user();
         if user.is_empty() {
             self.message = Some(AuthNote::Failure("There is no user to unlock for.".into()));
             cx.notify();
@@ -1425,6 +1428,7 @@ mod tests {
         // status prompt, and the answer the module ignores is empty
         let mut conversation = PasswordConversation {
             password: CString::new("hunter2").unwrap(),
+            answered: false,
         };
         use pam_client2::ConversationHandler;
         let finger = conversation
@@ -1434,6 +1438,11 @@ mod tests {
         // a real secret prompt still gets the password
         let secret = conversation.prompt_echo_off(c"Password: ").unwrap();
         assert_eq!(secret.to_string_lossy(), "hunter2");
+        // a second secret (a one-time code) is not sent the password
+        let code = conversation
+            .prompt_echo_off(c"Verification code: ")
+            .unwrap();
+        assert_eq!(code.to_string_lossy(), "");
         // and the echo-on refusal stands (a re-prompt is refused, not
         // answered)
         assert!(conversation.prompt_echo_on(c"login: ").is_err());

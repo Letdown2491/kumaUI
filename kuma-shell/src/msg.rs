@@ -247,9 +247,16 @@ fn transmit(request: &Request) -> anyhow::Result<String> {
     Ok(reply_line)
 }
 
-/// Send one request and print the reply.
+/// Send one request and print the reply. A refusal is an error, so
+/// the CLI exits non-zero: a newer CLI than the running shell, or a
+/// script checking that its command landed, must be able to tell.
 pub fn send(request: &Request) -> anyhow::Result<()> {
-    print!("{}", transmit(request)?);
+    let line = transmit(request)?;
+    print!("{line}");
+    anyhow::ensure!(
+        !refused(&line),
+        "the running shell does not know this request"
+    );
     Ok(())
 }
 
@@ -271,28 +278,49 @@ fn refused(line: &str) -> bool {
     line.trim() == reply(false).trim()
 }
 
-/// How long the listener waits for one peer's request line. The accept
-/// loop is single-threaded, so a peer that connects and sends nothing
-/// must cost a bounded wait, not the socket forever: every real client
-/// (the CLI, a keybind's spawn) writes within microseconds of connect,
-/// so the window is short. The socket is created owner-only; the 0700
-/// runtime dir is the usual guard, this is the enforced one.
+/// How long the listener waits for one peer's whole request line, all
+/// reads together. The accept loop is single-threaded, so a peer that
+/// connects and sends nothing, or a byte now and then, must cost a
+/// bounded wait, not the socket forever: every real client (the CLI, a
+/// keybind's spawn) writes within microseconds of connect, so the
+/// window is short. The socket is made owner-only just after it is
+/// bound; the 0700 runtime dir guards the moment in between.
 const REQUEST_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_millis(500);
 /// How many bytes one request line may grow to. A peer that floods
 /// bytes without a newline hits this ceiling instead of growing the
 /// String without bound.
 const MAX_REQUEST_LINE: u64 = 64 * 1024;
 
-/// One capped, timed read of a request line.
+/// One capped read of a request line, with one deadline for all of it.
 fn read_request_line(
     stream: &std::os::unix::net::UnixStream,
     line: &mut String,
     timeout: std::time::Duration,
 ) -> std::io::Result<()> {
-    use std::io::{BufRead, BufReader, Read};
-    let _ = stream.set_read_timeout(Some(timeout));
-    let mut reader = BufReader::new(stream).take(MAX_REQUEST_LINE);
-    reader.read_line(line).map(|_| ())
+    use std::io::Read;
+    let deadline = std::time::Instant::now() + timeout;
+    let mut bytes: Vec<u8> = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut reader = stream;
+    while (bytes.len() as u64) < MAX_REQUEST_LINE && !bytes.contains(&b'\n') {
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        stream.set_read_timeout(Some(left))?;
+        let room = (MAX_REQUEST_LINE as usize - bytes.len()).min(chunk.len());
+        match reader.read(&mut chunk[..room]) {
+            Ok(0) => break,
+            Ok(n) => bytes.extend_from_slice(&chunk[..n]),
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err),
+        }
+    }
+    if let Some(end) = bytes.iter().position(|&b| b == b'\n') {
+        bytes.truncate(end + 1);
+    }
+    line.push_str(&String::from_utf8_lossy(&bytes));
+    Ok(())
 }
 
 /// The server half: one thread, accept loop, parse, reply, forward.
@@ -354,6 +382,29 @@ mod tests {
         let started = std::time::Instant::now();
         assert!(read_request_line(&mine, &mut line, std::time::Duration::from_millis(50)).is_err());
         assert!(started.elapsed() < std::time::Duration::from_secs(1));
+    }
+
+    #[test]
+    fn a_trickling_peer_is_held_to_one_deadline() {
+        let (mine, peers) = std::os::unix::net::UnixStream::pair().unwrap();
+        let trickle = std::thread::spawn(move || {
+            use std::io::Write;
+            for _ in 0..20 {
+                if (&peers).write_all(b"x").is_err() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+        });
+        let mut line = String::new();
+        let started = std::time::Instant::now();
+        // each byte lands well inside 100 ms, but the whole line doesn't
+        assert!(
+            read_request_line(&mine, &mut line, std::time::Duration::from_millis(100)).is_err()
+        );
+        assert!(started.elapsed() < std::time::Duration::from_millis(400));
+        drop(mine);
+        trickle.join().unwrap();
     }
 
     #[test]

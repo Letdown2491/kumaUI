@@ -5,6 +5,40 @@
 //! clears, or drops (#197).
 
 use gpui::{App, Div, Keystroke, SharedString, div, prelude::*, px, rgb};
+use zeroize::Zeroize;
+
+/// Room a field starts with, so typing a password seldom grows it.
+const FIELD_ROOM: usize = 256;
+
+/// Add to a field without leaving a copy behind: growing a `String`
+/// frees its old buffer as it was, and the lock, polkit and greeter
+/// fields hold passwords, so a grow copies by hand and scrubs the old.
+fn push(text: &mut String, typed: &str) {
+    if text.capacity() - text.len() >= typed.len() {
+        text.push_str(typed);
+        return;
+    }
+    let mut grown = String::with_capacity(
+        (text.len() + typed.len())
+            .max(FIELD_ROOM)
+            .next_power_of_two(),
+    );
+    grown.push_str(text);
+    grown.push_str(typed);
+    text.zeroize();
+    *text = grown;
+}
+
+/// Drop the last character, scrubbing its bytes.
+fn pop(text: &mut String) {
+    let Some(last) = text.chars().next_back() else {
+        return;
+    };
+    let mut kept = String::with_capacity(text.capacity());
+    kept.push_str(&text[..text.len() - last.len_utf8()]);
+    text.zeroize();
+    *text = kept;
+}
 
 /// Apply a key to `text`: typing, Backspace, paste (Ctrl+V), clear
 /// (Ctrl+U), and select all (Ctrl+A). `selected` says whether all of
@@ -13,8 +47,12 @@ use gpui::{App, Div, Keystroke, SharedString, div, prelude::*, px, rgb};
 /// than Ctrl+A itself. False for any other key, such as Enter, which
 /// is the field's own business.
 pub fn edit(text: &mut String, selected: &mut bool, keystroke: &Keystroke, cx: &App) -> bool {
-    let paste =
-        |text: &mut String| crate::paste::pasted_text(cx).map(|pasted| text.push_str(&pasted));
+    let paste = |text: &mut String| {
+        crate::paste::pasted_text(cx).map(|mut pasted| {
+            push(text, &pasted);
+            pasted.zeroize();
+        })
+    };
     apply(text, selected, keystroke, paste)
 }
 
@@ -34,20 +72,21 @@ fn apply(
             true
         }
         "backspace" | "delete" if all => {
-            text.clear();
+            text.zeroize();
             true
         }
         "backspace" => {
-            text.pop();
+            pop(text);
             true
         }
         "v" if shortcut => {
             let mut pasted = String::new();
             if paste(&mut pasted).is_some() {
                 if all {
-                    text.clear();
+                    text.zeroize();
                 }
-                text.push_str(&pasted);
+                push(text, &pasted);
+                pasted.zeroize();
             } else {
                 // nothing to paste: the selection stays
                 *selected = all;
@@ -55,15 +94,15 @@ fn apply(
             true
         }
         "u" if shortcut => {
-            text.clear();
+            text.zeroize();
             true
         }
         _ => match typed(keystroke) {
             Some(typed) => {
                 if all {
-                    text.clear();
+                    text.zeroize();
                 }
-                text.push_str(typed);
+                push(text, typed);
                 true
             }
             None => false,
@@ -112,9 +151,9 @@ pub fn ime_edit(
         }
         kuma_platform::ime::ImeEdit::Commit(typed) => {
             if std::mem::take(selected) {
-                text.clear();
+                text.zeroize();
             }
-            text.push_str(&typed);
+            push(text, &typed);
             true
         }
     }
@@ -136,6 +175,22 @@ fn typed(keystroke: &Keystroke) -> Option<&str> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scrubbing_edits_keep_the_text_right() {
+        let mut text = String::new();
+        for _ in 0..300 {
+            push(&mut text, "é");
+        }
+        assert_eq!(text.chars().count(), 300);
+        assert!(text.capacity() >= FIELD_ROOM);
+        pop(&mut text);
+        assert_eq!(text.chars().count(), 299);
+        assert!(text.chars().all(|ch| ch == 'é'));
+        let mut empty = String::new();
+        pop(&mut empty);
+        assert!(empty.is_empty());
+    }
 
     /// A field drawn the way the shell's are: typing by `edit`, with the
     /// input method's handler registered while it paints (#210).

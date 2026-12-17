@@ -165,8 +165,10 @@ impl NostrState {
     /// lands on Pair.
     pub fn offer(&mut self, uri: String, cx: &mut Context<Self>) {
         self.offered_uri = Some(uri);
-        // Open or act, the panel says a person is here.
-        self.touch();
+        // no keep-alive here: a web page can send links again and
+        // again with nobody there, and the shell may be locked. The
+        // panel opening, or acting on the offer, is what says a person
+        // is here, and both touch.
         cx.notify();
     }
 

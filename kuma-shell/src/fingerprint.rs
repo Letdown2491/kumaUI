@@ -128,6 +128,20 @@ pub fn finger_prompt(text: &str) -> bool {
     lower.contains("finger") || lower.contains("timed out")
 }
 
+/// The one rule the lock, the greeter and the admin prompt answer PAM
+/// by: the first secret question that isn't a finger prompt gets the
+/// typed password, and nothing else does. A second secret question (a
+/// one-time code after the password) gets an empty answer and fails
+/// honestly, rather than being sent the password. `answered` carries
+/// what this exchange has given so far.
+pub fn takes_password(prompt: &str, echo: bool, answered: &mut bool) -> bool {
+    if echo || *answered || finger_prompt(prompt) {
+        return false;
+    }
+    *answered = true;
+    true
+}
+
 /// Whether the reader is only waiting for a first touch. The surfaces
 /// have their own words for that.
 pub fn waiting(text: &str) -> bool {
@@ -275,7 +289,7 @@ mod tests {
         assert!(finger_prompt("Verification timed out"));
         // real secret prompts: never classified, whatever they say
         assert!(!finger_prompt("Password: "));
-        assert!(!finger_prompt("martin's password"));
+        assert!(!finger_prompt("user's password"));
         // and the empty-password danger case: a prompt that *mentions*
         // a password stays a secret prompt
         assert!(!finger_prompt("Enter your password to unlock"));

@@ -207,8 +207,13 @@ pub fn login(
                     });
                 }
                 let answer = match auth_message_type {
-                    AuthMessageType::Secret if !finger => {
-                        password_sent = true;
+                    AuthMessageType::Secret
+                        if crate::fingerprint::takes_password(
+                            &auth_message,
+                            false,
+                            &mut password_sent,
+                        ) =>
+                    {
                         Some(password)
                     }
                     AuthMessageType::Info | AuthMessageType::Error => None,
@@ -343,7 +348,7 @@ mod tests {
 
         let outcome = login(
             &mut client,
-            "martin",
+            "user",
             "hunter2",
             &["niri-session"],
             &drop_channel(),
@@ -353,7 +358,7 @@ mod tests {
 
         let create = fake.sent(0);
         assert_eq!(create["type"], "create_session");
-        assert_eq!(create["username"], "martin");
+        assert_eq!(create["username"], "user");
 
         let answer = fake.sent(1);
         assert_eq!(answer["type"], "post_auth_message_response");
@@ -374,7 +379,7 @@ mod tests {
 
         let outcome = login(
             &mut client,
-            "martin",
+            "user",
             "nope",
             &["niri-session"],
             &drop_channel(),
@@ -403,14 +408,7 @@ mod tests {
         let (mut client, fake) = FakeGreetd::spawn(&script);
         let (note_tx, note_rx) = smol::channel::unbounded::<String>();
 
-        let outcome = login(
-            &mut client,
-            "martin",
-            "hunter2",
-            &["niri-session"],
-            &note_tx,
-        )
-        .unwrap();
+        let outcome = login(&mut client, "user", "hunter2", &["niri-session"], &note_tx).unwrap();
         assert_eq!(outcome, LoginOutcome::Started);
 
         let requests: Vec<serde_json::Value> = (0..4).map(|i| fake.sent(i)).collect();
@@ -433,7 +431,7 @@ mod tests {
         let note_for = |script: &[serde_json::Value], password: &str| {
             let (mut client, _fake) = FakeGreetd::spawn(script);
             let (note_tx, note_rx) = smol::channel::unbounded::<String>();
-            login(&mut client, "martin", password, &["niri-session"], &note_tx).unwrap();
+            login(&mut client, "user", password, &["niri-session"], &note_tx).unwrap();
             note_rx.try_recv().unwrap()
         };
         let success = serde_json::json!({ "type": "success" });
@@ -467,7 +465,7 @@ mod tests {
         ];
         let (mut client, fake) = FakeGreetd::spawn(&script);
         let (note_tx, note_rx) = smol::channel::unbounded::<String>();
-        let outcome = login(&mut client, "martin", "", &["niri-session"], &note_tx).unwrap();
+        let outcome = login(&mut client, "user", "", &["niri-session"], &note_tx).unwrap();
         assert_eq!(outcome, LoginOutcome::Started);
         let requests: Vec<serde_json::Value> = (0..4).map(|i| fake.sent(i)).collect();
         assert_eq!(requests[1]["response"], "");
@@ -481,14 +479,7 @@ mod tests {
         ];
         let (mut client, fake) = FakeGreetd::spawn(&script);
         let (note_tx, note_rx) = smol::channel::unbounded::<String>();
-        login(
-            &mut client,
-            "martin",
-            "hunter2",
-            &["niri-session"],
-            &note_tx,
-        )
-        .unwrap();
+        login(&mut client, "user", "hunter2", &["niri-session"], &note_tx).unwrap();
         let requests: Vec<serde_json::Value> = (0..3).map(|i| fake.sent(i)).collect();
         assert_eq!(requests[1]["response"], "hunter2");
         assert!(note_rx.try_recv().is_err());
@@ -512,7 +503,7 @@ mod tests {
 
         let outcome = login(
             &mut client,
-            "martin",
+            "user",
             "hunter2",
             &["niri-session"],
             &drop_channel(),
@@ -521,7 +512,7 @@ mod tests {
         assert_eq!(outcome, LoginOutcome::Started);
 
         let create = fake.sent(0);
-        assert_eq!(create["username"], "martin");
+        assert_eq!(create["username"], "user");
         let ack = fake.sent(1);
         assert_eq!(ack["type"], "post_auth_message_response");
         assert_eq!(ack["response"], serde_json::Value::Null);
@@ -542,7 +533,7 @@ mod tests {
 
         let outcome = login(
             &mut client,
-            "martin",
+            "user",
             "hunter2",
             &["niri-session"],
             &drop_channel(),
@@ -572,7 +563,7 @@ mod tests {
 
         let outcome = login(
             &mut client,
-            "martin",
+            "user",
             "hunter2",
             &["niri-session"],
             &drop_channel(),
@@ -581,7 +572,7 @@ mod tests {
         assert!(matches!(outcome, LoginOutcome::AuthFailed(_)));
         // the password went to the question, the error statement got
         // an acknowledgement with no password in it
-        assert_eq!(fake.sent(0)["username"], "martin");
+        assert_eq!(fake.sent(0)["username"], "user");
         assert_eq!(fake.sent(1)["response"], "hunter2");
         assert_eq!(fake.sent(2)["response"], serde_json::Value::Null);
     }

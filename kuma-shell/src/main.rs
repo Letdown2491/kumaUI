@@ -484,17 +484,12 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
             }
         },
         // optional step: `msg brightness-up 10` (default 5, also when
-        // the step is not a number)
-        "brightness-up" => {
-            Cli::Brightness(iter.next().and_then(|step| step.parse().ok()).unwrap_or(5))
-        }
-        "brightness-down" => {
-            let step: i32 = iter.next().and_then(|step| step.parse().ok()).unwrap_or(5);
-            Cli::Brightness(step.saturating_neg())
-        }
-        "workspace" => match iter.next().and_then(|n| n.parse().ok()) {
-            Some(number) => Cli::Workspace(number),
-            None => return Err("usage: kuma-shell msg workspace <number, counting from 1>".into()),
+        // the step is not a number), at most the whole range
+        "brightness-up" => Cli::Brightness(brightness_step(iter.next())),
+        "brightness-down" => Cli::Brightness(-brightness_step(iter.next())),
+        "workspace" => match iter.next().and_then(|n| n.parse::<u32>().ok()) {
+            Some(number @ 1..=255) => Cli::Workspace(number),
+            _ => return Err("usage: kuma-shell msg workspace <number, counting from 1>".into()),
         },
         // the keyboard layout: `msg layout next|previous|<number>`,
         // counting from 1 like workspaces
@@ -511,6 +506,15 @@ fn parse_cli(args: &[String]) -> Result<Cli, String> {
         other => return Err(format!("kuma-shell: unknown command {other:?}\n{USAGE}")),
     };
     Ok(command)
+}
+
+/// A brightness step from the command line: 5 when absent or not a
+/// number, and never past 100 either way, so a huge step can't wrap.
+fn brightness_step(argument: Option<&str>) -> i32 {
+    argument
+        .and_then(|step| step.parse::<i32>().ok())
+        .unwrap_or(5)
+        .clamp(-100, 100)
 }
 
 fn run_cli(args: &[String]) -> i32 {
@@ -636,15 +640,76 @@ mod tests {
         block.lines().filter(|line| !line.is_empty()).collect()
     }
 
+    /// What each promised command means. A promise is kept by meaning,
+    /// not by parsing: `layout 1` once meant the second layout.
+    fn promised_meaning(line: &str) -> Option<Cli> {
+        use kuma_shell::msg::VolumeCmd;
+        use kuma_shell::session::LayoutTarget;
+        use kuma_shell::settings_view::Page;
+        use kuma_shell::switcher::Step;
+        Some(match line {
+            "kuma-shell msg launcher" => Cli::Launcher,
+            "kuma-shell msg quick-settings" => Cli::QuickSettings,
+            "kuma-shell msg keep-awake" => Cli::KeepAwake,
+            "kuma-shell msg settings" => Cli::Settings(None),
+            "kuma-shell msg settings bar" => Cli::Settings(Some(Page::Bar)),
+            "kuma-shell msg settings widgets" => Cli::Settings(Some(Page::Widgets)),
+            "kuma-shell msg settings dock" => Cli::Settings(Some(Page::Dock)),
+            "kuma-shell msg settings displays" => Cli::Settings(Some(Page::Displays)),
+            "kuma-shell msg settings idle" => Cli::Settings(Some(Page::Idle)),
+            "kuma-shell msg settings wallpapers" => Cli::Settings(Some(Page::Backgrounds)),
+            "kuma-shell msg settings about" => Cli::Settings(Some(Page::About)),
+            "kuma-shell msg updates" => Cli::Updates,
+            "kuma-shell msg nostr" => Cli::NostrPanel,
+            "kuma-shell msg nostr nostrconnect://example" => {
+                Cli::Nostr("nostrconnect://example".into())
+            }
+            "kuma-shell msg notifications" => Cli::NotificationsPanel,
+            "kuma-shell msg do-not-disturb" => Cli::DoNotDisturb,
+            "kuma-shell msg notify Title The message" => Cli::Notify {
+                title: Some("Title".into()),
+                body: "The message".into(),
+            },
+            "kuma-shell msg notify The-message-alone" => Cli::Notify {
+                title: None,
+                body: "The-message-alone".into(),
+            },
+            "kuma-shell msg switcher" | "kuma-shell msg switcher next" => Cli::Switcher(Step::Next),
+            "kuma-shell msg switcher previous" => Cli::Switcher(Step::Back),
+            "kuma-shell msg switcher windows" => Cli::Switcher(Step::Windows),
+            "kuma-shell msg volume-up" => Cli::Volume(VolumeCmd::Up),
+            "kuma-shell msg volume-down" => Cli::Volume(VolumeCmd::Down),
+            "kuma-shell msg volume-mute" => Cli::Volume(VolumeCmd::Mute),
+            "kuma-shell msg mic-mute" => Cli::MicMute,
+            "kuma-shell msg brightness-up" => Cli::Brightness(5),
+            "kuma-shell msg brightness-up 10" => Cli::Brightness(10),
+            "kuma-shell msg brightness-down" => Cli::Brightness(-5),
+            "kuma-shell msg brightness-down 10" => Cli::Brightness(-10),
+            "kuma-shell msg media play-pause" => Cli::Media(MediaAct::PlayPause),
+            "kuma-shell msg media stop" => Cli::Media(MediaAct::Stop),
+            "kuma-shell msg media next" => Cli::Media(MediaAct::Next),
+            "kuma-shell msg media previous" => Cli::Media(MediaAct::Previous),
+            "kuma-shell msg workspace 1" => Cli::Workspace(1),
+            "kuma-shell msg layout next" => Cli::Layout(LayoutTarget::Next),
+            "kuma-shell msg layout previous" => Cli::Layout(LayoutTarget::Prev),
+            // counting from 1: the first layout, index 0
+            "kuma-shell msg layout 1" => Cli::Layout(LayoutTarget::Index(0)),
+            "kuma-shell --version" => Cli::Version,
+            _ => return None,
+        })
+    }
+
     #[test]
-    fn every_promised_command_parses() {
+    fn every_promised_command_means_what_it_meant() {
         let commands = promised_commands();
         assert!(commands.len() > 20, "the list is all there");
         for line in commands {
             let args = line
                 .strip_prefix("kuma-shell ")
                 .unwrap_or_else(|| panic!("{line:?} starts with kuma-shell"));
-            assert!(parse(args).is_ok(), "{line:?} must keep working");
+            let meaning = promised_meaning(line)
+                .unwrap_or_else(|| panic!("{line:?} is promised: give it its meaning here"));
+            assert_eq!(parse(args), Ok(meaning), "{line:?} must keep its meaning");
         }
     }
 
@@ -701,6 +766,17 @@ mod tests {
         );
         assert!(parse("msg layout 0").is_err());
         assert_eq!(parse("msg workspace 1"), Ok(Cli::Workspace(1)));
+        assert_eq!(parse("msg workspace 255"), Ok(Cli::Workspace(255)));
+        assert!(parse("msg workspace 0").is_err());
+        assert!(parse("msg workspace 256").is_err());
+        assert_eq!(
+            parse("msg brightness-up 2147483647"),
+            Ok(Cli::Brightness(100))
+        );
+        assert_eq!(
+            parse("msg brightness-down -2147483648"),
+            Ok(Cli::Brightness(100))
+        );
     }
 
     #[test]

@@ -648,21 +648,21 @@ mod tests {
     #[test]
     fn bookmarks_parse_custom_names_and_uris() {
         let text = "\
-file:///home/martin/Documents
-file:///home/martin/My%20Projects pen
+file:///home/user/Documents
+file:///home/user/My%20Projects pen
 sftp://remote/share skip-me
 ";
         let marks = parse_bookmarks(text);
         assert_eq!(marks.len(), 2, "non-file lines are kept out");
-        assert_eq!(marks[0].0, PathBuf::from("/home/martin/Documents"));
+        assert_eq!(marks[0].0, PathBuf::from("/home/user/Documents"));
         assert_eq!(marks[0].1, None);
-        assert_eq!(marks[1].0, PathBuf::from("/home/martin/My Projects"));
+        assert_eq!(marks[1].0, PathBuf::from("/home/user/My Projects"));
         assert_eq!(marks[1].1, Some("pen".into()));
     }
 
     #[test]
     fn bookmarks_round_trip_through_the_file_format() {
-        let dir = PathBuf::from("/home/martin/My Projects");
+        let dir = PathBuf::from("/home/user/My Projects");
         let marks: Vec<(PathBuf, Option<String>)> = vec![
             (dir.clone(), Some("projects".to_string())),
             (PathBuf::from("/tmp"), None),

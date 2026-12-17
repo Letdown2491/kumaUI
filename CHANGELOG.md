@@ -21,6 +21,13 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - Higuma only starts new tabs in a folder a shell reported if the report names this computer, so a remote shell over ssh can't choose where a local tab opens.
 
 ### Fixed
+- `kuma-shell msg` exits with an error when the running shell refuses the request, so scripts can tell.
+- `kuma-shell msg workspace` takes 1 to 255 and shows the usage otherwise, and a huge brightness step no longer turns the screen off.
+- The lock screen and the greeter no longer send the password to a second secret question, such as a one-time code. They answer it with nothing, as the admin prompt does, so it fails honestly.
+- Editing a password field no longer leaves copies of it in freed memory.
+- A program sending its request to the shell a byte at a time can no longer hold up keybinds.
+- The weather fetch uses https only, also when it is redirected.
+- A nostrconnect link no longer keeps the signer's vault open while nobody is there.
 
 - Lock before suspend now makes the computer wait until the lock screen is up before it sleeps, at most 3 seconds, so waking it never shows the desktop for a moment.
 - Higuma: a tab closes when its shell exits, even when a program started from it in the background still has the terminal open, and `kuma-term -e` closes when its program ends.
