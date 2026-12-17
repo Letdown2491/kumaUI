@@ -21,6 +21,11 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - Higuma only starts new tabs in a folder a shell reported if the report names this computer, so a remote shell over ssh can't choose where a local tab opens.
 
 ### Fixed
+- Higuma: the clipboard question from a program ignores keys for its first half second and takes only a plain `y`, so a `y` typed for the program can't approve it. It names the tab that asked.
+- Higuma: the hint over a link shows where the link really goes, and Copy path copies a link with control characters in its path as the link, so it can't run anything when pasted.
+- Higuma: pasting with the middle button or the menu waits while a question is up, as dropping files does.
+- Higuma: a config file that includes itself is read once, `color+5` no longer sets color 5, and a color a program set is the one it reads back.
+- Higuma: a folder named with a stray `%`, such as `100%`, is reported and its links open, and an escape sequence cut short with CAN or SUB can no longer turn later output into a notification.
 - Koguma: a second Shift+Delete, or a second Delete in the trash, now acts only on what the first press armed. If the selection moved in between, it arms again instead. Shift+Delete also waits while a copy is running.
 - Koguma: pasting onto a link to a missing file no longer writes through the link, and a rename can no longer replace a file made at that name a moment before.
 - Koguma: a rename with `/` in the name is refused instead of moving the file, and changing only a name's case works on FAT and exFAT drives.

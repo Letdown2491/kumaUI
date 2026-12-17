@@ -127,12 +127,22 @@ mod tests {
 
     #[test]
     fn the_wire_shape_is_the_shells_parse() {
-        // round-trip against kuma-shell's own parser would be a
-        // cross-crate dep; the shape is pinned here instead
-        let payload = payload(Some("title"), "the body");
+        use kuma_shell::msg::{Request, parse};
+        // the line is the shell's own: its parser reads back what was sent
+        let rough = "say \"hi\"\\ on\ntwo lines";
         assert_eq!(
-            payload,
-            "{\"Notify\":{\"title\":\"title\",\"body\":\"the body\"}}"
+            parse(&payload(Some("Build"), rough)),
+            Some(Request::Notify {
+                title: Some("Build".into()),
+                body: rough.into(),
+            })
+        );
+        assert_eq!(
+            parse(&payload(None, "alone")),
+            Some(Request::Notify {
+                title: None,
+                body: "alone".into(),
+            })
         );
     }
 }

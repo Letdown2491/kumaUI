@@ -1,5 +1,5 @@
-//! kuma-term, the terminal spike: alacritty_terminal behind an engine seam,
-//! rendered by gpui. One window, one shell, no tabs, no config yet.
+//! Higuma (kuma-term), kumaOS's terminal: alacritty_terminal behind an
+//! engine seam, rendered by gpui, with tabs, a theme and a config file.
 
 mod encoder;
 mod font;

@@ -65,9 +65,13 @@ else
 	}
 fi
 
-# the engine must have spawned its shell (the pty child lives under us)
-if [ -n "$(find /proc/"$TERM_PID"/task -type d 2>/dev/null)" ]; then
-	pass "engine threads alive after settle"
+# the engine must have spawned its shell: a child process of the terminal
+children=$(awk -v parent="$TERM_PID" '$4 == parent { print $1 }' /proc/[0-9]*/stat 2>/dev/null)
+if [ -n "$children" ]; then
+	pass "the terminal's shell is running"
+else
+	cat /tmp/kuma-term.log
+	fail "the terminal started no shell"
 fi
 
 # a resize storm must not kill it
@@ -89,8 +93,8 @@ fi
 
 # shell-integration bytes: fish emits OSC 133/7 markers and OSC 7 cwd on
 # its own, so a real session feeds these to the parser constantly. The
-# emulator does not consume them; the property under test is that the
-# unknown-OSC stream rides through harmlessly and nothing panics.
+# emulator's tap reads them (prompt marks, the working folder); the
+# property under test is that the stream rides through and nothing panics.
 KUMA_TERM_COMMAND="printf '\033]133;A\033\\\\'; printf '\033]7;file://smokehost/tmp\033\\\\'; echo smoke; printf '\033]133;D;3\033\\\\'; sleep 30" \
 	"$TERM_BIN" >/tmp/kuma-term-bar.log 2>&1 &
 BAR_PID=$!

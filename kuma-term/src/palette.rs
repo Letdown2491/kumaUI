@@ -114,7 +114,10 @@ pub fn resolve(color: Color, overrides: &Colors, theme: &Theme) -> Rgb8 {
 /// this must never panic even if a future vte does not.
 pub fn resolve_index(index: usize, overrides: &Colors, theme: &Theme) -> Rgb8 {
     if index < 256 {
-        indexed_color(index as u8, theme)
+        // a color a program set (OSC 4) is the one it asks back for
+        overrides[index]
+            .map(rgb_of)
+            .unwrap_or_else(|| indexed_color(index as u8, theme))
     } else {
         match index {
             256 => overrides[NamedColor::Foreground]
@@ -173,6 +176,18 @@ mod tests {
         assert_eq!(
             resolve(Color::Indexed(41), &overrides, &theme),
             indexed_color(41, &theme)
+        );
+    }
+
+    #[test]
+    fn a_color_query_answers_with_the_color_a_program_set() {
+        let theme = Theme::builtin();
+        let mut overrides = Colors::default();
+        overrides[1] = Some(Rgb { r: 9, g: 8, b: 7 });
+        assert_eq!(resolve_index(1, &overrides, &theme), Rgb8(9, 8, 7));
+        assert_eq!(
+            resolve_index(2, &overrides, &theme),
+            indexed_color(2, &theme)
         );
     }
 
