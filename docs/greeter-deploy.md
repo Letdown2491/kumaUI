@@ -81,9 +81,18 @@ You can run a second greetd on VT2 without changing
 `/etc/greetd/config.toml`. Keep your work saved, because signing in starts
 a second desktop beside the one you are using.
 
-1. Copy `greetd-test.toml` and edit the copy. Change the paths and the user
-   to match your system. **It is set up for the developer's laptop, so it
-   will not work as it is.**
+1. Save this as `greetd-test.toml` somewhere of your own, with your user name and the path to your kumaUI checkout in place of the ones in capitals:
+
+   ```toml
+   [terminal]
+   vt = 2
+
+   [default_session]
+   command = "niri -c /PATH/TO/kumaui/greeter-niri.kdl -- sh -c 'RUST_LOG=debug exec /var/usrlocal/bin/kuma-greeter 2>>/tmp/kuma-greeter.log'"
+   user = "YOUR-USER"
+   ```
+
+   Never use `pkill greetd` to stop it, as that also stops the greetd for your own desktop.
 2. Start the test:
 
    ```
