@@ -4,10 +4,12 @@
 # The bump is inferred from the subsections the bullets land under.
 # Before 1.0, any Added or Removed infers a minor bump (at 0.x that is
 # also where breaking changes ride). From 1.0, Removed infers a major
-# bump, since docs/compatibility.md promises nothing is removed before
-# the next major version, and Added infers a minor. Only Changed and
-# Fixed infer a patch. Kind decides, not amount. A change that breaks a
-# promise without removing anything needs --major. The release's own
+# bump if it breaks a promise (docs/compatibility.md promises nothing
+# is removed before the next major version): the script asks, and
+# Enter means yes. Removing something that was never promised, such as
+# an environment variable, counts as Added. Added infers a minor. Only
+# Changed and Fixed infer a patch. Kind decides, not amount. A change
+# that breaks a promise without removing anything needs --major. The release's own
 # version (the vN tag and the changelog heading) is the last tag's,
 # bumped the same way; each app moves on its own. The script asks
 # which apps move, bumps their
@@ -73,7 +75,12 @@ last_tag=$(git tag --list 'v*' --sort=-v:refname | head -1)
 last_release=${last_tag#v}
 last_major=${last_release%%.*}
 if [ "$MAJOR" = 1 ]; then bump="major"
-elif [ "${last_major:-0}" -ge 1 ] && grep -q '^### Removed' <<<"$body"; then bump="major"
+elif [ -z "$ALIGN" ] && [ "${last_major:-0}" -ge 1 ] && grep -q '^### Removed' <<<"$body"; then
+  read -rp "release: does something under Removed break what docs/compatibility.md promises? [Y/n] " answer
+  case "$answer" in
+    [Nn]*) bump="minor" ;;
+    *) bump="major" ;;
+  esac
 elif grep -q '^### \(Added\|Removed\)' <<<"$body"; then bump="minor"
 else bump="patch"
 fi

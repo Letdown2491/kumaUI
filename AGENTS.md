@@ -161,7 +161,7 @@ work earns no bullet). Cut a release when the owner asks for one:
 
     ./scripts/release.sh
 
-The script infers the bump from the subsections. Before 1.0: any Added or Removed is minor, and only Changed and Fixed is patch. From 1.0: Removed is major (docs/compatibility.md promises nothing is removed before 2.0), Added is minor, and only Changed and Fixed is patch. A change that breaks a promise without removing anything needs `--major`. It asks which apps move, bumps their Cargo.tomls, inserts the release heading and the version lines, refreshes the lock, and commits. Then it builds and installs that commit (`--tag` also tags vN). A test in each crate fails when Cargo.toml and the changelog's newest version line disagree, so a version bump without changelog bullets will not go green.
+The script infers the bump from the subsections. Before 1.0: any Added or Removed is minor, and only Changed and Fixed is patch. From 1.0: for a Removed section the script asks whether it breaks what docs/compatibility.md promises (nothing is removed before 2.0). Yes, the default, is major, and no is minor, as for Added. Only Changed and Fixed is patch. A change that breaks a promise without removing anything needs `--major`. It asks which apps move, bumps their Cargo.tomls, inserts the release heading and the version lines, refreshes the lock, and commits. Then it builds and installs that commit (`--tag` also tags vN). A test in each crate fails when Cargo.toml and the changelog's newest version line disagree, so a version bump without changelog bullets will not go green.
 
 The release's own version (vN and the changelog heading) is the newest tag's, bumped the same way. It moves to 2.0 only when a 1.0 promise breaks, so it is not the highest app version.
 
