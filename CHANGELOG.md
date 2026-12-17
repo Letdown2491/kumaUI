@@ -32,6 +32,14 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - Higuma: titles and folders a program reports are cleaned of control characters and cut to length everywhere they show, not only in the window title.
 - Higuma: a program printing notifications in a loop no longer freezes every tab. Notifications are sent from one queue, and a flood is dropped.
 - Higuma: program status reports with an `id` keep their own records, as the protocol says, instead of all landing on one.
+- Koguma copies folders with their links kept as links, dangling ones too, and with their permissions: a private folder stays private, and its files are never readable by others while they copy.
+- Koguma: a copy or move that fails or is cancelled partway removes its half-copied file or folder, and Ctrl+Z is offered only when there is something to undo.
+- Koguma refuses to copy or move a folder into itself, instead of copying until the disk is full.
+- Koguma: undoing a copy moves the copy to the trash instead of deleting it, so later edits to it can be got back.
+- Koguma: undoing a replacing move puts the replaced file back, as undoing a replacing copy already did. The replaced files waiting for an undo are cleared when the undo is no longer possible and when Koguma quits, instead of being left beside the new ones.
+- Koguma: undoing a trash works when something with the same name was trashed before.
+- Koguma: compressing files found by a search archives those files, not same-named ones in the current folder.
+- Koguma: copying a folder with a FIFO in it fails with a message instead of hanging.
 - Koguma: a move to another drive that can't delete every original no longer deletes the finished copy too. The files are then in both places, never in neither.
 - Koguma: extracting an archive next to a folder of the same name makes a new folder, such as "Photos (2)", instead of writing over the files in that folder.
 - Koguma: an SVG can no longer make Koguma read other files, such as one that would read until memory runs out.

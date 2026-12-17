@@ -690,6 +690,12 @@ impl Browser {
         browser.apply_theme();
         browser.places = browser.ordered_places();
         browser.start_dir_watch(cx);
+        // replaced files wait aside for an undo that can't come after quit
+        cx.on_app_quit(|browser: &mut Self, _| {
+            browser.clear_all_asides();
+            async {}
+        })
+        .detach();
         // the fold's niri half, seeded before the first paint: niri
         // tiles a window at birth and the window is not in niri's
         // list until it maps, so the best pre-paint answer is "tiled
