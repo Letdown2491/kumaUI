@@ -1,4 +1,4 @@
-//! The spike's one view: a CPU graph over the last two minutes, the
+//! Kamuy's one view: a CPU graph over the last two minutes, the
 //! memory line, and the table. The table speaks in apps, not
 //! processes: every process an app owns files under one row (the
 //! windowed process and its helpers together), clicking it unfolds
@@ -306,9 +306,13 @@ pub(crate) struct MonitorView {
     /// The details of the row last aimed at, while open.
     detail: Option<OpenDetail>,
     /// The pid one SIGTERM already went to from the kill key: a
-    /// second kill key on the same row means the ask did not land,
+    /// second kill key on the same row means it has not closed yet,
     /// and arms the SIGKILL card instead.
     sigterm_pid: Option<u32>,
+    /// That process, held by a pidfd from before the SIGTERM: the
+    /// SIGKILL goes to it and to nothing else, even if it has ended
+    /// and its pid been given to a newcomer since.
+    sigterm_fd: Option<std::sync::Arc<std::os::fd::OwnedFd>>,
     /// The armed SIGKILL: the row's name and pid, shown in a card
     /// above the footer; enter seals it, any other key unwinds it.
     kill_confirm: Option<(String, u32)>,
@@ -421,6 +425,7 @@ impl MonitorView {
             test_refused: None,
             detail: None,
             sigterm_pid: None,
+            sigterm_fd: None,
             kill_confirm: None,
             signal_flash: None,
             pending_sort: saved.sort.is_some(),
@@ -441,6 +446,16 @@ impl MonitorView {
         };
         view.loaded_state = kuma_platform::config::Loaded::new(&text, view.state_records());
         view.sync_palette();
+        // a change made in the half second before closing still lands:
+        // the debounce's task dies with the view, so quitting and the
+        // view's release both flush a pending save
+        cx.on_app_quit(|view: &mut Self, _| {
+            view.flush_save();
+            async {}
+        })
+        .detach();
+        cx.on_release(|view: &mut Self, _| view.flush_save())
+            .detach();
 
         // The tick: sample in the background, land on the UI thread,
         // wait a second, again. The bar's loop shape (kuma-shell/src/
@@ -713,6 +728,13 @@ impl MonitorView {
     /// crash inside the window costs the tail of the filter text,
     /// which the next launch's typing regenerates. Coalesced by a
     /// flag, not a handle: extra wakeups see the queue empty.
+    /// Save now if a save is waiting.
+    fn flush_save(&mut self) {
+        if std::mem::take(&mut self.save_pending) {
+            self.save_state();
+        }
+    }
+
     fn save_soon(&mut self, cx: &mut Context<Self>) {
         self.save_pending = true;
         kuma_platform::app::debounce(
@@ -782,6 +804,11 @@ impl MonitorView {
 
     /// Aim the cursor at a row. An open panel follows it.
     fn aim(&mut self, ix: usize, cx: &mut Context<Self>) {
+        // a click elsewhere unwinds an armed SIGKILL: the card must
+        // never point at a row the user has moved away from
+        if self.cursor != Some(ix) {
+            self.kill_confirm = None;
+        }
         self.cursor = Some(ix);
         self.aimed = self.cursor_target();
         if self.detail.is_some() {
@@ -870,7 +897,7 @@ impl MonitorView {
     }
 
     /// The process behind a target: an app's is the one with the
-    /// window, or its oldest.
+    /// window, or the one with the lowest pid.
     fn target_pid(&self, target: &Target) -> Option<u32> {
         match target {
             Target::Process(pid) => Some(*pid),
@@ -958,7 +985,7 @@ impl MonitorView {
 
     /// The kill key on the cursor row. First press: one SIGTERM, the
     /// polite ask, which most apps answer by exiting and saving.
-    /// The same row a second time means the ask did not land, so
+    /// The same row a second time means it has not closed yet, so
     /// that press arms the SIGKILL card instead: nothing dies on a
     /// second keypress without a yes.
     fn kill_key(&mut self, cx: &mut Context<Self>) {
@@ -979,8 +1006,11 @@ impl MonitorView {
             cx.notify();
             return;
         }
-        self.signal_flash = Some((send_signal(pid, libc::SIGTERM, name), Instant::now()));
+        let fd = pidfd_open(pid).map(std::sync::Arc::new);
+        let line = send_signal(fd.as_deref(), pid, libc::SIGTERM, name);
+        self.signal_flash = Some((line, Instant::now()));
         self.sigterm_pid = Some(pid);
+        self.sigterm_fd = fd;
         cx.notify();
     }
 
@@ -988,9 +1018,14 @@ impl MonitorView {
     /// say so. The arm drops whatever the answer was.
     fn confirm_sigkill(&mut self, cx: &mut Context<Self>) {
         if let Some((name, pid)) = self.kill_confirm.take() {
-            self.signal_flash = Some((send_signal(pid, libc::SIGKILL, name), Instant::now()));
+            let fd = self
+                .sigterm_fd
+                .as_deref()
+                .filter(|_| self.sigterm_pid == Some(pid));
+            self.signal_flash = Some((send_signal(fd, pid, libc::SIGKILL, name), Instant::now()));
         }
         self.sigterm_pid = None;
+        self.sigterm_fd = None;
         cx.notify();
     }
 
@@ -1319,7 +1354,7 @@ impl Render for MonitorView {
                         div()
                             .flex_1()
                             .truncate()
-                            .child(format!("SIGKILL {name} (pid {pid})? the ask did not land")),
+                            .child(format!("SIGKILL {name} (pid {pid})? it has not closed yet")),
                     )
                     .child(
                         div()
@@ -2484,13 +2519,38 @@ fn busiest_disks(group: &AppGroup) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join(" \u{b7} "))
 }
 
-/// One signal to one pid: the monitor's single act on the machine
-/// it watches. The answer is a footer line covering both outcomes,
-/// the delivery or why nothing was sent ("already gone", the pid's
-/// ESRCH read charitably; the row dies at the next beat anyway).
-fn send_signal(pid: u32, sig: i32, name: String) -> String {
-    // SAFETY: kill takes a pid and a signal number and nothing else
-    let done = unsafe { libc::kill(pid as libc::pid_t, sig) };
+/// A pidfd for `pid`: a handle on that one process, which a reused
+/// pid can't redirect. None where the kernel has no pidfds.
+fn pidfd_open(pid: u32) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd;
+    // SAFETY: pidfd_open takes a pid and flags and returns a new fd
+    let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid as libc::pid_t, 0) };
+    (fd >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as i32) })
+}
+
+/// One signal to one process: with Kamuy's self-tests, one of its two
+/// acts on the machine it watches. Sent through the pidfd when there
+/// is one, so it reaches the process that was aimed at or nothing. The
+/// answer is a footer line covering both outcomes, the delivery or why
+/// nothing was sent ("already gone", ESRCH read charitably; the row
+/// dies at the next beat anyway).
+fn send_signal(fd: Option<&std::os::fd::OwnedFd>, pid: u32, sig: i32, name: String) -> String {
+    use std::os::fd::AsRawFd;
+    let done = match fd {
+        // SAFETY: pidfd_send_signal takes the fd, a signal, no info
+        // and no flags
+        Some(fd) => unsafe {
+            libc::syscall(
+                libc::SYS_pidfd_send_signal,
+                fd.as_raw_fd(),
+                sig,
+                std::ptr::null::<libc::siginfo_t>(),
+                0,
+            ) as i32
+        },
+        // SAFETY: kill takes a pid and a signal number and nothing else
+        None => unsafe { libc::kill(pid as libc::pid_t, sig) },
+    };
     if done == 0 {
         let kind = if sig == libc::SIGKILL {
             "SIGKILL"
@@ -4535,7 +4595,18 @@ mod tests {
         }
         assert!(exited, "the sleeper never took the SIGTERM");
         window.update(|view, _, cx| {
-            // second press on the same row: the ask did not land, so
+            // the row is gone at the next beat: a press then signals
+            // nothing and arms nothing
+            view.groups = vec![];
+            view.kill_key(cx);
+            assert!(view.kill_confirm.is_none(), "armed on a row that left");
+            // it comes back (a beat that still saw it), and the cursor
+            // with it
+            view.groups = vec![fgroup("sleeper", false, vec![prow(pid, "sleeper")])];
+            view.move_cursor(true, cx);
+            view.move_cursor(true, cx);
+            view.sigterm_pid = Some(pid);
+            // second press on the same row: it has not closed yet, so
             // the card arms instead of signaling again
             view.kill_key(cx);
             let (name, armed) = view.kill_confirm.clone().expect("card armed");
@@ -4543,8 +4614,9 @@ mod tests {
             assert_eq!(name, "sleeper");
         });
         window.update(|view, _, cx| {
-            // the yes: SIGKILL, whose footer line reads "already
-            // gone" here because the SIGTERM above already ended it
+            // the yes: SIGKILL through the pidfd taken before the
+            // SIGTERM, so it can reach only the sleeper, which is gone,
+            // even though its pid is free for reuse by now
             view.confirm_sigkill(cx);
             assert!(view.kill_confirm.is_none());
             let (line, _) = view.signal_flash.clone().unwrap();

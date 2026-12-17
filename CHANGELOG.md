@@ -21,6 +21,10 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - Higuma only starts new tabs in a folder a shell reported if the report names this computer, so a remote shell over ssh can't choose where a local tab opens.
 
 ### Fixed
+- Kamuy: the SIGKILL after a SIGTERM reaches only the process that was asked to close, even if its number has been reused since, and clicking another row drops the armed card. The card now says the process "has not closed yet".
+- Kamuy: a change made just before closing the window is saved.
+- Kamuy: unplugging a network or disk device no longer shows zero traffic for a second, and a failed read can no longer show a huge spike.
+- Kamuy: the details show the user's name for accounts that aren't in `/etc/passwd`, such as systemd-homed and network accounts, and a process that changes to another user (sudo, passwd) leaves the table.
 - Higuma: the clipboard question from a program ignores keys for its first half second and takes only a plain `y`, so a `y` typed for the program can't approve it. It names the tab that asked.
 - Higuma: the hint over a link shows where the link really goes, and Copy path copies a link with control characters in its path as the link, so it can't run anything when pasted.
 - Higuma: pasting with the middle button or the menu waits while a question is up, as dropping files does.

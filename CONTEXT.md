@@ -104,7 +104,7 @@ Most of it is the file browser: `kuma-files/src/browser.rs` holds its state and 
 - **Background summary**: one row for background services that do not belong to an app.
 - **Cards**: the tiles above the table. Most open a drop-down with more detail. The graphics card and the drives each add a column when the computer has them.
 - **Graphics cards** (`gpu.rs`): read from amdgpu's files in sysfs. Intel and NVIDIA cards are listed as not supported. A sleeping card is not read, since that could wake it. Reading also restarts a card's sleep timer, so one that can sleep is left alone for a few seconds once it idles.
-- **Details** (`detail.rs`): the panel under the table about one process, read from `/proc` while it is open. For an app, it is the process with the window, or else its oldest.
+- **Details** (`detail.rs`): the panel under the table about one process, read from `/proc` while it is open. For an app, it is the process with the window, or else the one with the lowest pid.
 - **Drive health** (`drives.rs`): what udisks2 says about each drive, read once a minute, or every five seconds during a self-test. Apart from closing processes, starting a self-test is the only thing Kamuy does to the computer.
 - **Private pages**: the memory Kamuy shows, which is the memory in use minus the part shared with other programs.
 

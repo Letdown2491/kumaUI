@@ -1,7 +1,7 @@
-//! kuma-monitor, the spike: a window-aware process table under one
-//! CPU graph, observation only (issue #71). It answers three
-//! questions: is gpui's list fast enough at a 1s tick, does the niri
-//! join hold, and does the owner want it in the dock a week later.
+//! Kamuy (kuma-monitor), kumaOS's system monitor: a window-aware
+//! process table under the machine's cards (CPU, memory, graphics,
+//! network, drives). It can close a process (SIGTERM, then SIGKILL
+//! after a yes) and start a drive's self-test.
 
 use gpui::App;
 use gpui_platform::application;

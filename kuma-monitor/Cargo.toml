@@ -2,7 +2,7 @@
 name = "kuma-monitor"
 version = "0.10.0"
 edition = "2024"
-description = "Window-aware process monitor spike: observation only (issue #71)"
+description = "Kamuy, kumaOS's window-aware system monitor"
 license = "MIT"
 repository = "https://github.com/Letdown2491/kumaUI"
 

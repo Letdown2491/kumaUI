@@ -1,7 +1,7 @@
 //! The monitor's half of the niri join: the window list request and
 //! the response type. The envelope (connect, one line, the Ok unwrap)
 //! lives in kuma-platform's niri module; the shell's adapter is the
-//! original (ADR-0003). The spike adds only the pid field the shell's
+//! original (ADR-0003). Kamuy adds only the pid field the shell's
 //! SessionWindow never needed.
 
 use std::time::Duration;
