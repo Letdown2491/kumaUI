@@ -4,7 +4,8 @@
 //! request is one line of the app's own choosing (Koguma carries a
 //! path, a bare line is its "bring the window forward" poke), and the
 //! stale-socket recovery is the crashed-instance case: a connect
-//! refused removes the file and rebinds.
+//! refused removes the file and rebinds, under a lock so two launches
+//! at once can't both do it.
 
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
@@ -25,23 +26,62 @@ pub fn socket_path(app_id: &str) -> PathBuf {
 
 /// Either we own the single-instance socket or another instance
 /// already does. In the handed-over case this process exits after
-/// sending the request, so the return value is always Some here.
+/// sending the request. A lock file beside the socket makes the
+/// check-remove-bind one step: two launches a moment apart could
+/// otherwise both find no listener, and the second would unlink the
+/// first's live socket. Only a refused connect (a crashed instance's
+/// leftover) removes the file.
 fn become_single_instance_in(
     app_id: &str,
-    request: &str,
+    request: &[u8],
     runtime: Option<std::ffi::OsString>,
 ) -> Option<std::os::unix::net::UnixListener> {
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
     let path = socket_path_in(runtime, app_id);
-
-    // someone else's session: send the request over and leave
-    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&path) {
-        let _ = writeln!(stream, "{request}");
-        std::process::exit(0);
+    let lock_path = path.with_extension("lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&lock_path);
+    match &lock {
+        // held until this function returns, when the listener is bound
+        Ok(file) => {
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                log::warn!("single instance lock: {}", std::io::Error::last_os_error());
+            }
+        }
+        Err(err) => log::warn!("single instance lock {}: {err}", lock_path.display()),
     }
 
-    // stale socket from a crashed instance (connect refused): remove
-    // and rebind
-    let _ = std::fs::remove_file(&path);
+    match std::os::unix::net::UnixStream::connect(&path) {
+        Ok(mut stream) => {
+            // someone else's session: send the request over and leave
+            let sent = stream
+                .write_all(request)
+                .and_then(|()| stream.write_all(b"\n"));
+            match sent {
+                Ok(()) => std::process::exit(0),
+                Err(err) => {
+                    eprintln!("{app_id}: the running instance didn't take the request: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
+            // a crashed instance's socket: nothing listens, so it goes
+            let _ = std::fs::remove_file(&path);
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            // can't tell whether one runs: run without the socket rather
+            // than take one that may be live
+            log::error!("single instance connect {}: {err}", path.display());
+            return None;
+        }
+    }
     match std::os::unix::net::UnixListener::bind(&path) {
         Ok(listener) => {
             // owner-only, enforced rather than assumed: in the runtime
@@ -62,10 +102,12 @@ fn become_single_instance_in(
 }
 
 /// The app-facing single-instance gate: the app id keys the socket,
-/// the request line is what a second instance hands the first.
+/// the request is what a second instance hands the first. Bytes, so a
+/// path that isn't UTF-8 or that starts or ends with spaces arrives as
+/// it was.
 pub fn become_single_instance(
     app_id: &str,
-    request: &str,
+    request: &[u8],
 ) -> Option<std::os::unix::net::UnixListener> {
     become_single_instance_in(app_id, request, std::env::var_os("XDG_RUNTIME_DIR"))
 }
@@ -79,26 +121,35 @@ pub fn become_single_instance(
 /// memory.
 pub fn pump<F>(listener: std::os::unix::net::UnixListener, cx: &mut gpui::App, on_activation: F)
 where
-    F: FnMut(&str, &mut gpui::App) + 'static,
+    F: FnMut(&[u8], &mut gpui::App) + 'static,
 {
     use futures::StreamExt as _;
 
-    let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<Vec<u8>>();
     std::thread::Builder::new()
         .name("activation-pump".into())
         .spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = match stream {
                     Ok(stream) => stream,
-                    Err(_) => return,
+                    Err(err) => {
+                        // returning would close the listener, and the next
+                        // launch would take its place as a second instance
+                        log::warn!("activation accept: {err}");
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        continue;
+                    }
                 };
                 use std::io::Read as _;
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-                let mut line = String::new();
-                if (&mut stream).take(4096).read_to_string(&mut line).is_err() {
+                let mut request = Vec::new();
+                if (&mut stream).take(4096).read_to_end(&mut request).is_err() {
                     continue;
                 }
-                if tx.unbounded_send(line.trim().to_string()).is_err() {
+                if request.last() == Some(&b'\n') {
+                    request.pop();
+                }
+                if tx.unbounded_send(request).is_err() {
                     return;
                 }
             }
@@ -141,7 +192,7 @@ mod tests {
         // crashed instance's signature
         drop(std::os::unix::net::UnixListener::bind(&path).expect("stale bind"));
 
-        let listener = become_single_instance_in(app_id, "", Some(runtime.into_os_string()))
+        let listener = become_single_instance_in(app_id, b"", Some(runtime.into_os_string()))
             .expect("stale socket recovers");
         assert!(listener.local_addr().is_ok());
         // the rebound socket is live: a second bind cannot take it

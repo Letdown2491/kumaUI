@@ -1,5 +1,6 @@
 use std::ffi::OsStr;
 use std::os::unix::ffi::OsStrExt as _;
+use std::os::unix::ffi::OsStringExt as _;
 use std::path::PathBuf;
 
 use gpui::App;
@@ -58,7 +59,7 @@ fn main() {
     let request = dir
         .clone()
         .or(file.clone())
-        .map(|path| path.display().to_string())
+        .map(|path| path.into_os_string().into_vec())
         .unwrap_or_default();
     let listener = kuma_platform::activation::become_single_instance("kuma-files", &request);
 
@@ -100,8 +101,9 @@ fn main() {
             if let Some(listener) = listener {
                 // a file lands in the viewer, a dir opens in a new
                 // tab of the manager, a bare poke brings it forward
-                kuma_platform::activation::pump(listener, cx, |text, cx| {
-                    let path = (!text.is_empty()).then(|| PathBuf::from(text));
+                kuma_platform::activation::pump(listener, cx, |request, cx| {
+                    let path =
+                        (!request.is_empty()).then(|| PathBuf::from(OsStr::from_bytes(request)));
                     match path {
                         Some(path) if path.is_file() => viewer::open_or_focus(path, cx),
                         Some(dir) => {

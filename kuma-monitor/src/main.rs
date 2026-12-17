@@ -23,7 +23,7 @@ fn main() {
 
     // second launch while one is already up: a bare poke over the
     // activation socket and exit; the first window comes forward.
-    let listener = kuma_platform::activation::become_single_instance("kuma-monitor", "");
+    let listener = kuma_platform::activation::become_single_instance("kuma-monitor", b"");
 
     application()
         .with_assets(kuma_platform::titlebar::Assets)

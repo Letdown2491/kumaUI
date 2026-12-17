@@ -140,6 +140,7 @@ fn for_each_section_line(text: &str, header: &str, mut visit: impl FnMut(&str, &
 pub fn parse_entry(text: &str, desktop: Option<&str>) -> Option<Entry> {
     let mut entry = Entry::default();
     let mut hidden = false;
+    let mut no_display = false;
     let mut action_ids: Vec<String> = Vec::new();
     let mut only_show_in: Option<Vec<String>> = None;
     let mut not_show_in: Option<Vec<String>> = None;
@@ -161,12 +162,14 @@ pub fn parse_entry(text: &str, desktop: Option<&str>) -> Option<Entry> {
                 .map(str::to_string)
                 .collect()
         }
-        "NoDisplay" | "Hidden" => hidden = value == "true",
+        // two keys: a later `NoDisplay=false` must not undo `Hidden=true`
+        "Hidden" => hidden = value == "true",
+        "NoDisplay" => no_display = value == "true",
         "OnlyShowIn" => only_show_in = Some(show_in_list(value)),
         "NotShowIn" => not_show_in = Some(show_in_list(value)),
         _ => {}
     });
-    if hidden || !shows_in(only_show_in.as_deref(), not_show_in.as_deref(), desktop) {
+    if hidden || no_display || !shows_in(only_show_in.as_deref(), not_show_in.as_deref(), desktop) {
         return None;
     }
     if entry.exec.is_empty() {
@@ -219,6 +222,9 @@ pub fn application_dirs() -> Vec<PathBuf> {
         dirs.push(PathBuf::from(home).join(".local/share/flatpak/exports/share/applications"));
     }
     dirs.push(PathBuf::from("/var/lib/flatpak/exports/share/applications"));
+    // XDG_DATA_DIRS often names the flatpak exports already
+    let mut seen = std::collections::HashSet::new();
+    dirs.retain(|dir| seen.insert(dir.clone()));
     dirs
 }
 
@@ -228,14 +234,27 @@ pub fn application_dirs() -> Vec<PathBuf> {
 /// sort are the callers' policies. A few hundred small INI files read
 /// in milliseconds; callers scan once and cache.
 pub fn scan_applications(desktop: Option<&str>) -> Vec<ScannedEntry> {
+    scan_applications_in(&application_dirs(), desktop)
+}
+
+/// The scan over given directories, most specific first. A desktop ID
+/// belongs to the first file found with it, as the spec says, whether
+/// that file shows or not: a user's copy with `Hidden=true` is how an
+/// app is removed from the menus, and a user's copy that changes `Exec`
+/// replaces the system's.
+pub fn scan_applications_in(dirs: &[PathBuf], desktop: Option<&str>) -> Vec<ScannedEntry> {
     let mut scanned = Vec::new();
-    for dir in application_dirs() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
+    let mut seen = std::collections::HashSet::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir) else {
             continue;
         };
         for entry in entries.filter_map(|entry| entry.ok()) {
             let path = entry.path();
             if path.extension().and_then(|ext| ext.to_str()) != Some("desktop") {
+                continue;
+            }
+            if !seen.insert(desktop_id(&path)) {
                 continue;
             }
             let Ok(text) = std::fs::read_to_string(&path) else {
@@ -356,6 +375,40 @@ fn parse_session(path: &Path) -> Option<Session> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_user_copy_hides_or_replaces_the_system_app() {
+        let root = std::env::temp_dir().join(format!("kuma-desktop-ids-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (user, system) = (root.join("user"), root.join("system"));
+        std::fs::create_dir_all(&user).unwrap();
+        std::fs::create_dir_all(&system).unwrap();
+        let app = |exec: &str, extra: &str| {
+            format!("[Desktop Entry]\nType=Application\nName=App\nExec={exec}\n{extra}")
+        };
+        std::fs::write(system.join("gone.desktop"), app("gone", "")).unwrap();
+        std::fs::write(user.join("gone.desktop"), app("gone", "Hidden=true\n")).unwrap();
+        std::fs::write(system.join("mine.desktop"), app("system-exec", "")).unwrap();
+        std::fs::write(user.join("mine.desktop"), app("user-exec", "")).unwrap();
+        std::fs::write(system.join("plain.desktop"), app("plain", "")).unwrap();
+        let found = scan_applications_in(&[user, system], None);
+        let mut ids: Vec<String> = found.iter().map(|s| desktop_id(&s.path)).collect();
+        ids.sort();
+        assert_eq!(ids, vec!["mine", "plain"], "the hidden app still showed");
+        let mine = found
+            .iter()
+            .find(|s| desktop_id(&s.path) == "mine")
+            .unwrap();
+        assert_eq!(mine.entry.exec, "user-exec");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn no_display_false_does_not_undo_hidden() {
+        let text =
+            "[Desktop Entry]\nType=Application\nName=A\nExec=a\nHidden=true\nNoDisplay=false\n";
+        assert!(parse_entry(text, None).is_none());
+    }
 
     #[test]
     fn actions_come_in_their_listed_order() {
