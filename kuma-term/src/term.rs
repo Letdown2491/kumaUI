@@ -583,7 +583,6 @@ fn pump_thread(
     mut master: std::fs::File,
     term: Arc<FairMutex<Term<UiProxy>>>,
     proxy: UiProxy,
-    kitty: Arc<crate::kitty::Modes>,
     stop: std::io::PipeReader,
     mut child: Option<std::os::fd::OwnedFd>,
 ) {
@@ -598,11 +597,9 @@ fn pump_thread(
     }
 
     let mut parser = Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
-    // the keyboard-protocol tap rides the same reads: it only observes
-    // (vte consumes the bytes too), applies the CSI-u mode changes to
-    // the shared flags, and answers the mode query straight onto the
-    // master before the next read
-    let mut tap = crate::kitty::Tap::default();
+    // vte grows its OSC buffer without bound: the cap drops what an
+    // OSC carries past it, before the parser sees it
+    let mut osc_cap = OscCap::default();
     // the shell-integration tap: OSC 133/7/9/777/7501, the same
     // observe-only arrangement, its events converted to UiEvents at
     // the sequence's exact grid boundary (see handle_osc)
@@ -674,20 +671,14 @@ fn pump_thread(
                 // the chunk means the single advance of old.
                 let mut ate = 0;
                 for (at, event) in osc_events {
-                    parser.advance(&mut *locked, &bytes[ate..at]);
+                    parser.advance(&mut *locked, &osc_cap.filter(&bytes[ate..at]));
                     ate = at;
                     handle_osc(&mut locked, &proxy, event);
                 }
-                parser.advance(&mut *locked, &bytes[ate..]);
+                parser.advance(&mut *locked, &osc_cap.filter(&bytes[ate..]));
                 // like alacritty's loop: wake the UI once per chunk, after
                 // the grid took the bytes
                 drop(locked);
-                if tap.feed(bytes, &kitty) {
-                    // through the writer like every reply: a write here
-                    // blocks the pump when the program stops reading
-                    let reply = format!("\x1b[?{}u", kitty.active());
-                    proxy.forward(UiEvent::PtyWrite(reply.into_bytes()));
-                }
                 proxy.forward(UiEvent::Wakeup);
             }
             Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
@@ -701,6 +692,57 @@ fn pump_thread(
                 proxy.forward(UiEvent::Exit);
                 return;
             }
+        }
+    }
+}
+
+/// The most an OSC may carry into vte, which buffers it whole. OSC 52
+/// clipboard writes are the big ones: 1 MiB of base64 is 750 KiB of
+/// text. Past it the rest of the sequence is dropped, up to whatever
+/// ends it.
+const VTE_OSC_CAP: usize = 1 << 20;
+
+/// Keeps vte's OSC buffer bounded. It follows the escapes far enough to
+/// know when an OSC (`ESC ]`) is open, and ends it where vte does: BEL,
+/// CAN, SUB, or any ESC.
+#[derive(Default)]
+struct OscCap {
+    esc: bool,
+    /// bytes of the open OSC so far, None outside one
+    open: Option<usize>,
+}
+
+impl OscCap {
+    fn filter<'a>(&mut self, bytes: &'a [u8]) -> std::borrow::Cow<'a, [u8]> {
+        let mut kept: Option<Vec<u8>> = None;
+        for (i, &b) in bytes.iter().enumerate() {
+            let drop = match self.open {
+                Some(_) if matches!(b, 0x07 | 0x18 | 0x1a | 0x1b) => {
+                    self.open = None;
+                    self.esc = b == 0x1b;
+                    false
+                }
+                Some(len) => {
+                    self.open = Some(len + 1);
+                    len >= VTE_OSC_CAP
+                }
+                None => {
+                    if self.esc && b == b']' {
+                        self.open = Some(0);
+                    }
+                    self.esc = b == 0x1b;
+                    false
+                }
+            };
+            match (&mut kept, drop) {
+                (None, true) => kept = Some(bytes[..i].to_vec()),
+                (Some(kept), false) => kept.push(b),
+                _ => {}
+            }
+        }
+        match kept {
+            Some(kept) => std::borrow::Cow::Owned(kept),
+            None => std::borrow::Cow::Borrowed(bytes),
         }
     }
 }
@@ -805,10 +847,6 @@ pub struct Engine {
     /// (cells, flags, raw colors, dynamic color overrides, the block
     /// cursor's bake facts) rides the line's hash itself.
     line_cache: Vec<CachedLine>,
-    /// The kitty keyboard protocol's flag stack: the pump's output tap
-    /// mutates it as the program's CSI-u sequences arrive, the input
-    /// encoder reads the active flags before every keystroke.
-    kitty: Arc<crate::kitty::Modes>,
     /// The pump's stop: dropping it (with the Engine) ends the pump,
     /// which closes its copy of the master.
     _stop: std::io::PipeWriter,
@@ -873,6 +911,9 @@ impl Engine {
                     shape: CursorShape::Block,
                     blinking: true,
                 },
+                // the keyboard protocol's mode stack, one for each
+                // screen, cleared by a reset (see kitty.rs)
+                kitty_keyboard: true,
                 ..Default::default()
             },
             &GridDims::from_window_size(window_size),
@@ -891,22 +932,11 @@ impl Engine {
         let pump_term = term.clone();
         let master = pty_take_master(&mut pty)?;
         let pump_master = master.try_clone()?;
-        let kitty = Arc::new(crate::kitty::Modes::default());
-        let pump_kitty = kitty.clone();
         let (stop_reader, stop) = std::io::pipe()?;
         let child = child_pidfd(pty.child().id());
         thread::Builder::new()
             .name("kuma-term-pty".into())
-            .spawn(move || {
-                pump_thread(
-                    pump_master,
-                    pump_term,
-                    pump_proxy,
-                    pump_kitty,
-                    stop_reader,
-                    child,
-                )
-            })?;
+            .spawn(move || pump_thread(pump_master, pump_term, pump_proxy, stop_reader, child))?;
 
         // The writer thread. The pump cleared O_NONBLOCK on the shared
         // open file description, so a pty write blocks until the child
@@ -934,7 +964,6 @@ impl Engine {
             theme,
             selection_mode: None,
             line_cache: Vec::new(),
-            kitty,
             _stop: stop,
             runs_program,
         })
@@ -945,7 +974,7 @@ impl Engine {
     /// the CSI-u encoding (shift+enter, ctrl+tab, chords that legacy
     /// bytes would collapse).
     pub fn kitty_flags(&self) -> u16 {
-        self.kitty.active()
+        crate::kitty::flags(*self.term.lock().mode())
     }
 
     /// Swap the chrome colors for a republished shell palette; the next
@@ -2496,6 +2525,98 @@ mod tests {
         assert!(!saw_hook, "the env hook leaked past an explicit -e");
         assert!(saw_exit, "pump never reported the child exit");
         engine.resize(19, 4);
+    }
+
+    /// A Term with the engine's keyboard setting, fed directly.
+    fn kitty_term() -> (
+        Term<UiProxy>,
+        futures::channel::mpsc::UnboundedReceiver<UiEvent>,
+    ) {
+        let (tx, rx) = futures::channel::mpsc::unbounded::<UiEvent>();
+        let size = WindowSize {
+            num_cols: 20,
+            num_lines: 5,
+            cell_width: 10,
+            cell_height: 20,
+        };
+        let term = Term::new(
+            alacritty_terminal::term::Config {
+                kitty_keyboard: true,
+                ..Default::default()
+            },
+            &GridDims::from_window_size(size),
+            UiProxy { tx },
+        );
+        (term, rx)
+    }
+
+    #[test]
+    fn a_reset_ends_a_keyboard_mode_left_behind() {
+        let (mut term, _rx) = kitty_term();
+        let mut parser = Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+        // a program that crashed after pushing a mode
+        parser.advance(&mut term, b"\x1b[>1u");
+        assert_eq!(crate::kitty::flags(*term.mode()), 1);
+        // `reset` (or `tput reset`) sends RIS
+        parser.advance(&mut term, b"\x1bc");
+        assert_eq!(
+            crate::kitty::flags(*term.mode()),
+            0,
+            "Ctrl+C would stay encoded"
+        );
+    }
+
+    #[test]
+    fn the_alternate_screen_keeps_its_own_keyboard_mode() {
+        let (mut term, _rx) = kitty_term();
+        let mut parser = Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+        parser.advance(&mut term, b"\x1b[?1049h\x1b[>1u");
+        assert_eq!(crate::kitty::flags(*term.mode()), 1);
+        // the full-screen program leaves without popping
+        parser.advance(&mut term, b"\x1b[?1049l");
+        assert_eq!(
+            crate::kitty::flags(*term.mode()),
+            0,
+            "the main screen took its mode"
+        );
+    }
+
+    #[test]
+    fn the_keyboard_query_is_answered_through_the_writer() {
+        let (mut term, mut rx) = kitty_term();
+        let mut parser = Processor::<alacritty_terminal::vte::ansi::StdSyncHandler>::new();
+        parser.advance(&mut term, b"\x1b[>1u\x1b[?u");
+        let mut replies = Vec::new();
+        while let Ok(event) = rx.try_recv() {
+            if let UiEvent::PtyWrite(bytes) = event {
+                replies.push(bytes);
+            }
+        }
+        assert_eq!(replies, vec![b"\x1b[?1u".to_vec()]);
+    }
+
+    #[test]
+    fn an_osc_is_cut_at_the_cap_and_still_ends() {
+        let mut cap = OscCap::default();
+        let short = b"\x1b]0;title\x07after";
+        assert!(matches!(cap.filter(short), std::borrow::Cow::Borrowed(_)));
+        let mut long = b"\x1b]52;c;".to_vec();
+        long.extend(std::iter::repeat_n(b'A', VTE_OSC_CAP + 5000));
+        long.extend(b"\x1b\\after");
+        // fed in pieces, as the pump reads them
+        let mut out = Vec::new();
+        for piece in long.chunks(8192) {
+            out.extend_from_slice(&cap.filter(piece));
+        }
+        assert_eq!(
+            out.len(),
+            2 + VTE_OSC_CAP + 2 + 5,
+            "the OSC wasn't cut to the cap"
+        );
+        assert!(
+            out.ends_with(b"\x1b\\after"),
+            "the terminator and what follows survive"
+        );
     }
 
     #[test]

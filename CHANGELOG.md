@@ -27,6 +27,8 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 - Higuma: closing a tab hangs up its terminal, so programs still reading from it stop, and the tab's memory is freed.
 - Higuma asks before closing while a program started with `-e` runs, and while a pipeline whose first program already ended is still going.
 - Higuma: `kuma-term -e` with a program that isn't there says so and exits with 1, instead of crashing.
+- Higuma: a keyboard mode a program left behind no longer makes Ctrl+C, Ctrl+D and Ctrl+Z stop working. `reset` clears it, and a full-screen program's mode ends when it leaves the alternate screen.
+- Higuma: a program can no longer make Higuma buffer an endless escape sequence. Anything past 1 MiB is dropped.
 - Higuma: pasting text with a hidden end-of-paste marker inside another can no longer run the rest of the paste as typed commands.
 - Higuma: dropping a file whose name has a backslash and a quote can no longer run commands in fish.
 - Higuma: titles and folders a program reports are cleaned of control characters and cut to length everywhere they show, not only in the window title.
