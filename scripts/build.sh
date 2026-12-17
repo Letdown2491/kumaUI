@@ -55,13 +55,15 @@ podman run --rm \
     if [ ! -x /root/.cargo/bin/cargo ]; then
       # rustup-init pinned by version and checksum; the toolchain itself
       # comes from rust-toolchain.toml on the first cargo run
-      init=$(mktemp)
+      # it must be called rustup-init: rustup picks its role by its name
+      dir=$(mktemp -d)
+      init="$dir/rustup-init"
       curl --proto "=https" --tlsv1.2 -fsSL -o "$init" \
         https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init
       echo "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55  $init" | sha256sum --check --quiet
       chmod +x "$init"
       "$init" -y --profile minimal --default-toolchain none
-      rm -f "$init"
+      rm -rf "$dir"
     fi
     export PATH=/root/.cargo/bin:$PATH
     cargo "$@"
