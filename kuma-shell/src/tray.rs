@@ -1860,7 +1860,7 @@ mod tests {
         let item = pixmap_item(":1000", 7, first);
         state.absorb_items(vec![item.clone()]).unwrap();
         // the poll rebuilt the item from dbus: identical fields, fresh
-        // raster — the state must answer None, not repaint the tray
+        // raster: the state must answer None, not repaint the tray
         let again = pixmap_item(":1000", 7, render_image());
         assert!(state.absorb_items(vec![again]).is_none());
     }

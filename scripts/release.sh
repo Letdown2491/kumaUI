@@ -57,8 +57,10 @@ while [ $# -gt 0 ]; do
   shift
 done
 
-if ! git diff --quiet || ! git diff --cached --quiet; then
-  echo "release: the working tree is not clean; commit or stash first" >&2
+# untracked files count: a new bin under src/bin/ would be built and
+# installed, but not be in the tree the tag names
+if [ -n "$(git status --porcelain)" ]; then
+  echo "release: the working tree is not clean (untracked files count); commit, stash or remove them first" >&2
   exit 1
 fi
 
@@ -112,6 +114,16 @@ if [ -n "$ALIGN" ]; then
   done
 fi
 
+# from here until the commit, files change: a failure or Ctrl+C puts
+# them back, so no half-made release is left in the tree
+undo() {
+  git checkout -- CHANGELOG.md Cargo.lock "${APPS[@]/%//Cargo.toml}" kuma-platform/Cargo.toml 2>/dev/null || true
+  rm -f .CHANGELOG.tmp
+  echo "release: stopped; the files it changed are back as they were" >&2
+}
+trap 'undo; exit 130' INT TERM
+trap undo ERR
+
 moved=0
 for app in "${APPS[@]}"; do
   old=$(grep -m1 '^version = ' "$app/Cargo.toml" | cut -d'"' -f2)
@@ -130,6 +142,7 @@ for app in "${APPS[@]}"; do
 done
 
 if [ "$moved" = 0 ]; then
+  trap - ERR INT TERM
   echo "release: no app bumped; nothing to do" >&2
   exit 1
 fi
@@ -190,6 +203,8 @@ awk '
 
 git add CHANGELOG.md Cargo.lock "${APPS[@]/%//Cargo.toml}" "$platform/Cargo.toml"
 git commit -m "release: v$train"
+# committed: from here a failure leaves the commit for the user to see
+trap - ERR INT TERM
 
 # build and install: HEAD is the release commit now, so the binaries'
 # stamp is the sha the tag will name, and the tree built is the tree

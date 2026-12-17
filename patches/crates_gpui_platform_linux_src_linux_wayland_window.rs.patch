@@ -92,9 +92,9 @@
      frame_loop: Rc<Cell<FrameLoop>>,
      frame_ping: Ping,
 +    /// Set the moment the `WaylandWindow` begins dropping, on the main
-+    /// thread. Clones of this pointer outlive that drop — the client's
++    /// thread. Clones of this pointer outlive that drop (the client's
 +    /// window map unregisters asynchronously, and the input dispatch
-+    /// retains a clone as the focused window — and the compositor can
++    /// retains a clone as the focused window), and the compositor can
 +    /// still deliver events (a pointer leave for a surface that closed
 +    /// under the cursor, say) to a window gpui has already removed.
 +    /// Forwarding those is where `window not found` noise came from.

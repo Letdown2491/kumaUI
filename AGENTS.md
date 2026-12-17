@@ -3,7 +3,7 @@
 ## Build
 
 kumaOS is atomic: **there is no host toolchain**. In a new checkout, first
-download gpui. Do it again when its version or `patches/` changes. It
+download gpui. Do it again when its version or `patches/` changes: `build.sh` stops until you do. It
 replaces `vendor/gpui`, so check for unsaved changes there first (see
 [VENDORED.md](VENDORED.md)):
 
@@ -21,7 +21,7 @@ FFmpeg libraries will not match, so `build` checks each program with
 `ldd` and installs nothing if a library is missing. Rustup and cargo's downloads are kept in named volumes, so
 later builds are incremental.
 
-**`build` also installs all five programs** in `~/.local/bin`, with menu
+**A release `build` also installs all five programs** in `~/.local/bin` (a build without `--release` installs nothing, and each program only when the build made it), with menu
 entries and icons for Koguma, Higuma, and Kamuy. It makes Koguma the default
 app for folders. It also puts the release versions of the menu entries and
 icons in `~/.local/bin`, for kumaOS to include. For `kuma-greeter`, it
@@ -124,7 +124,7 @@ Check the docs after changing them:
 
     ./scripts/check-docs.py
 
-It finds broken links, missing files, and em dashes. It cannot tell whether
+It finds broken links, links to headings that don't exist, missing files, and em dashes (in Markdown, in Rust, shell and Python files, and in the lines our gpui patches add). It cannot tell whether
 the docs are right, so check what they say against the code. Update the
 current docs in the same commit as the change they describe. Files in
 `docs/research/`, `docs/handoffs/`, and the plans in `docs/` are historical.
@@ -140,7 +140,7 @@ note when something changes.
   actionlint, the docs check, and the memory probe's self-test.
 - **Build and test:** uses `build.sh` to build everything, check the
   formatting and clippy's warnings, run all the tests, and check that
-  Koguma builds without video. Then it runs the smoke
+  Koguma builds without video and that the fuzz target builds. Then it runs the smoke
   tests for the shell and the terminal, and all five parts of the memory probe. It installs nothing.
 
 Runs on `main` save the build cache. Pull requests can use it but not
@@ -173,13 +173,13 @@ release on GitHub.
 kuma-platform is a shared library, not an app, so it has no changelog section or version line. After the app questions, the script checks whether anything under `kuma-platform/` changed since the newest `v*` tag. If it did, it offers a minor bump (any API change needs one at 0.x) and adds the crate's Cargo.toml to the release commit. If nothing changed, or the version was already raised by hand, it skips it. A kuma-platform change on its own does not make a release. kuma-platform stays at 0.x after kumaUI 1.0: it is internal, and docs/compatibility.md does not promise its API.
 
 Each of these needs the owner's OK. Push the release commit and its tag,
-and check that CI passes on that commit. This is required: never publish a release unless both smoke tests and every part of the memory probe passed on the release commit. Then create the GitHub release
+and check that CI passes on that commit. This is required: never publish a release unless both smoke tests and every part of the memory probe passed on the release commit. If one probe part fails, it may be rerun once: note the failure and the rerun on the release's issue. A second failure blocks the release until the leak is found. Then create the GitHub release
 with its notes from the changelog:
 
     ./scripts/release-notes.sh vN | gh release create vN \
       --verify-tag --title vN --notes-file -
 
-The notes script stops if the changelog has no notes for that version. Check
+Write a one-line summary of the release at the top of `## Unreleased` before running `release.sh`: the notes script puts it first, and stops if the changelog has no notes or no summary for that version. It ends the notes with the Full Changelog link. Check
 that the release on GitHub has its notes. No files are attached: kumaOS
 builds the apps from the release commit.
 
