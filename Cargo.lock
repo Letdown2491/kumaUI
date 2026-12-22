@@ -2958,7 +2958,7 @@ dependencies = [
 
 [[package]]
 name = "kuma-files"
-version = "0.14.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "dirs 7.0.0",
@@ -2989,7 +2989,7 @@ dependencies = [
 
 [[package]]
 name = "kuma-monitor"
-version = "0.10.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -3007,7 +3007,7 @@ dependencies = [
 
 [[package]]
 name = "kuma-platform"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "env_logger",
@@ -3023,7 +3023,7 @@ dependencies = [
 
 [[package]]
 name = "kuma-shell"
-version = "0.19.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "ashpd 0.13.13",
@@ -3055,7 +3055,7 @@ dependencies = [
 
 [[package]]
 name = "kuma-term"
-version = "0.12.0"
+version = "1.0.0"
 dependencies = [
  "alacritty_terminal",
  "anyhow",

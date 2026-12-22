@@ -6,6 +6,13 @@ To add an entry, put it under Unreleased in the same commit as the change. Say w
 
 ## Unreleased
 
+## v1.0.0 (2026-12-21)
+
+kuma-shell 1.0.0
+kuma-files 1.0.0
+kuma-term 1.0.0
+kuma-monitor 1.0.0
+
 kumaUI 1.0: stable, audited, and promising not to break your setup before 2.0.
 
 ### Added

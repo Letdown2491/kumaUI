@@ -1,6 +1,6 @@
 [package]
 name = "kuma-term"
-version = "0.12.0"
+version = "1.0.0"
 edition = "2024"
 description = "Higuma, kumaOS's terminal: alacritty_terminal behind an engine seam, gpui renderer"
 license = "MIT"
