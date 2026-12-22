@@ -99,8 +99,7 @@ impl Theme {
         }
         // spike knob: blow the font up for shape debugging
         if let Ok(pt) = std::env::var("KUMA_TERM_FONT_PT")
-            && let Ok(pt) = pt.parse::<f32>()
-            && pt > 0.0
+            && let Some(pt) = font_size(&pt)
         {
             theme.font_size_pt = pt;
         }
@@ -165,6 +164,22 @@ fn config_path_for(
 /// fail to parse leave the built-in in place. The key names follow
 /// kitty's theme block on purpose: a kitty theme pastes in unedited.
 fn apply_config(theme: &mut Theme, path: &Path, depth: u8) {
+    apply_config_once(theme, path, depth, &mut std::collections::HashSet::new());
+}
+
+/// The config walk, reading each file at most once: depth alone bounds
+/// a chain, but a file that includes itself 100 times would be read
+/// 100^4 times.
+fn apply_config_once(
+    theme: &mut Theme,
+    path: &Path,
+    depth: u8,
+    read: &mut std::collections::HashSet<std::path::PathBuf>,
+) {
+    let key = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    if !read.insert(key) {
+        return;
+    }
     let Ok(text) = std::fs::read_to_string(path) else {
         return;
     };
@@ -183,14 +198,16 @@ fn apply_config(theme: &mut Theme, path: &Path, depth: u8) {
             if depth < 4 {
                 let included = path.parent().unwrap_or(Path::new(".")).join(value);
                 if included.exists() {
-                    apply_config(theme, &included, depth + 1);
+                    apply_config_once(theme, &included, depth + 1, read);
                 }
             }
             continue;
         }
 
         if let Some(rest) = key.strip_prefix("color") {
-            if let Ok(index) = rest.parse::<usize>()
+            // digits only: `color+5` is not color5
+            if rest.bytes().all(|b| b.is_ascii_digit())
+                && let Ok(index) = rest.parse::<usize>()
                 && index < 16
                 && let Some(c) = hex_color(value)
             {
@@ -227,9 +244,7 @@ fn apply_config(theme: &mut Theme, path: &Path, depth: u8) {
                 }
             }
             "font_size" => {
-                if let Ok(size) = value.parse::<f32>()
-                    && size > 0.0
-                {
+                if let Some(size) = font_size(value) {
                     theme.font_size_pt = size;
                 }
             }
@@ -307,9 +322,55 @@ pub fn apply_shell_palette(theme: &mut Theme, text: &str) {
     theme.cursor_text = rgb8(palette.accent_text);
 }
 
+/// The font sizes, in points, that make sense: the zoom keys stay in
+/// this range too. A size outside it, or one that is not a number, is
+/// ignored: a tiny one would ask for billions of cells.
+pub(crate) const MIN_FONT_PT: f32 = 6.0;
+pub(crate) const MAX_FONT_PT: f32 = 72.0;
+
+fn font_size(value: &str) -> Option<f32> {
+    let size = value.trim().parse::<f32>().ok()?;
+    (MIN_FONT_PT..=MAX_FONT_PT).contains(&size).then_some(size)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_font_size_that_makes_no_sense_is_ignored() {
+        assert_eq!(font_size("11"), Some(11.0));
+        assert_eq!(font_size("0.001"), None);
+        assert_eq!(font_size("inf"), None);
+        assert_eq!(font_size("NaN"), None);
+        assert_eq!(font_size("500"), None);
+    }
+
+    #[test]
+    fn a_config_that_includes_itself_is_read_once_and_signs_are_not_digits() {
+        let mut theme = Theme::builtin();
+        let dir = std::env::temp_dir().join(format!("kuma-term-include-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("kuma-term.conf");
+        let mut text = "color+5 #ff0000\n".to_string();
+        for _ in 0..100 {
+            text.push_str("include kuma-term.conf\n");
+        }
+        std::fs::write(&path, text).unwrap();
+        let started = std::time::Instant::now();
+        apply_config(&mut theme, &path, 0);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(1),
+            "the includes fanned out"
+        );
+        assert_eq!(
+            theme.named[5],
+            Theme::builtin().named[5],
+            "color+5 set color5"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn builtin_theme_parses_nothing() {

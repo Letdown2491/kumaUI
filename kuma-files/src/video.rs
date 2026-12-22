@@ -110,8 +110,13 @@ mod imp {
         unsafe { sys::av_log_set_level(sys::AV_LOG_ERROR) };
     }
 
-    /// A path as a C string, None on interior NULs.
+    /// A path as a C string, None on interior NULs. Every libav open
+    /// comes through here, so it is also where anything but a regular
+    /// file is refused: libav opening a FIFO waits for a writer forever.
     fn cpath(path: &Path) -> Option<CString> {
+        if !std::fs::metadata(path).is_ok_and(|meta| meta.is_file()) {
+            return None;
+        }
         CString::new(path.as_os_str().as_encoded_bytes()).ok()
     }
 

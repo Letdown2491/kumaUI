@@ -260,9 +260,196 @@ async fn land(
     });
 }
 
+const WIRELESS: &str = "org.freedesktop.NetworkManager.Device.Wireless";
+const ACCESS_POINT: &str = "org.freedesktop.NetworkManager.AccessPoint";
+const SETTINGS_CONNECTION: &str = "org.freedesktop.NetworkManager.Settings.Connection";
+
+/// The device states a join walks through. Anything from PREPARE up
+/// to ACTIVATED is our activation under way; FAILED ends it.
+const STATE_DISCONNECTED: u32 = 30;
+const STATE_PREPARE: u32 = 40;
+const STATE_FAILED: u32 = 120;
+
+/// The AP security flags (NM80211ApSecurityFlags) that pick the
+/// key management, and the AP flag that marks WEP.
+const SEC_KEY_MGMT_PSK: u32 = 0x100;
+const SEC_KEY_MGMT_802_1X: u32 = 0x200;
+const SEC_KEY_MGMT_SAE: u32 = 0x400;
+const AP_FLAG_PRIVACY: u32 = 0x1;
+
+/// How long a join may take, association and DHCP included: the
+/// bound the nmcli join had.
+const JOIN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Join a secured network NM has no profile for, with its password.
+/// The PSK travels in the D-Bus request, never argv or a file. This
+/// replaces `nmcli dev wifi connect ... passwd-file`, which nmcli
+/// refuses (#241). A join that fails deletes the profile it made, so
+/// a wrong password is not saved and retried on every click.
+pub async fn join_with_password(ssid: &str, password: &str) -> anyhow::Result<()> {
+    use anyhow::Context as _;
+    use std::collections::HashMap;
+    use zbus::zvariant::Value;
+
+    let connection = zbus::connection::Builder::system()?.build().await?;
+    let manager = proxy(&connection, PATH, NM).await?;
+    let devices: Vec<OwnedObjectPath> = manager.get_property("Devices").await?;
+
+    // the strongest access point for this name, on any wifi device
+    let mut best: Option<(u8, OwnedObjectPath, OwnedObjectPath, ApSecurity)> = None;
+    for device_path in &devices {
+        let device = proxy(&connection, device_path.as_str(), DEVICE).await?;
+        if device.get_property::<u32>("DeviceType").await.unwrap_or(0) != TYPE_WIFI {
+            continue;
+        }
+        let wireless = proxy(&connection, device_path.as_str(), WIRELESS).await?;
+        let points: Vec<OwnedObjectPath> = wireless.call("GetAllAccessPoints", &()).await?;
+        for ap_path in points {
+            let Ok(ap) = proxy(&connection, ap_path.as_str(), ACCESS_POINT).await else {
+                continue;
+            };
+            let Ok(name) = ap.get_property::<Vec<u8>>("Ssid").await else {
+                continue;
+            };
+            if name != ssid.as_bytes() {
+                continue;
+            }
+            let strength: u8 = ap.get_property("Strength").await.unwrap_or(0);
+            if best.as_ref().is_some_and(|(seen, ..)| *seen >= strength) {
+                continue;
+            }
+            let security = ApSecurity {
+                flags: ap.get_property("Flags").await.unwrap_or(0),
+                wpa: ap.get_property("WpaFlags").await.unwrap_or(0),
+                rsn: ap.get_property("RsnFlags").await.unwrap_or(0),
+            };
+            best = Some((strength, device_path.clone(), ap_path, security));
+        }
+    }
+    let (_, device_path, ap_path, security) =
+        best.ok_or_else(|| anyhow::anyhow!("{ssid} is out of range"))?;
+    let key_mgmt = key_mgmt(security)?;
+
+    let mut wireless_security = HashMap::new();
+    wireless_security.insert("key-mgmt", Value::from(key_mgmt));
+    wireless_security.insert("psk", Value::from(password));
+    let mut settings: HashMap<&str, HashMap<&str, Value>> = HashMap::new();
+    settings.insert("802-11-wireless-security", wireless_security);
+
+    // listen before asking: a quick failure must not slip past
+    let device = proxy(&connection, device_path.as_str(), DEVICE).await?;
+    let mut changes = device.receive_signal("StateChanged").await?;
+    let (profile, _active): (OwnedObjectPath, OwnedObjectPath) = manager
+        .call(
+            "AddAndActivateConnection",
+            &(settings, &device_path, &ap_path),
+        )
+        .await
+        .context("NetworkManager refused the join")?;
+
+    let watch = async {
+        // switching networks first takes the old one down: only a
+        // state from PREPARE on belongs to this join
+        let mut started = false;
+        while let Some(msg) = changes.next().await {
+            let Ok((new, _old, reason)) = msg.body().deserialize::<(u32, u32, u32)>() else {
+                continue;
+            };
+            match new {
+                STATE_ACTIVATED => return Ok(()),
+                STATE_FAILED => return Err(join_failure(reason)),
+                STATE_DISCONNECTED if started => return Err(join_failure(reason)),
+                state if state >= STATE_PREPARE => started = true,
+                _ => {}
+            }
+        }
+        Err("NetworkManager stopped answering".to_string())
+    };
+    let timeout = async {
+        smol::Timer::after(JOIN_TIMEOUT).await;
+        Err(format!("{ssid} did not answer in time"))
+    };
+    let outcome = smol::future::or(watch, timeout).await;
+    if let Err(message) = outcome {
+        if let Ok(profile) = proxy(&connection, profile.as_str(), SETTINGS_CONNECTION).await {
+            let _: zbus::Result<()> = profile.call("Delete", &()).await;
+        }
+        anyhow::bail!(message);
+    }
+    Ok(())
+}
+
+/// An access point's security flags, as NM reports them.
+#[derive(Clone, Copy, Debug)]
+struct ApSecurity {
+    flags: u32,
+    wpa: u32,
+    rsn: u32,
+}
+
+/// The key management a password join uses, chosen as nmcli does: a
+/// PSK network (WPA2, or WPA3 in transition mode) is wpa-psk, a pure
+/// WPA3 one is sae. Enterprise and WEP networks have no password
+/// field to fill in, so they say so instead of failing later.
+fn key_mgmt(security: ApSecurity) -> anyhow::Result<&'static str> {
+    let any = security.wpa | security.rsn;
+    if any & SEC_KEY_MGMT_PSK != 0 {
+        Ok("wpa-psk")
+    } else if security.rsn & SEC_KEY_MGMT_SAE != 0 {
+        Ok("sae")
+    } else if any & SEC_KEY_MGMT_802_1X != 0 {
+        anyhow::bail!("this network needs a username, which the panel cannot ask for yet")
+    } else if security.flags & AP_FLAG_PRIVACY != 0 {
+        anyhow::bail!("this network uses WEP, which is not supported")
+    } else {
+        // an open network takes no password; NM's own default
+        Ok("wpa-psk")
+    }
+}
+
+/// Why a join failed, in plain words, from NM's device state reason
+/// (NMDeviceStateReason).
+fn join_failure(reason: u32) -> String {
+    match reason {
+        // no secrets (a bad PSK ends in a secrets request nobody
+        // answers), a supplicant disconnect in the handshake
+        7 | 8 => "Wrong password. Check it and try again.".to_string(),
+        11 => "The network did not answer".to_string(),
+        5 | 15..=17 => "Joined, but the network gave no address".to_string(),
+        53 => "The network is out of range".to_string(),
+        9 | 10 => "Wi-Fi could not start the join".to_string(),
+        other => format!("Could not join (NetworkManager reason {other})"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn security(flags: u32, wpa: u32, rsn: u32) -> ApSecurity {
+        ApSecurity { flags, wpa, rsn }
+    }
+
+    #[test]
+    fn the_key_management_follows_the_access_point() {
+        // WPA2 personal, and WPA3 transition mode (PSK and SAE)
+        assert_eq!(key_mgmt(security(1, 0, 0x188)).unwrap(), "wpa-psk");
+        assert_eq!(key_mgmt(security(1, 0, 0x588)).unwrap(), "wpa-psk");
+        assert_eq!(key_mgmt(security(1, 0x108, 0)).unwrap(), "wpa-psk");
+        // WPA3 only
+        assert_eq!(key_mgmt(security(1, 0, 0x488)).unwrap(), "sae");
+        // enterprise and WEP say why instead
+        assert!(key_mgmt(security(1, 0, 0x288)).is_err());
+        assert!(key_mgmt(security(1, 0, 0)).is_err());
+    }
+
+    #[test]
+    fn a_bad_password_reads_as_one() {
+        assert_eq!(join_failure(7), "Wrong password. Check it and try again.");
+        assert_eq!(join_failure(8), join_failure(7));
+        assert_eq!(join_failure(53), "The network is out of range");
+        assert!(join_failure(999).contains("999"));
+    }
 
     #[test]
     fn only_none_is_offline() {

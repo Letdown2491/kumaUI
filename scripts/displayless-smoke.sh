@@ -248,4 +248,33 @@ await_log "locked" "keep awake: on" 1 && fail "keep awake turned on while locked
 kill -0 "$shell_pid" 2>/dev/null || { tail -20 /tmp/kuma-shell.log; fail "shell exited while locked"; }
 pass "keep awake stays off while locked"
 
+# Lock before suspend (#230): the shell holds a sleep inhibitor, lets go
+# of it at sleep only once the lock is up, and takes it again on wake.
+await_inhibitor() {
+	local pattern=$1 count=$2
+	for _ in $(seq 10); do
+		[ "$(grep -c "$pattern" /tmp/fake-logind.log)" -ge "$count" ] && return 0
+		sleep 1
+	done
+	return 1
+}
+await_inhibitor "inhibitor taken: sleep delay" 1 \
+	|| { cat /tmp/fake-logind.log; fail "the shell took no sleep inhibitor"; }
+echo "--- unlock" >>/tmp/kuma-shell.log
+kill -HUP "$logind_pid"
+await_log "unlock" "the session is unlocked" 10 || fail "logind's Unlock did not unlock"
+echo "--- sleep" >>/tmp/kuma-shell.log
+kill -USR2 "$logind_pid"
+await_log "sleep" "the compositor locked the session" 10 \
+	|| { tail -20 /tmp/kuma-shell.log; fail "sleep did not lock"; }
+await_log "sleep" "sleep inhibitor: released" 10 || fail "the shell kept the sleep inhibitor"
+locked_at=$(sed -n '/--- sleep/,$p' /tmp/kuma-shell.log | grep -n "the compositor locked the session" | head -1 | cut -d: -f1)
+released_at=$(sed -n '/--- sleep/,$p' /tmp/kuma-shell.log | grep -n "sleep inhibitor: released" | head -1 | cut -d: -f1)
+[ "$locked_at" -lt "$released_at" ] || fail "the inhibitor was let go before the lock was up"
+await_inhibitor "inhibitor released" 1 || { cat /tmp/fake-logind.log; fail "logind never saw the inhibitor go"; }
+kill -USR2 "$logind_pid"
+await_inhibitor "inhibitor taken: sleep delay" 2 \
+	|| { cat /tmp/fake-logind.log; fail "the shell did not take the inhibitor again on wake"; }
+pass "sleep waits for the lock"
+
 echo "displayless smoke: all green"

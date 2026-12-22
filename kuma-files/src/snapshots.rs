@@ -143,7 +143,7 @@ mod tests {
 
     /// A synthesized store: `base` plays the target, `.snapshots`
     /// holds two real-shaped ids, a wrongly-shaped impostor, and a
-    /// snapshot of `home/martin/Documents` with one file in it.
+    /// snapshot of `home/user/Documents` with one file in it.
     struct Store {
         base: PathBuf,
     }
@@ -154,7 +154,7 @@ mod tests {
                 std::env::temp_dir().join(format!("koguma-snap-{name}-{}", std::process::id()));
             let store = base.join(".snapshots");
             for id in ["2026-08-08T134347", "2026-10-20T091500"] {
-                let doc = store.join(id).join("home/martin/Documents");
+                let doc = store.join(id).join("home/user/Documents");
                 std::fs::create_dir_all(&doc).unwrap();
                 std::fs::write(doc.join("notes.txt"), "as it was").unwrap();
             }
@@ -170,7 +170,7 @@ mod tests {
         }
 
         fn documents(&self) -> PathBuf {
-            self.base.join("home/martin/Documents")
+            self.base.join("home/user/Documents")
         }
     }
 
@@ -216,7 +216,7 @@ mod tests {
             resolved,
             store
                 .base
-                .join(".snapshots/2026-08-08T134347/home/martin/Documents")
+                .join(".snapshots/2026-08-08T134347/home/user/Documents")
         );
         // and the copy really reads: the file the engine "took" is there
         assert_eq!(
@@ -270,7 +270,7 @@ mod tests {
         let store = Store::new("nested");
         let inside = store
             .base
-            .join(".snapshots/2026-08-08T134347/home/martin/Documents");
+            .join(".snapshots/2026-08-08T134347/home/user/Documents");
         assert!(store.snapshots().snapshots_for(&inside).is_empty());
         assert!(
             store

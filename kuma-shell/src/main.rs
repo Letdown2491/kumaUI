@@ -162,9 +162,9 @@ fn main() {
             // windows close: gpui's default quit mode exits on the last
             // window close (QuitMode::Default on non-macOS, set above), so
             // the builder pins QuitMode::Explicit and the shell idles
-            // displayless (bus names held, and no logind sleep inhibitor:
-            // the shell deliberately takes no part in the suspend path)
-            // while the watch brings the surfaces back when outputs do.
+            // displayless (bus names held, and the sleep inhibitor that
+            // lock before suspend needs, see lock::connect) while the
+            // watch brings the surfaces back when outputs do.
             // Exit is the compositor's death, which is session end.
             let lock_state = lock.clone();
             kuma_shell::surfaces::init(
@@ -335,18 +335,12 @@ fn main() {
                         }
                         kuma_shell::msg::Request::NostrPanel => {
                             // The keybind's landing: the same open, no
-                            // offer. A second press toggles closed; the
-                            // panel belongs to whoever opened it last.
-                            let open = kuma_shell::panel::is_open(
-                                &kuma_shell::panel::PanelKind::Nostr,
+                            // offer, and a second press closes it, as
+                            // the README promises for `msg nostr`.
+                            kuma_shell::panel::toggle_panel(
+                                kuma_shell::panel::PanelKind::Nostr,
                                 cx,
                             );
-                            if !open {
-                                kuma_shell::panel::toggle_panel(
-                                    kuma_shell::panel::PanelKind::Nostr,
-                                    cx,
-                                );
-                            }
                         }
                     });
                 }
@@ -355,91 +349,117 @@ fn main() {
         });
 }
 
-fn run_cli(args: &[String]) -> i32 {
-    // version goes first: it must work with no session, no running
-    // instance and no IPC, straight off any tty
+/// What one `kuma-shell msg` command line asks for. The names and
+/// arguments people may rely on are listed in docs/compatibility.md;
+/// [`parse_cli`] also takes the older spellings, which keep working
+/// until 2.0 but are not documented (#222).
+#[derive(Debug, PartialEq)]
+enum Cli {
+    Version,
+    /// The lock screen's fingerprint helper, not for people (#216).
+    TouchHelper,
+    Volume(kuma_shell::msg::VolumeCmd),
+    MicMute,
+    Launcher,
+    QuickSettings,
+    KeepAwake,
+    Settings(Option<kuma_shell::settings_view::Page>),
+    Updates,
+    Switcher(kuma_shell::switcher::Step),
+    NotificationsPanel,
+    DoNotDisturb,
+    Notify {
+        title: Option<String>,
+        body: String,
+    },
+    NostrPanel,
+    Nostr(String),
+    Media(MediaAct),
+    /// The step in percent: negative darkens.
+    Brightness(i32),
+    /// The workspace's number, counting from 1.
+    Workspace(u32),
+    Layout(kuma_shell::session::LayoutTarget),
+}
+
+const USAGE: &str = "usage: kuma-shell msg <command>, where the command is one of:\n  launcher | quick-settings | keep-awake | settings [page] | updates | nostr [uri]\n  notifications | do-not-disturb | notify <title> <message>\n  switcher [next|previous|windows]\n  volume-up | volume-down | volume-mute | mic-mute\n  brightness-up [step] | brightness-down [step]\n  media <play-pause|stop|next|previous>\n  workspace <number> | layout <next|previous|number>";
+
+/// Read a command line, without acting on it. An error is the text to
+/// print before failing.
+fn parse_cli(args: &[String]) -> Result<Cli, String> {
+    use kuma_shell::msg::VolumeCmd;
     let mut iter = args.iter().map(String::as_str);
     let mut action = iter.next().unwrap_or_default();
+    // version goes first: it must work with no session, no running
+    // instance and no IPC, straight off any tty. `-V` and `version`
+    // are the older spellings.
     if action == "--version" || action == "-V" || action == "version" {
-        println!("{}", kuma_shell::version_line());
-        return 0;
+        return Ok(Cli::Version);
     }
-    // the lock screen's fingerprint helper, not for people (#216)
     if action == kuma_shell::touch_check::HELPER_ARG {
-        return kuma_shell::touch_check::run_helper();
+        return Ok(Cli::TouchHelper);
     }
-    // accepts both `kuma-shell volume-up` and noctalia-compatible `kuma-shell msg volume-up`
+    // `kuma-shell msg volume-up` is the documented form; the bare
+    // `kuma-shell volume-up` keeps working until 2.0
     if action == "msg" {
         action = iter.next().unwrap_or_default();
     }
-    let result = match action {
-        "volume-up" => cli_av(
-            &kuma_shell::msg::Request::Volume(kuma_shell::msg::VolumeCmd::Up),
-            || kuma_shell::sysmon::change_volume(5),
-        ),
-        "volume-down" => cli_av(
-            &kuma_shell::msg::Request::Volume(kuma_shell::msg::VolumeCmd::Down),
-            || kuma_shell::sysmon::change_volume(-5),
-        ),
-        "volume-mute" | "mute" => cli_av(
-            &kuma_shell::msg::Request::Volume(kuma_shell::msg::VolumeCmd::Mute),
-            kuma_shell::sysmon::toggle_mute,
-        ),
-        "mic-mute" => cli_av(
-            &kuma_shell::msg::Request::MicMute,
-            kuma_shell::sysmon::toggle_mic,
-        ),
-        "launcher-toggle" => kuma_shell::msg::send(&kuma_shell::msg::Request::Launcher),
-        "quick-settings" => kuma_shell::msg::send(&kuma_shell::msg::Request::QuickSettings),
-        "keep-awake" => kuma_shell::msg::send(&kuma_shell::msg::Request::KeepAwake),
+    let command = match action {
+        "volume-up" => Cli::Volume(VolumeCmd::Up),
+        "volume-down" => Cli::Volume(VolumeCmd::Down),
+        "volume-mute" | "mute" => Cli::Volume(VolumeCmd::Mute),
+        "mic-mute" => Cli::MicMute,
+        "launcher" | "launcher-toggle" => Cli::Launcher,
+        "quick-settings" => Cli::QuickSettings,
+        "keep-awake" => Cli::KeepAwake,
         "settings" => {
             use kuma_shell::settings_view::Page;
-            let page = match iter.next() {
-                None => None,
+            match iter.next() {
+                None => Cli::Settings(None),
                 Some(name) => match Page::named(name) {
-                    Some(page) => Some(page),
+                    Some(page) => Cli::Settings(Some(page)),
                     None => {
-                        eprintln!("kuma-shell: unknown settings page {name:?}");
                         let names: Vec<&str> = Page::ALL.into_iter().map(Page::name).collect();
-                        eprintln!("usage: kuma-shell msg settings [{}]", names.join("|"));
-                        return 1;
+                        return Err(format!(
+                            "kuma-shell: unknown settings page {name:?}\nusage: kuma-shell msg settings [{}]",
+                            names.join("|")
+                        ));
                     }
                 },
-            };
-            kuma_shell::msg::send(&kuma_shell::msg::Request::Settings(page))
+            }
         }
-        "updates" => kuma_shell::msg::send(&kuma_shell::msg::Request::Updates),
+        "updates" => Cli::Updates,
         // the switcher's keys (#198): `switcher` for Alt+Tab, then
-        // `back` for Alt+Shift+Tab and `windows` for Alt+`
+        // `previous` for Alt+Shift+Tab and `windows` for Alt+`
         "switcher" => {
             let step = match iter.next() {
                 None => Some(kuma_shell::switcher::Step::Next),
                 Some(name) => kuma_shell::switcher::Step::named(name),
             };
             match step {
-                Some(step) => kuma_shell::msg::send(&kuma_shell::msg::Request::Switcher(step)),
-                None => {
-                    eprintln!("usage: kuma-shell msg switcher [next|back|windows]");
-                    return 1;
-                }
+                Some(step) => Cli::Switcher(step),
+                None => return Err("usage: kuma-shell msg switcher [next|previous|windows]".into()),
             }
         }
-        "notifications" => kuma_shell::msg::send(&kuma_shell::msg::Request::NotificationsPanel),
-        "notifications-dnd" => kuma_shell::msg::send(&kuma_shell::msg::Request::Notifications),
-        // the terminal's road, exposed for testing the same pipe
-        // kuma-term's OSC 9/777 notifications ride: `kuma-shell notify
-        // <title> <body>` (or `msg notify`), body from the rest
+        "notifications" => Cli::NotificationsPanel,
+        "do-not-disturb" | "notifications-dnd" => Cli::DoNotDisturb,
+        // the same push kuma-term's OSC 9/777 notifications make: the
+        // first argument is the title, the rest the message; a lone
+        // argument is a message with no title
         "notify" => {
-            let rest = iter.collect::<Vec<_>>().join(" ");
-            let (title, body) = match rest.split_once(' ') {
-                Some((title, body)) => (Some(title.to_string()), body.to_string()),
-                None => (None, rest),
+            let rest: Vec<&str> = iter.collect();
+            let (title, body) = match rest.as_slice() {
+                [] => (None, String::new()),
+                [body] => (None, body.to_string()),
+                [title, body @ ..] => (
+                    Some(title.to_string()).filter(|title| !title.is_empty()),
+                    body.join(" "),
+                ),
             };
             if body.is_empty() {
-                eprintln!("usage: kuma-shell msg notify <title> <body>");
-                return 1;
+                return Err("usage: kuma-shell msg notify <title> <message>".into());
             }
-            kuma_shell::msg::send(&kuma_shell::msg::Request::Notify { title, body })
+            Cli::Notify { title, body }
         }
         // the scheme handler's road: `kuma-shell msg nostr <nostrconnect://…>`,
         // the URI is argv end to end, never a shell string. Bare
@@ -447,82 +467,105 @@ fn run_cli(args: &[String]) -> i32 {
         "nostr" => {
             let uri = iter.collect::<Vec<_>>().join(" ");
             if uri.is_empty() {
-                kuma_shell::msg::send(&kuma_shell::msg::Request::NostrPanel)
+                Cli::NostrPanel
             } else {
-                kuma_shell::msg::send(&kuma_shell::msg::Request::Nostr(uri))
+                Cli::Nostr(uri)
             }
         }
-        // the running shell knows which player was used last; with no
-        // shell to ask, the CLI picks one itself
         "media" => match iter.next() {
-            Some("play-pause" | "toggle") => cli_media(MediaAct::PlayPause),
-            Some("stop") => cli_media(MediaAct::Stop),
-            Some("next") => cli_media(MediaAct::Next),
-            Some("previous" | "prev") => cli_media(MediaAct::Previous),
+            Some("play-pause" | "toggle") => Cli::Media(MediaAct::PlayPause),
+            Some("stop") => Cli::Media(MediaAct::Stop),
+            Some("next") => Cli::Media(MediaAct::Next),
+            Some("previous" | "prev") => Cli::Media(MediaAct::Previous),
             other => {
-                eprintln!("kuma-shell: unknown media command {other:?}");
-                eprintln!("usage: kuma-shell msg media <play-pause|stop|next|previous>");
-                return 1;
+                return Err(format!(
+                    "kuma-shell: unknown media command {other:?}\nusage: kuma-shell msg media <play-pause|stop|next|previous>"
+                ));
             }
         },
-        // optional step: `msg brightness-up 10` (default 5)
-        "brightness-up" => {
-            let step = iter.next().and_then(|step| step.parse().ok()).unwrap_or(5);
-            // the wire's Up steps by the shell's own five; a custom
-            // step stays standalone, which steps exactly
-            if step == 5 {
-                cli_av(
-                    &kuma_shell::msg::Request::Brightness(kuma_shell::msg::BrightnessCmd::Up),
-                    move || kuma_shell::sysmon::change_brightness(step),
-                )
-            } else {
-                kuma_shell::sysmon::change_brightness(step)
-            }
-        }
-        "brightness-down" => {
-            let step = iter.next().and_then(|step| step.parse().ok()).unwrap_or(5);
-            if step == 5 {
-                cli_av(
-                    &kuma_shell::msg::Request::Brightness(kuma_shell::msg::BrightnessCmd::Down),
-                    move || kuma_shell::sysmon::change_brightness(-step),
-                )
-            } else {
-                kuma_shell::sysmon::change_brightness(-step)
-            }
-        }
-        "workspace" => {
-            let Some(number) = iter.next().and_then(|n| n.parse().ok()) else {
-                eprintln!("usage: kuma-shell msg workspace <1-based workspace number>");
-                return 1;
-            };
-            kuma_shell::session::focus_workspace_index(number)
-        }
-        // the keyboard layout: `msg layout next|prev|<0-based index>`.
-        // The compositor's own road, the workspace verb's shape: no
-        // shell round trip, a keybind works even mid-restart of the
-        // shell, and the mirror hears of the switch through the
-        // compositor's own event.
+        // optional step: `msg brightness-up 10` (default 5, also when
+        // the step is not a number), at most the whole range
+        "brightness-up" => Cli::Brightness(brightness_step(iter.next())),
+        "brightness-down" => Cli::Brightness(-brightness_step(iter.next())),
+        "workspace" => match iter.next().and_then(|n| n.parse::<u32>().ok()) {
+            Some(number @ 1..=255) => Cli::Workspace(number),
+            _ => return Err("usage: kuma-shell msg workspace <number, counting from 1>".into()),
+        },
+        // the keyboard layout: `msg layout next|previous|<number>`,
+        // counting from 1 like workspaces
         "layout" => {
+            let usage = "usage: kuma-shell msg layout <next|previous|number, counting from 1>";
             let Some(argument) = iter.next() else {
-                eprintln!("usage: kuma-shell msg layout <next|prev|0-based layout index>");
-                return 1;
+                return Err(usage.into());
             };
             match kuma_shell::session::parse_layout_target(argument) {
-                Some(target) => kuma_shell::session::switch_layout(target),
-                None => {
-                    eprintln!("kuma-shell: unknown layout {argument:?}");
-                    eprintln!("usage: kuma-shell msg layout <next|prev|0-based layout index>");
-                    return 1;
-                }
+                Some(target) => Cli::Layout(target),
+                None => return Err(format!("kuma-shell: unknown layout {argument:?}\n{usage}")),
             }
         }
-        other => {
-            eprintln!("kuma-shell: unknown command {other:?}");
-            eprintln!(
-                "usage: kuma-shell [msg] volume-up | volume-down | volume-mute | mute | mic-mute | launcher-toggle | quick-settings | keep-awake | settings [page] | updates | notifications | notifications-dnd | nostr [uri] | media <play-pause|stop|next|previous> | brightness-up [step] | brightness-down [step] | workspace <n> | layout <next|prev|n>"
-            );
+        other => return Err(format!("kuma-shell: unknown command {other:?}\n{USAGE}")),
+    };
+    Ok(command)
+}
+
+/// A brightness step from the command line: 5 when absent or not a
+/// number, and never past 100 either way, so a huge step can't wrap.
+fn brightness_step(argument: Option<&str>) -> i32 {
+    argument
+        .and_then(|step| step.parse::<i32>().ok())
+        .unwrap_or(5)
+        .clamp(-100, 100)
+}
+
+fn run_cli(args: &[String]) -> i32 {
+    use kuma_shell::msg::{BrightnessCmd, Request, send};
+    let command = match parse_cli(args) {
+        Ok(command) => command,
+        Err(message) => {
+            eprintln!("{message}");
             return 1;
         }
+    };
+    let result = match command {
+        Cli::Version => {
+            println!("{}", kuma_shell::version_line());
+            return 0;
+        }
+        Cli::TouchHelper => return kuma_shell::touch_check::run_helper(),
+        Cli::Volume(cmd) => cli_av(&Request::Volume(cmd), move || match cmd {
+            kuma_shell::msg::VolumeCmd::Up => kuma_shell::sysmon::change_volume(5),
+            kuma_shell::msg::VolumeCmd::Down => kuma_shell::sysmon::change_volume(-5),
+            kuma_shell::msg::VolumeCmd::Mute => kuma_shell::sysmon::toggle_mute(),
+        }),
+        Cli::MicMute => cli_av(&Request::MicMute, kuma_shell::sysmon::toggle_mic),
+        Cli::Launcher => send(&Request::Launcher),
+        Cli::QuickSettings => send(&Request::QuickSettings),
+        Cli::KeepAwake => send(&Request::KeepAwake),
+        Cli::Settings(page) => send(&Request::Settings(page)),
+        Cli::Updates => send(&Request::Updates),
+        Cli::Switcher(step) => send(&Request::Switcher(step)),
+        Cli::NotificationsPanel => send(&Request::NotificationsPanel),
+        Cli::DoNotDisturb => send(&Request::Notifications),
+        Cli::Notify { title, body } => send(&Request::Notify { title, body }),
+        Cli::NostrPanel => send(&Request::NostrPanel),
+        Cli::Nostr(uri) => send(&Request::Nostr(uri)),
+        // the running shell knows which player was used last; with no
+        // shell to ask, the CLI picks one itself
+        Cli::Media(act) => cli_media(act),
+        // the wire's Up and Down step by the shell's own five; a
+        // custom step stays standalone, which steps exactly
+        Cli::Brightness(5) => cli_av(&Request::Brightness(BrightnessCmd::Up), || {
+            kuma_shell::sysmon::change_brightness(5)
+        }),
+        Cli::Brightness(-5) => cli_av(&Request::Brightness(BrightnessCmd::Down), || {
+            kuma_shell::sysmon::change_brightness(-5)
+        }),
+        Cli::Brightness(step) => kuma_shell::sysmon::change_brightness(step),
+        Cli::Workspace(number) => kuma_shell::session::focus_workspace_index(number),
+        // the compositor's own road, the workspace command's shape: no
+        // shell round trip, so a keybind works even while the shell
+        // restarts
+        Cli::Layout(target) => kuma_shell::session::switch_layout(target),
     };
     if let Err(err) = result {
         eprintln!("kuma-shell: {err:#}");
@@ -578,5 +621,180 @@ mod tests {
         assert_eq!(run_cli(&["--version".to_string()]), 0);
         assert_eq!(run_cli(&["-V".to_string()]), 0);
         assert_eq!(run_cli(&["version".to_string()]), 0);
+    }
+
+    fn parse(line: &str) -> Result<Cli, String> {
+        let args: Vec<String> = line.split(' ').map(String::from).collect();
+        parse_cli(&args)
+    }
+
+    /// The command lines docs/compatibility.md promises, one per line
+    /// of its `promised-commands` block.
+    fn promised_commands() -> Vec<&'static str> {
+        let doc = include_str!("../../docs/compatibility.md");
+        let block = doc
+            .split("```promised-commands\n")
+            .nth(1)
+            .and_then(|rest| rest.split("```").next())
+            .expect("docs/compatibility.md lists the promised commands");
+        block.lines().filter(|line| !line.is_empty()).collect()
+    }
+
+    /// What each promised command means. A promise is kept by meaning,
+    /// not by parsing: `layout 1` once meant the second layout.
+    fn promised_meaning(line: &str) -> Option<Cli> {
+        use kuma_shell::msg::VolumeCmd;
+        use kuma_shell::session::LayoutTarget;
+        use kuma_shell::settings_view::Page;
+        use kuma_shell::switcher::Step;
+        Some(match line {
+            "kuma-shell msg launcher" => Cli::Launcher,
+            "kuma-shell msg quick-settings" => Cli::QuickSettings,
+            "kuma-shell msg keep-awake" => Cli::KeepAwake,
+            "kuma-shell msg settings" => Cli::Settings(None),
+            "kuma-shell msg settings bar" => Cli::Settings(Some(Page::Bar)),
+            "kuma-shell msg settings widgets" => Cli::Settings(Some(Page::Widgets)),
+            "kuma-shell msg settings dock" => Cli::Settings(Some(Page::Dock)),
+            "kuma-shell msg settings displays" => Cli::Settings(Some(Page::Displays)),
+            "kuma-shell msg settings idle" => Cli::Settings(Some(Page::Idle)),
+            "kuma-shell msg settings wallpapers" => Cli::Settings(Some(Page::Backgrounds)),
+            "kuma-shell msg settings about" => Cli::Settings(Some(Page::About)),
+            "kuma-shell msg updates" => Cli::Updates,
+            "kuma-shell msg nostr" => Cli::NostrPanel,
+            "kuma-shell msg nostr nostrconnect://example" => {
+                Cli::Nostr("nostrconnect://example".into())
+            }
+            "kuma-shell msg notifications" => Cli::NotificationsPanel,
+            "kuma-shell msg do-not-disturb" => Cli::DoNotDisturb,
+            "kuma-shell msg notify Title The message" => Cli::Notify {
+                title: Some("Title".into()),
+                body: "The message".into(),
+            },
+            "kuma-shell msg notify The-message-alone" => Cli::Notify {
+                title: None,
+                body: "The-message-alone".into(),
+            },
+            "kuma-shell msg switcher" | "kuma-shell msg switcher next" => Cli::Switcher(Step::Next),
+            "kuma-shell msg switcher previous" => Cli::Switcher(Step::Back),
+            "kuma-shell msg switcher windows" => Cli::Switcher(Step::Windows),
+            "kuma-shell msg volume-up" => Cli::Volume(VolumeCmd::Up),
+            "kuma-shell msg volume-down" => Cli::Volume(VolumeCmd::Down),
+            "kuma-shell msg volume-mute" => Cli::Volume(VolumeCmd::Mute),
+            "kuma-shell msg mic-mute" => Cli::MicMute,
+            "kuma-shell msg brightness-up" => Cli::Brightness(5),
+            "kuma-shell msg brightness-up 10" => Cli::Brightness(10),
+            "kuma-shell msg brightness-down" => Cli::Brightness(-5),
+            "kuma-shell msg brightness-down 10" => Cli::Brightness(-10),
+            "kuma-shell msg media play-pause" => Cli::Media(MediaAct::PlayPause),
+            "kuma-shell msg media stop" => Cli::Media(MediaAct::Stop),
+            "kuma-shell msg media next" => Cli::Media(MediaAct::Next),
+            "kuma-shell msg media previous" => Cli::Media(MediaAct::Previous),
+            "kuma-shell msg workspace 1" => Cli::Workspace(1),
+            "kuma-shell msg layout next" => Cli::Layout(LayoutTarget::Next),
+            "kuma-shell msg layout previous" => Cli::Layout(LayoutTarget::Prev),
+            // counting from 1: the first layout, index 0
+            "kuma-shell msg layout 1" => Cli::Layout(LayoutTarget::Index(0)),
+            "kuma-shell --version" => Cli::Version,
+            _ => return None,
+        })
+    }
+
+    #[test]
+    fn every_promised_command_means_what_it_meant() {
+        let commands = promised_commands();
+        assert!(commands.len() > 20, "the list is all there");
+        for line in commands {
+            let args = line
+                .strip_prefix("kuma-shell ")
+                .unwrap_or_else(|| panic!("{line:?} starts with kuma-shell"));
+            let meaning = promised_meaning(line)
+                .unwrap_or_else(|| panic!("{line:?} is promised: give it its meaning here"));
+            assert_eq!(parse(args), Ok(meaning), "{line:?} must keep its meaning");
+        }
+    }
+
+    #[test]
+    fn the_older_spellings_mean_what_the_new_ones_do() {
+        // kept until 2.0 (#222): kumaOS and people's own key bindings
+        // use some of them
+        let same = [
+            ("volume-up", "msg volume-up"),
+            ("msg launcher-toggle", "msg launcher"),
+            ("msg notifications-dnd", "msg do-not-disturb"),
+            ("msg mute", "msg volume-mute"),
+            ("msg media toggle", "msg media play-pause"),
+            ("msg media prev", "msg media previous"),
+            ("msg layout prev", "msg layout previous"),
+            ("msg switcher back", "msg switcher previous"),
+            ("-V", "--version"),
+            ("version", "--version"),
+        ];
+        for (old, new) in same {
+            assert_eq!(parse(old), parse(new), "{old:?} still means {new:?}");
+            assert!(parse(new).is_ok());
+        }
+    }
+
+    #[test]
+    fn notify_takes_the_first_argument_as_the_title() {
+        let args = ["msg", "notify", "Build done", "all", "good"].map(String::from);
+        assert_eq!(
+            parse_cli(&args),
+            Ok(Cli::Notify {
+                title: Some("Build done".into()),
+                body: "all good".into(),
+            })
+        );
+        // one argument is a message with no title
+        let args = ["msg", "notify", "just this"].map(String::from);
+        assert_eq!(
+            parse_cli(&args),
+            Ok(Cli::Notify {
+                title: None,
+                body: "just this".into(),
+            })
+        );
+        assert!(parse("msg notify").is_err());
+    }
+
+    #[test]
+    fn layouts_and_workspaces_count_from_1() {
+        use kuma_shell::session::LayoutTarget;
+        assert_eq!(
+            parse("msg layout 1"),
+            Ok(Cli::Layout(LayoutTarget::Index(0)))
+        );
+        assert!(parse("msg layout 0").is_err());
+        assert_eq!(parse("msg workspace 1"), Ok(Cli::Workspace(1)));
+        assert_eq!(parse("msg workspace 255"), Ok(Cli::Workspace(255)));
+        assert!(parse("msg workspace 0").is_err());
+        assert!(parse("msg workspace 256").is_err());
+        assert_eq!(
+            parse("msg brightness-up 2147483647"),
+            Ok(Cli::Brightness(100))
+        );
+        assert_eq!(
+            parse("msg brightness-down -2147483648"),
+            Ok(Cli::Brightness(100))
+        );
+    }
+
+    #[test]
+    fn a_brightness_step_that_is_not_a_number_is_5() {
+        assert_eq!(parse("msg brightness-up"), Ok(Cli::Brightness(5)));
+        assert_eq!(parse("msg brightness-up 1O"), Ok(Cli::Brightness(5)));
+        assert_eq!(parse("msg brightness-down 10"), Ok(Cli::Brightness(-10)));
+    }
+
+    #[test]
+    fn unknown_commands_fail_with_the_usage() {
+        let err = parse("msg sideways").unwrap_err();
+        assert!(err.contains("usage: kuma-shell msg"));
+        // the usage shows only the documented names
+        assert!(err.contains("launcher") && !err.contains("launcher-toggle"));
+        assert!(err.contains("do-not-disturb") && !err.contains("notifications-dnd"));
+        assert!(parse("msg media sideways").is_err());
+        assert!(parse("msg switcher sideways").is_err());
+        assert!(parse("msg settings sideways").is_err());
     }
 }

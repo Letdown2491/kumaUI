@@ -37,10 +37,7 @@ pub(crate) fn read(pid: u32) -> Option<Detail> {
             let name = std::fs::read_to_string(format!("/proc/{}/comm", stat.parent));
             (stat.parent, name.unwrap_or_default().trim().to_string())
         }),
-        user: uid.map(|uid| {
-            let passwd = std::fs::read_to_string("/etc/passwd").unwrap_or_default();
-            user_name(&passwd, uid).unwrap_or_else(|| uid.to_string())
-        }),
+        user: uid.map(|uid| account_name(uid).unwrap_or_else(|| uid.to_string())),
         state: state_words(stat.state),
         threads: Some(stat.threads),
         started: stat.start_ticks as f64 / ticks_per_second(),
@@ -86,6 +83,32 @@ fn parse_uid(status: &str) -> Option<u32> {
     line.split_whitespace().nth(1)?.parse().ok()
 }
 
+/// A uid's account name, through the system's own lookup (NSS), so
+/// systemd-homed, SSSD and LDAP accounts have names too, not only the
+/// ones in /etc/passwd.
+fn account_name(uid: u32) -> Option<String> {
+    let mut buf = vec![0 as libc::c_char; 4096];
+    loop {
+        let mut entry: libc::passwd = unsafe { std::mem::zeroed() };
+        let mut found: *mut libc::passwd = std::ptr::null_mut();
+        // SAFETY: the entry, the buffer and its length, and the result
+        // pointer are all ours and live for the call
+        let err =
+            unsafe { libc::getpwuid_r(uid, &mut entry, buf.as_mut_ptr(), buf.len(), &mut found) };
+        if err == libc::ERANGE && buf.len() < 1 << 20 {
+            buf.resize(buf.len() * 2, 0);
+            continue;
+        }
+        if err != 0 || found.is_null() || entry.pw_name.is_null() {
+            return None;
+        }
+        // SAFETY: pw_name points into `buf`, NUL-terminated by getpwuid_r
+        let name = unsafe { std::ffi::CStr::from_ptr(entry.pw_name) };
+        return Some(name.to_string_lossy().into_owned());
+    }
+}
+
+#[cfg(test)]
 fn user_name(passwd: &str, uid: u32) -> Option<String> {
     passwd.lines().find_map(|line| {
         let mut fields = line.split(':');
@@ -137,6 +160,8 @@ mod tests {
         let passwd = "root:x:0:0:root:/root:/bin/bash\nbear:x:1000:1000::/home/bear:/bin/fish\n";
         assert_eq!(user_name(passwd, 1000).as_deref(), Some("bear"));
         assert_eq!(user_name(passwd, 5), None);
+        // the system's lookup knows root wherever this runs
+        assert_eq!(account_name(0).as_deref(), Some("root"));
     }
 
     #[test]

@@ -111,25 +111,26 @@ pub const SOFT_DIVIDER: u32 = 0x45475A66;
 /// a consumer understands. Values are bare hex; a consumer that
 /// wants alpha finds it on the panel colors it may carry.
 pub fn palette_text(theme: &Theme) -> String {
-    // alpha carriers (panel_bg, divider_soft) fold down to plain RGB:
-    // the file is a handshake for opaque-surface consumers
-    let rgb = |value: u32| {
-        if value > 0xFFFFFF { value >> 8 } else { value }
-    };
+    // the alpha carriers (panel_bg, divider_soft: RRGGBBAA) fold down
+    // to plain RGB: the file is a handshake for opaque-surface
+    // consumers. Folded by which color it is, not by its value, which
+    // can't tell a dark color with alpha from an opaque one.
+    let alpha = |value: u32| value >> 8;
+    let rgb = |value: u32| value;
     let mut out = String::new();
     for (key, value) in [
-        ("panel_bg", theme.panel_bg),
-        ("surface", theme.surface),
-        ("surface_hover", theme.surface_hover),
-        ("inset", theme.inset),
-        ("divider", theme.divider),
-        ("divider_soft", theme.divider_soft),
-        ("text", theme.text),
-        ("text_dim", theme.text_dim),
-        ("accent", theme.accent),
-        ("accent_text", theme.accent_text),
+        ("panel_bg", alpha(theme.panel_bg)),
+        ("surface", rgb(theme.surface)),
+        ("surface_hover", rgb(theme.surface_hover)),
+        ("inset", rgb(theme.inset)),
+        ("divider", rgb(theme.divider)),
+        ("divider_soft", alpha(theme.divider_soft)),
+        ("text", rgb(theme.text)),
+        ("text_dim", rgb(theme.text_dim)),
+        ("accent", rgb(theme.accent)),
+        ("accent_text", rgb(theme.accent_text)),
     ] {
-        out.push_str(&format!("{key}={:06x}\n", rgb(value)));
+        out.push_str(&format!("{key}={value:06x}\n"));
     }
     out
 }
@@ -146,15 +147,12 @@ mod tests {
         // fold to RGB the way palette_text folds them.
         let theme = Theme::default();
         let palette = kuma_platform::palette::Palette::default();
-        let fold = |value: u32| {
-            if value > 0xFFFFFF { value >> 8 } else { value }
-        };
-        assert_eq!(fold(theme.panel_bg), palette.panel_bg);
+        assert_eq!(theme.panel_bg >> 8, palette.panel_bg);
         assert_eq!(theme.surface, palette.surface);
         assert_eq!(theme.surface_hover, palette.surface_hover);
         assert_eq!(theme.inset, palette.inset);
         assert_eq!(theme.divider, palette.divider);
-        assert_eq!(fold(theme.divider_soft), palette.divider_soft);
+        assert_eq!(theme.divider_soft >> 8, palette.divider_soft);
         assert_eq!(theme.text, palette.text);
         assert_eq!(theme.text_dim, palette.text_dim);
         assert_eq!(theme.accent, palette.accent);

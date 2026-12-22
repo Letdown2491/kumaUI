@@ -82,6 +82,10 @@ pub enum Job {
     Fedora,
 }
 
+/// kuma as root, by its full path: through PATH, a `kuma` in
+/// ~/.local/bin would get root once the password is typed.
+const KUMA_AS_ROOT: &str = "/usr/bin/kuma";
+
 impl Job {
     fn name(self) -> &'static str {
         match self {
@@ -92,8 +96,8 @@ impl Job {
 
     fn args(self) -> [&'static str; 3] {
         match self {
-            Job::Release => ["kuma", "upgrade", "--yes"],
-            Job::Fedora => ["kuma", "update", "--yes"],
+            Job::Release => [KUMA_AS_ROOT, "upgrade", "--yes"],
+            Job::Fedora => [KUMA_AS_ROOT, "update", "--yes"],
         }
     }
 }
@@ -593,12 +597,10 @@ fn never_asks() -> Result<std::ffi::OsString, String> {
     static DIR: OnceLock<Result<PathBuf, String>> = OnceLock::new();
     let dir = DIR
         .get_or_init(|| {
-            let runtime = std::env::var_os("XDG_RUNTIME_DIR")
-                .filter(|dir| !dir.is_empty())
-                .ok_or_else(|| {
-                    "XDG_RUNTIME_DIR is not set, so kuma could not be checked safely".to_string()
-                })?;
-            let dir = PathBuf::from(runtime).join("kuma-shell").join("never-asks");
+            let runtime = kuma_platform::xdg::runtime_dir().ok_or_else(|| {
+                "XDG_RUNTIME_DIR is not set, so kuma could not be checked safely".to_string()
+            })?;
+            let dir = runtime.join("kuma-shell").join("never-asks");
             write_stand_in(&dir, SUDO)
                 .map_err(|err| format!("could not prepare the check: {err}"))?;
             Ok(dir)
@@ -954,7 +956,7 @@ fn version_parts(version: &str) -> Option<Vec<u64>> {
 /// kuma writes its own notes; see `step_text`); stdout carries the closing
 /// document that says whether anything was staged.
 fn run_action(job: Job, watch: Arc<Mutex<Option<String>>>, done: Arc<AtomicBool>) -> ApplyOutcome {
-    let mut child = match Command::new("pkexec")
+    let mut child = match Command::new(crate::firmware::PKEXEC)
         .args(job.args())
         .arg("--json")
         .stdin(Stdio::null())

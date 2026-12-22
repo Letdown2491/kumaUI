@@ -35,20 +35,15 @@ impl Browser {
     /// View state across restarts: one tiny key=value file under
     /// ~/.config. Not a settings system, just the knobs you set once
     /// and expect to keep.
-    pub(super) fn state_path() -> Option<PathBuf> {
+    pub(super) fn state_path() -> PathBuf {
         kuma_platform::config::state_file("kuma-files")
     }
 
     pub(super) fn load_state(&mut self, cli_dir: Option<&Path>) {
-        // no state file (or no config dir): the CLI dir, if any, is
-        // still the whole session, so do not drop it on the floor
-        let Some(path) = Self::state_path() else {
-            if let Some(dir) = cli_dir {
-                self.tab_mut().source = Source::Dir(dir.to_path_buf());
-            }
-            return;
-        };
-        let Ok(text) = fs::read_to_string(path) else {
+        // no state file: the CLI dir, if any, is still the whole
+        // session, so do not drop it on the floor
+        let path = Self::state_path();
+        let Some(text) = kuma_platform::config::read(&path) else {
             if let Some(dir) = cli_dir {
                 self.tab_mut().source = Source::Dir(dir.to_path_buf());
             }
@@ -174,9 +169,7 @@ impl Browser {
     }
 
     pub(super) fn save_state_now(&mut self) {
-        let Some(path) = Self::state_path() else {
-            return;
-        };
+        let path = Self::state_path();
         if let Some(dir) = path.parent()
             && let Err(err) = fs::create_dir_all(dir)
         {
@@ -239,13 +232,22 @@ impl Browser {
             ),
             ("scale".into(), self.scale.to_string()),
         ];
+        // the file is UTF-8 lines: a path that isn't UTF-8, or that holds
+        // a line break, would come back as another path, so it isn't kept
+        let exact = |path: &Path| {
+            path.to_str()
+                .filter(|text| !text.contains(['\n', '\r']))
+                .map(str::to_string)
+        };
         for (i, tab) in self.tabs.iter().enumerate() {
-            if let Some(dir) = tab.current_dir() {
-                records.push((format!("tab{i}"), dir.display().to_string()));
+            if let Some(dir) = tab.current_dir().and_then(exact) {
+                records.push((format!("tab{i}"), dir));
             }
         }
         for (i, path) in self.place_order.iter().enumerate() {
-            records.push((format!("place{i}"), path.display().to_string()));
+            if let Some(path) = exact(path) {
+                records.push((format!("place{i}"), path));
+            }
         }
         records.push(("active".into(), self.active.to_string()));
         records

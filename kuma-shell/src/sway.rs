@@ -49,14 +49,8 @@ pub(crate) fn socket_path() -> Result<PathBuf> {
     if let Ok(path) = std::env::var("SWAYSOCK") {
         return Ok(PathBuf::from(path));
     }
-    let runtime_dir = std::env::var("XDG_RUNTIME_DIR").context("XDG_RUNTIME_DIR is not set")?;
-    std::fs::read_dir(&runtime_dir)?
-        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
-        .find(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| name.starts_with("sway-ipc.") && name.ends_with(".sock"))
-        })
+    let runtime_dir = kuma_platform::xdg::runtime_dir().context("XDG_RUNTIME_DIR is not set")?;
+    kuma_platform::niri::live_socket(&runtime_dir, "sway-ipc.")
         .context("no sway IPC socket found in XDG_RUNTIME_DIR")
 }
 

@@ -21,6 +21,19 @@ if [ ! -d vendor/gpui ]; then
   echo "build: gpui is missing; run ./scripts/vendor-gpui.sh first" >&2
   exit 1
 fi
+# the vendor tree must be the pin and patches this checkout names: a pull
+# that moves either leaves a stale tree behind otherwise
+if [ "$(cat vendor/gpui/.kumaui-stamp 2>/dev/null)" != "$(./scripts/vendor-gpui.sh --stamp)" ]; then
+  echo "build: vendor/gpui is not the gpui this checkout pins and patches; run ./scripts/vendor-gpui.sh" >&2
+  exit 1
+fi
+
+# the stamp names the commit; uncommitted changes aren't in it, so say so
+# (its shape, g and seven hex digits, is a contract with kumaOS)
+sha=$(git rev-parse --short=7 HEAD 2>/dev/null || echo unknown)
+if ! git diff --quiet HEAD 2>/dev/null; then
+  echo "build: the tree has uncommitted changes; --version will still say g$sha" >&2
+fi
 
 if ! podman image exists "$IMAGE"; then
   # kumaui-, not kuma-: kumaOS builds its own kuma-dev-gcc on another
@@ -36,12 +49,21 @@ podman run --rm \
   -v "$PWD":/work:Z -w /work \
   -v "${KUMA_CARGO_HOME:-kumaui-cargo-home}":/root/.cargo \
   -v "${KUMA_RUSTUP_HOME:-kumaui-rustup-home}":/root/.rustup \
-  --env KUMA_GIT_SHA="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)" \
+  --env KUMA_GIT_SHA="$sha" \
   "$IMAGE" \
   bash -c '
     if [ ! -x /root/.cargo/bin/cargo ]; then
-      curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs |
-        sh -s -- -y --profile minimal --default-toolchain 1.100.1
+      # rustup-init pinned by version and checksum; the toolchain itself
+      # comes from rust-toolchain.toml on the first cargo run
+      # it must be called rustup-init: rustup picks its role by its name
+      dir=$(mktemp -d)
+      init="$dir/rustup-init"
+      curl --proto "=https" --tlsv1.2 -fsSL -o "$init" \
+        https://static.rust-lang.org/rustup/archive/1.29.3/x86_64-unknown-linux-gnu/rustup-init
+      echo "b1c8cb14e30889e7e2999e6b69e62d9e9b9ffc0f4df8180564d306d9680e6c55  $init" | sha256sum --check --quiet
+      chmod +x "$init"
+      "$init" -y --profile minimal --default-toolchain none
+      rm -rf "$dir"
     fi
     export PATH=/root/.cargo/bin:$PATH
     cargo "$@"
@@ -49,7 +71,16 @@ podman run --rm \
 
 # keep the binary niri's `spawn` finds fresh, and install kuma-files
 # for the session: binary, menu entry, icon, directory-handler binding
-if [ "${1:-}" = "build" ] && [ "${KUMA_INSTALL:-1}" != 0 ]; then
+# only a release build installs: a debug build leaves target/release as
+# it was, and installing that would ship whatever an older build left
+release=0
+for arg in "$@"; do
+  [ "$arg" = "--release" ] && release=1
+done
+if [ "${1:-}" = "build" ] && [ "${KUMA_INSTALL:-1}" != 0 ] && [ "$release" = 0 ]; then
+  echo "build: not installing a build without --release" >&2
+fi
+if [ "${1:-}" = "build" ] && [ "${KUMA_INSTALL:-1}" != 0 ] && [ "$release" = 1 ]; then
   # a program built against libraries this computer lacks (a container
   # on another Fedora than the host's) cannot start: install nothing
   for app in kuma-shell kuma-term kuma-greeter kuma-files kuma-monitor; do
@@ -62,25 +93,32 @@ if [ "${1:-}" = "build" ] && [ "${KUMA_INSTALL:-1}" != 0 ]; then
       exit 1
     fi
   done
-  mkdir -p ~/.local/bin
-  # rename(2) over a running binary works where cp fails with Text file busy
-  cp target/release/kuma-shell ~/.local/bin/kuma-shell.new
-  mv -f ~/.local/bin/kuma-shell.new ~/.local/bin/kuma-shell
+  mkdir -p ~/.local/bin ~/.local/share/applications \
+    ~/.local/share/icons/hicolor/256x256/apps
+  # each app only when this build made it (a `-p kuma-files` build on a
+  # fresh checkout has no shell). rename(2) over a running binary works
+  # where cp fails with Text file busy
+  if [ -f target/release/kuma-shell ]; then
+    cp target/release/kuma-shell ~/.local/bin/kuma-shell.new
+    mv -f ~/.local/bin/kuma-shell.new ~/.local/bin/kuma-shell
+  fi
   # kuma-term: binary plus menu entry, so Mod+T and the launcher find it
-  cp target/release/kuma-term ~/.local/bin/kuma-term.new
-  mv -f ~/.local/bin/kuma-term.new ~/.local/bin/kuma-term
+  if [ -f target/release/kuma-term ]; then
+    cp target/release/kuma-term ~/.local/bin/kuma-term.new
+    mv -f ~/.local/bin/kuma-term.new ~/.local/bin/kuma-term
+    sed "s|@BIN@|$HOME/.local/bin|" kuma-term/packaging/kuma-term.desktop.in \
+      > ~/.local/share/applications/kuma-term.desktop
+    # png, not svg: same reason as Koguma's, the shell tints svgs
+    cp kuma-term/packaging/kuma-term.png \
+      ~/.local/share/icons/hicolor/256x256/apps/kuma-term.png
+  fi
   # kuma-greeter: binary only, no menu entry or icon: the launcher never
   # starts it (greetd runs the image's copy at login); a local copy
   # keeps --version and scripting on the current build
-  cp target/release/kuma-greeter ~/.local/bin/kuma-greeter.new
-  mv -f ~/.local/bin/kuma-greeter.new ~/.local/bin/kuma-greeter
-  mkdir -p ~/.local/share/applications \
-    ~/.local/share/icons/hicolor/256x256/apps
-  sed "s|@BIN@|$HOME/.local/bin|" kuma-term/packaging/kuma-term.desktop.in \
-    > ~/.local/share/applications/kuma-term.desktop
-  # png, not svg: same reason as Koguma's, the shell tints svgs
-  cp kuma-term/packaging/kuma-term.png \
-    ~/.local/share/icons/hicolor/256x256/apps/kuma-term.png
+  if [ -f target/release/kuma-greeter ]; then
+    cp target/release/kuma-greeter ~/.local/bin/kuma-greeter.new
+    mv -f ~/.local/bin/kuma-greeter.new ~/.local/bin/kuma-greeter
+  fi
   if [ -f target/release/kuma-files ]; then
     cp target/release/kuma-files ~/.local/bin/kuma-files.new
     mv -f ~/.local/bin/kuma-files.new ~/.local/bin/kuma-files

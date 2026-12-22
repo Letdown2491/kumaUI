@@ -39,10 +39,8 @@ pub fn icon_roots() -> Vec<PathBuf> {
     let mut roots = Vec::new();
     // user-installed icons first: the XDG spec gives the user data dir
     // precedence, and first root seen wins same-rank ties in the index
-    if let Ok(data_home) = std::env::var("XDG_DATA_HOME") {
-        roots.push(PathBuf::from(data_home).join("icons"));
-    } else if let Ok(home) = std::env::var("HOME") {
-        roots.push(PathBuf::from(&home).join(".local/share/icons"));
+    if let Some(data_home) = kuma_platform::xdg::data_home() {
+        roots.push(data_home.join("icons"));
     }
     roots.push(PathBuf::from("/usr/share/pixmaps"));
     if let Ok(home) = std::env::var("HOME") {

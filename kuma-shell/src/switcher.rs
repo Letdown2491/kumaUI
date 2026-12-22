@@ -44,7 +44,14 @@ impl Step {
         }
     }
 
+    /// The step a `kuma-shell msg switcher` argument names: `next`,
+    /// `previous` or `windows`. `back`, the older spelling, keeps
+    /// working until 2.0, and the shell still writes it into niri's
+    /// local.kdl, so going back to 0.19 keeps Alt+Shift+Tab (#222).
     pub fn named(name: &str) -> Option<Step> {
+        if name.eq_ignore_ascii_case("previous") {
+            return Some(Step::Back);
+        }
         [Step::Next, Step::Back, Step::Windows]
             .into_iter()
             .find(|step| step.name().eq_ignore_ascii_case(name))
@@ -350,6 +357,11 @@ fn is_open(host: &Entity<SwitcherHost>, cx: &mut App) -> bool {
 
 /// A switcher key was pressed.
 pub fn step(step: Step, cx: &mut App) {
+    // window titles never show on a locked screen, whatever holds the
+    // lock (panels follow the same rule)
+    if crate::surfaces::locked(cx) {
+        return;
+    }
     let Some(host) = host(cx) else { return };
     if is_open(&host, cx) {
         host.update(cx, |host, cx| {

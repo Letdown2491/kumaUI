@@ -133,8 +133,7 @@ impl videopane::Host for Browser {
 /// trims back to a char boundary. Returns (lines, capped, total).
 /// Quick Look's reading pane and the viewer's text rung share it.
 pub(crate) fn read_text_capped(path: PathBuf) -> Option<(Vec<String>, bool, u64)> {
-    let mut file = fs::File::open(&path).ok()?;
-    let total = fs::symlink_metadata(&path).ok()?.len();
+    let (mut file, total) = kuma_platform::files::open_regular(&path).ok()?;
     // the head doubles as the binary smell test
     let mut head = vec![0u8; 4096];
     let mut filled = io::Read::read(&mut file, &mut head).unwrap_or(0);
@@ -1092,7 +1091,7 @@ impl Browser {
         cx.spawn(async move |this, cx| {
             let lines = cx
                 .background_spawn(async move {
-                    let mut file = fs::File::open(&bg_path).ok()?;
+                    let (mut file, _) = kuma_platform::files::open_regular(&bg_path).ok()?;
                     let mut buf = vec![0u8; 64 * 1024];
                     let mut filled = 0;
                     while filled < buf.len() {

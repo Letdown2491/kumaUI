@@ -48,13 +48,13 @@ pub fn left_locked() -> bool {
 }
 
 fn path() -> Option<PathBuf> {
-    Some(PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?).join(NAME))
+    Some(kuma_platform::xdg::runtime_dir()?.join(NAME))
 }
 
 /// What tells this compositor from an earlier one: its socket, which can
 /// reuse the name but not the time it was made.
 fn compositor() -> Option<String> {
-    let dir = PathBuf::from(std::env::var_os("XDG_RUNTIME_DIR")?);
+    let dir = kuma_platform::xdg::runtime_dir()?;
     // join keeps an absolute WAYLAND_DISPLAY as it is
     let socket = std::fs::metadata(dir.join(std::env::var_os("WAYLAND_DISPLAY")?)).ok()?;
     Some(format!(

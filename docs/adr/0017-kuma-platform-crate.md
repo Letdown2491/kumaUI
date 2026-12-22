@@ -97,3 +97,7 @@ The crate stayed at 0.2.0 from 480d07e (2026-11-21) through three releases that 
 ## Update (2026-12-08): an app can run its own close
 
 Higuma needed to ask before closing a window with a program still running (#204), but the title bar's close button called `remove_window` directly. `titlebar::bar_with_close` takes an optional `CloseHandler` that the button runs instead, and the handler closes the window itself when it should. `bar` is unchanged and still closes at once, so Koguma and Kamuy needed nothing. The platform still owns the button and its placement; only the decision to close moved to the app.
+
+## Update (2026-12-16): kuma-platform stays at 0.x after 1.0
+
+kumaUI 1.0 promises its files, commands, arguments, and names ([compatibility.md](../compatibility.md)), but not this crate. Only kumaUI's own apps use it, so freezing its API would only slow them down. It stays at 0.x, `release.sh --align` leaves it out, and it keeps its minor bumps when it changes (#225).

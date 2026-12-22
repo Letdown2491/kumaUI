@@ -133,14 +133,17 @@ impl Format {
     }
 
     /// The MBR partition type: what cameras and other systems look at.
-    fn partition_type(self, encrypted: bool) -> &'static str {
-        if encrypted {
-            return "0x83";
-        }
-        match self {
-            Format::ExFat | Format::Ntfs => "0x07",
-            Format::Fat32 => "0x0c",
-            Format::Ext4 => "0x83",
+    fn partition_type(self, encrypted: bool, table: &str) -> &'static str {
+        // GPT's types: Linux file system, and Microsoft basic data
+        let linux = self == Format::Ext4 || encrypted;
+        match (table, linux) {
+            ("gpt", true) => "0fc63daf-8483-4772-8e79-3d69d8477de4",
+            ("gpt", false) => "ebd0a0a2-b9e5-4433-87c0-68b6b72699c7",
+            (_, true) => "0x83",
+            _ => match self {
+                Format::ExFat | Format::Ntfs => "0x07",
+                _ => "0x0c",
+            },
         }
     }
 
@@ -447,6 +450,12 @@ pub(crate) fn mount(object: &str) -> anyhow::Result<PathBuf> {
     Ok(PathBuf::from(path))
 }
 
+/// The partition table a drive gets: MBR, which every computer and
+/// camera reads, unless the drive is past the 2 TiB MBR can address.
+fn partition_table(size: u64) -> &'static str {
+    if size > 2 << 40 { "gpt" } else { "dos" }
+}
+
 /// Erase the drive and give it one partition in the chosen format,
 /// then mount it and say where. Blocks until udisks2 is done.
 pub(crate) fn format(chosen: &Drive, request: &FormatRequest) -> anyhow::Result<PathBuf> {
@@ -472,10 +481,11 @@ pub(crate) fn format(chosen: &Drive, request: &FormatRequest) -> anyhow::Result<
             }
         }
     }
+    let table = partition_table(drive.size);
     let mut table_options = no_options();
     table_options.insert("tear-down", Value::from(true));
     proxy(&drive.object, BLOCK)?
-        .call::<_, _, ()>("Format", &("dos", table_options))
+        .call::<_, _, ()>("Format", &(table, table_options))
         .map_err(said)?;
 
     let mut fs_options = no_options();
@@ -497,7 +507,7 @@ pub(crate) fn format(chosen: &Drive, request: &FormatRequest) -> anyhow::Result<
             &(
                 0u64,
                 0u64,
-                request.format.partition_type(encrypted),
+                request.format.partition_type(encrypted, table),
                 "",
                 no_options(),
                 request.format.udisks(),
@@ -703,7 +713,13 @@ mod tests {
         assert!(Format::ExFat.name_fits("写真フォルダ"));
         assert!(!Format::Ext4.name_fits("写真フォルダ"));
         assert!(Format::Ext4.name_fits(""));
-        assert_eq!(Format::Fat32.partition_type(false), "0x0c");
-        assert_eq!(Format::ExFat.partition_type(true), "0x83");
+        assert_eq!(Format::Fat32.partition_type(false, "dos"), "0x0c");
+        assert_eq!(
+            Format::Ext4.partition_type(false, "gpt"),
+            "0fc63daf-8483-4772-8e79-3d69d8477de4"
+        );
+        assert_eq!(partition_table(3 << 40), "gpt");
+        assert_eq!(partition_table(64 << 30), "dos");
+        assert_eq!(Format::ExFat.partition_type(true, "dos"), "0x83");
     }
 }

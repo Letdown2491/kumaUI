@@ -110,6 +110,12 @@ jobs:
       - name: Check that Koguma builds without video
         run: ./scripts/build.sh check --release --locked -p kuma-files --no-default-features
 
+      # The fuzz target has its own workspace, so nothing else builds it.
+      # Running it needs nightly; checking it on stable keeps it in step
+      # with term-tap and alacritty_terminal.
+      - name: Check that the fuzz target builds
+        run: ./scripts/build.sh check --manifest-path fuzz/Cargo.toml --locked
+
       - name: Build the smoke test image
         run: |
           podman build -t localhost/kuma-test-compositor \

@@ -4,44 +4,86 @@
 //! request is one line of the app's own choosing (Koguma carries a
 //! path, a bare line is its "bring the window forward" poke), and the
 //! stale-socket recovery is the crashed-instance case: a connect
-//! refused removes the file and rebinds.
+//! refused removes the file and rebinds, under a lock so two launches
+//! at once can't both do it.
 
 use std::io::Write as _;
 use std::os::unix::fs::PermissionsExt as _;
 use std::path::PathBuf;
 
-/// The activation socket's path, keyed by app id: the session runtime
-/// dir when the session names one, a uid-suffixed tmp file otherwise.
-fn socket_path_in(runtime: Option<std::ffi::OsString>, app_id: &str) -> PathBuf {
-    match runtime {
-        Some(runtime) => PathBuf::from(runtime).join(format!("{app_id}.sock")),
-        None => PathBuf::from(format!("/tmp/{app_id}-{}.sock", unsafe { libc::getuid() })),
-    }
+/// The activation socket's path, keyed by app id, in the session's
+/// runtime dir. There is no fallback: a socket in /tmp could be bound
+/// first by another account, which would then be handed this app's
+/// requests, so without a runtime dir there is no single instance.
+fn socket_path_in(runtime: Option<PathBuf>, app_id: &str) -> Option<PathBuf> {
+    Some(runtime?.join(format!("{app_id}.sock")))
 }
 
-pub fn socket_path(app_id: &str) -> PathBuf {
-    socket_path_in(std::env::var_os("XDG_RUNTIME_DIR"), app_id)
+pub fn socket_path(app_id: &str) -> Option<PathBuf> {
+    socket_path_in(crate::xdg::runtime_dir(), app_id)
 }
 
 /// Either we own the single-instance socket or another instance
 /// already does. In the handed-over case this process exits after
-/// sending the request, so the return value is always Some here.
+/// sending the request. A lock file beside the socket makes the
+/// check-remove-bind one step: two launches a moment apart could
+/// otherwise both find no listener, and the second would unlink the
+/// first's live socket. Only a refused connect (a crashed instance's
+/// leftover) removes the file.
 fn become_single_instance_in(
     app_id: &str,
-    request: &str,
-    runtime: Option<std::ffi::OsString>,
+    request: &[u8],
+    runtime: Option<PathBuf>,
 ) -> Option<std::os::unix::net::UnixListener> {
-    let path = socket_path_in(runtime, app_id);
-
-    // someone else's session: send the request over and leave
-    if let Ok(mut stream) = std::os::unix::net::UnixStream::connect(&path) {
-        let _ = writeln!(stream, "{request}");
-        std::process::exit(0);
+    use std::os::fd::AsRawFd as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let Some(path) = socket_path_in(runtime, app_id) else {
+        log::warn!("single instance: no XDG_RUNTIME_DIR, so {app_id} runs on its own");
+        return None;
+    };
+    let lock_path = path.with_extension("lock");
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .mode(0o600)
+        .open(&lock_path);
+    match &lock {
+        // held until this function returns, when the listener is bound
+        Ok(file) => {
+            if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX) } != 0 {
+                log::warn!("single instance lock: {}", std::io::Error::last_os_error());
+            }
+        }
+        Err(err) => log::warn!("single instance lock {}: {err}", lock_path.display()),
     }
 
-    // stale socket from a crashed instance (connect refused): remove
-    // and rebind
-    let _ = std::fs::remove_file(&path);
+    match std::os::unix::net::UnixStream::connect(&path) {
+        Ok(mut stream) => {
+            // someone else's session: send the request over and leave
+            let sent = stream
+                .write_all(request)
+                .and_then(|()| stream.write_all(b"\n"));
+            match sent {
+                Ok(()) => std::process::exit(0),
+                Err(err) => {
+                    eprintln!("{app_id}: the running instance didn't take the request: {err}");
+                    std::process::exit(1);
+                }
+            }
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::ConnectionRefused => {
+            // a crashed instance's socket: nothing listens, so it goes
+            let _ = std::fs::remove_file(&path);
+        }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => {
+            // can't tell whether one runs: run without the socket rather
+            // than take one that may be live
+            log::error!("single instance connect {}: {err}", path.display());
+            return None;
+        }
+    }
     match std::os::unix::net::UnixListener::bind(&path) {
         Ok(listener) => {
             // owner-only, enforced rather than assumed: in the runtime
@@ -62,12 +104,14 @@ fn become_single_instance_in(
 }
 
 /// The app-facing single-instance gate: the app id keys the socket,
-/// the request line is what a second instance hands the first.
+/// the request is what a second instance hands the first. Bytes, so a
+/// path that isn't UTF-8 or that starts or ends with spaces arrives as
+/// it was.
 pub fn become_single_instance(
     app_id: &str,
-    request: &str,
+    request: &[u8],
 ) -> Option<std::os::unix::net::UnixListener> {
-    become_single_instance_in(app_id, request, std::env::var_os("XDG_RUNTIME_DIR"))
+    become_single_instance_in(app_id, request, crate::xdg::runtime_dir())
 }
 
 /// Accept loop on a plain thread (blocking is fine there), forwarded
@@ -79,26 +123,35 @@ pub fn become_single_instance(
 /// memory.
 pub fn pump<F>(listener: std::os::unix::net::UnixListener, cx: &mut gpui::App, on_activation: F)
 where
-    F: FnMut(&str, &mut gpui::App) + 'static,
+    F: FnMut(&[u8], &mut gpui::App) + 'static,
 {
     use futures::StreamExt as _;
 
-    let (tx, mut rx) = futures::channel::mpsc::unbounded::<String>();
+    let (tx, mut rx) = futures::channel::mpsc::unbounded::<Vec<u8>>();
     std::thread::Builder::new()
         .name("activation-pump".into())
         .spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = match stream {
                     Ok(stream) => stream,
-                    Err(_) => return,
+                    Err(err) => {
+                        // returning would close the listener, and the next
+                        // launch would take its place as a second instance
+                        log::warn!("activation accept: {err}");
+                        std::thread::sleep(std::time::Duration::from_millis(100));
+                        continue;
+                    }
                 };
                 use std::io::Read as _;
                 let _ = stream.set_read_timeout(Some(std::time::Duration::from_millis(500)));
-                let mut line = String::new();
-                if (&mut stream).take(4096).read_to_string(&mut line).is_err() {
+                let mut request = Vec::new();
+                if (&mut stream).take(4096).read_to_end(&mut request).is_err() {
                     continue;
                 }
-                if tx.unbounded_send(line.trim().to_string()).is_err() {
+                if request.last() == Some(&b'\n') {
+                    request.pop();
+                }
+                if tx.unbounded_send(request).is_err() {
                     return;
                 }
             }
@@ -119,30 +172,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_socket_lives_in_the_runtime_dir_or_a_uid_tmp_file() {
+    fn the_socket_lives_in_the_runtime_dir_and_nowhere_else() {
         let named = socket_path_in(Some("/run/user/1000".into()), "kuma-test");
-        assert_eq!(named, PathBuf::from("/run/user/1000/kuma-test.sock"));
-
-        let fallback = socket_path_in(None, "kuma-test");
-        assert_eq!(
-            fallback,
-            PathBuf::from(format!("/tmp/kuma-test-{}.sock", unsafe { libc::getuid() }))
-        );
+        assert_eq!(named, Some(PathBuf::from("/run/user/1000/kuma-test.sock")));
+        assert_eq!(socket_path_in(None, "kuma-test"), None);
+        assert!(become_single_instance_in("kuma-test-none", b"", None).is_none());
     }
 
     #[test]
     fn a_stale_socket_is_removed_and_rebound() {
         let runtime = std::env::temp_dir();
         let app_id = "kuma-test-stale";
-        let path = socket_path_in(Some(runtime.clone().into_os_string()), app_id);
+        let path = socket_path_in(Some(runtime.clone()), app_id).unwrap();
         let _ = std::fs::remove_file(&path);
 
         // a listener that existed and died leaves the file behind: a
         // crashed instance's signature
         drop(std::os::unix::net::UnixListener::bind(&path).expect("stale bind"));
 
-        let listener = become_single_instance_in(app_id, "", Some(runtime.into_os_string()))
-            .expect("stale socket recovers");
+        let listener =
+            become_single_instance_in(app_id, b"", Some(runtime)).expect("stale socket recovers");
         assert!(listener.local_addr().is_ok());
         // the rebound socket is live: a second bind cannot take it
         assert!(std::os::unix::net::UnixListener::bind(&path).is_err());

@@ -3,9 +3,11 @@
 //! variable that is set but relative (or empty) is "considered an
 //! error" and ignored, falling through to the home-derived path.
 //!
-//! Two bases matter today: `config_dir` (XDG_CONFIG_HOME, the
-//! settings and store files) and `state_dir` (XDG_STATE_HOME, state
-//! that may survive a reboot without belonging in config).
+//! The bases: `config_dir` (XDG_CONFIG_HOME, the settings and store
+//! files), `state_dir` (XDG_STATE_HOME, state that may survive a
+//! reboot without belonging in config), `data_home` (XDG_DATA_HOME,
+//! icons and desktop files), and `runtime_dir` (XDG_RUNTIME_DIR, the
+//! session's sockets).
 
 use std::ffi::OsStr;
 use std::path::PathBuf;
@@ -44,6 +46,25 @@ pub fn state_dir() -> PathBuf {
         ".local/state",
     )
     .unwrap_or_else(|| PathBuf::from(".local/state"))
+}
+
+/// The data base: $XDG_DATA_HOME, else ~/.local/share. None without
+/// a home.
+pub fn data_home() -> Option<PathBuf> {
+    base_dir(
+        std::env::var_os("XDG_DATA_HOME").as_deref(),
+        std::env::var_os("HOME").as_deref(),
+        ".local/share",
+    )
+}
+
+/// The session's runtime dir, the home of its sockets. It has no
+/// fallback: a relative or empty value is ignored, and without one
+/// there is no private place for a socket.
+pub fn runtime_dir() -> Option<PathBuf> {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|dir| dir.is_absolute())
 }
 
 #[cfg(test)]

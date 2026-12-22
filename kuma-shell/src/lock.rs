@@ -49,11 +49,14 @@ const PAM_SERVICES: [&str; 3] = ["kuma-lock", "swaylock", "vlock"];
 /// arrive as secret questions and ignore their answers) get an empty
 /// string instead, so the typed password never rides into a prompt
 /// nobody reads. Anything PAM wants asked interactively (a re-prompt)
-/// is refused; a second secret factor is not carried.
+/// is refused; a second secret question gets an empty answer
+/// (`fingerprint::takes_password`).
 struct PasswordConversation {
     /// The typed password as PAM wants it: scrubbed when the
     /// conversation drops, not left in freed heap (see Drop).
     password: CString,
+    /// Whether the password has been given in this exchange.
+    answered: bool,
 }
 
 impl pam_client2::ConversationHandler for PasswordConversation {
@@ -62,12 +65,13 @@ impl pam_client2::ConversationHandler for PasswordConversation {
     }
 
     fn prompt_echo_off(&mut self, prompt: &CStr) -> Result<CString, pam_client2::ErrorCode> {
-        if fingerprint::finger_prompt(&prompt.to_string_lossy()) {
-            // pam_fprintd's status prompt: the answer is ignored, so
-            // nothing of the password goes along
-            return Ok(CString::default());
+        // pam_fprintd's status prompt ignores its answer, and a second
+        // secret has none: neither gets the password
+        if fingerprint::takes_password(&prompt.to_string_lossy(), false, &mut self.answered) {
+            Ok(self.password.clone())
+        } else {
+            Ok(CString::default())
         }
-        Ok(self.password.clone())
     }
 
     fn text_info(&mut self, msg: &CStr) {
@@ -90,7 +94,7 @@ impl Drop for PasswordConversation {
 
 /// Where Linux-PAM looks for a service. The first file found is the one
 /// it uses.
-const PAM_DIRS: [&str; 2] = ["/etc/pam.d", "/usr/lib/pam.d"];
+pub(crate) const PAM_DIRS: [&str; 2] = ["/etc/pam.d", "/usr/lib/pam.d"];
 
 /// Whether the <service> file PAM would use is usable. A missing file is skipped (the
 /// `other` policy rejects, see authenticate), and so is an existing file
@@ -242,6 +246,7 @@ fn authenticate_chain(user: &str, password: &str) -> Result<(), AuthError> {
         let conversation = PasswordConversation {
             password: CString::new(password.as_bytes())
                 .map_err(|_| AuthError::Systemic("the password holds a NUL byte".into()))?,
+            answered: false,
         };
         match pam_client2::Context::new(service, Some(user), conversation) {
             Ok(mut context) => {
@@ -667,6 +672,7 @@ impl LockState {
         if self.hold == Hold::Session && !cx.unlock_session() {
             log::warn!("the compositor had already ended the session lock");
         }
+        log::info!("the session is unlocked");
         // after the unlock: a crash in between only locks again
         crate::lock_record::clear();
         self.hold = Hold::Nothing;
@@ -727,9 +733,7 @@ impl LockState {
         if self.busy || self.password.is_empty() {
             return;
         }
-        let user = std::env::var("USER")
-            .or_else(|_| std::env::var("LOGNAME"))
-            .unwrap_or_default();
+        let user = fingerprint::current_user();
         if user.is_empty() {
             self.message = Some(AuthNote::Failure("There is no user to unlock for.".into()));
             cx.notify();
@@ -990,6 +994,31 @@ enum LockEvent {
     Wake,
 }
 
+/// What the sleep inhibitor's keeper is told. logind delays sleep only
+/// for a process that holds a `delay` inhibitor, so without one the
+/// machine can go under before the lock surfaces are up, and show the
+/// open desktop for a moment on wake (#230).
+#[derive(Clone, Copy, Debug)]
+enum Inhibit {
+    /// Lock before suspend was turned on or off.
+    Want(bool),
+    /// Sleep is coming: let go once the lock is up, or after
+    /// [`SLEEP_DELAY_MAX`].
+    Sleeping,
+    /// The lock is up (or there is nothing to wait for): sleep may go.
+    Release,
+    /// The machine is back: hold it again, if wanted.
+    Woke,
+}
+
+/// The longest the shell holds sleep back. logind's own limit
+/// (InhibitDelayMaxSec, 5 seconds by default) still applies.
+const SLEEP_DELAY_MAX: Duration = Duration::from_secs(3);
+
+/// How long the fallback lock windows get to draw before sleep: they
+/// have no confirmation like the compositor's `locked`.
+const WINDOWS_DRAW: Duration = Duration::from_millis(300);
+
 /// The one lock path every trigger shares: logind's Lock signal, idle
 /// reaching its timeout, sleep coming, and a restart while locked. An
 /// already-locked session only drops an unlock that was still waiting.
@@ -1112,13 +1141,15 @@ fn uncovered<T: Copy + PartialEq>(displays: &[T], covered: &[T]) -> Vec<T> {
 /// PrepareForSleep all land here through [`engage`].
 pub fn connect(state: &Entity<LockState>, cx: &mut App) {
     let (tx, rx) = unbounded::<LockEvent>();
+    let (inhibit_tx, inhibit_rx) = unbounded::<Inhibit>();
     // The hint rides back the other way: logind's LockedHint is what
     // session tools and future greeters read, and a lock screen that
     // leaves it `no` is a locked session that reports itself open.
     let (hint_tx, hint_rx) = unbounded::<bool>();
 
+    let keeper_tx = inhibit_tx.clone();
     cx.background_spawn(async move {
-        if let Err(err) = run_lock_listener(tx, hint_rx).await {
+        if let Err(err) = run_lock_listener(tx, hint_rx, keeper_tx, inhibit_rx).await {
             log::error!("logind lock listener terminated: {err:#}");
         }
     })
@@ -1137,6 +1168,20 @@ pub fn connect(state: &Entity<LockState>, cx: &mut App) {
     })
     .detach();
 
+    // the inhibitor follows the setting
+    let settings = state.read(cx).settings.clone();
+    let mut wanted = settings.read(cx).idle.lock_before_suspend;
+    let _ = inhibit_tx.try_send(Inhibit::Want(wanted));
+    let want_tx = inhibit_tx.clone();
+    cx.observe(&settings, move |settings, cx| {
+        let now = settings.read(cx).idle.lock_before_suspend;
+        if now != wanted {
+            wanted = now;
+            let _ = want_tx.try_send(Inhibit::Want(now));
+        }
+    })
+    .detach();
+
     let state = state.clone();
     cx.spawn(async move |cx| {
         while let Ok(event) = rx.recv().await {
@@ -1145,6 +1190,9 @@ pub fn connect(state: &Entity<LockState>, cx: &mut App) {
                     let before_suspend = state.read(cx).settings.read(cx).idle.lock_before_suspend;
                     if before_suspend {
                         engage(&state, cx);
+                        release_when_locked(&state, inhibit_tx.clone(), cx);
+                    } else {
+                        let _ = inhibit_tx.try_send(Inhibit::Release);
                     }
                 }
                 LockEvent::Wake => {
@@ -1165,7 +1213,98 @@ pub fn connect(state: &Entity<LockState>, cx: &mut App) {
     .detach();
 }
 
-async fn run_lock_listener(tx: Sender<LockEvent>, hint_rx: Receiver<bool>) -> anyhow::Result<()> {
+/// Let sleep go once the lock covers the screens: when the compositor
+/// says it locked, or once the fallback windows have had a moment to
+/// draw. The keeper lets go after [`SLEEP_DELAY_MAX`] whatever happens.
+fn release_when_locked(state: &Entity<LockState>, inhibit_tx: Sender<Inhibit>, cx: &mut App) {
+    let state = state.clone();
+    cx.spawn(async move |cx| {
+        let started = std::time::Instant::now();
+        while started.elapsed() < SLEEP_DELAY_MAX {
+            let hold = cx.update(|cx| state.read(cx).hold);
+            match hold {
+                Hold::Session => break,
+                Hold::Windows => {
+                    smol::Timer::after(WINDOWS_DRAW).await;
+                    break;
+                }
+                // unlocked in between: nothing to wait for
+                Hold::Nothing => break,
+                Hold::Requested => smol::Timer::after(Duration::from_millis(20)).await,
+            };
+        }
+        let _ = inhibit_tx.try_send(Inhibit::Release);
+    })
+    .detach();
+}
+
+/// Holds logind's sleep inhibitor while Lock before suspend is on, and
+/// lets go of it for each sleep once the lock is up. A logind that
+/// refuses (or a stand-in without Inhibit) costs a warning: the lock
+/// still runs on PrepareForSleep, only without the delay.
+async fn keep_sleep_inhibitor(
+    manager: zbus::Proxy<'static>,
+    to_self: Sender<Inhibit>,
+    commands: Receiver<Inhibit>,
+) {
+    let mut wanted = false;
+    let mut sleeping = false;
+    let mut held: Option<zbus::zvariant::OwnedFd> = None;
+    let mut warned = false;
+    while let Ok(command) = commands.recv().await {
+        match command {
+            Inhibit::Want(want) => {
+                wanted = want;
+                if !want && held.take().is_some() {
+                    log::info!("sleep inhibitor: released (lock before suspend is off)");
+                }
+            }
+            Inhibit::Sleeping => {
+                sleeping = true;
+                let to_self = to_self.clone();
+                smol::spawn(async move {
+                    smol::Timer::after(SLEEP_DELAY_MAX).await;
+                    let _ = to_self.try_send(Inhibit::Release);
+                })
+                .detach();
+                continue;
+            }
+            Inhibit::Release => {
+                if sleeping && held.take().is_some() {
+                    log::info!("sleep inhibitor: released, the machine may sleep");
+                }
+                continue;
+            }
+            Inhibit::Woke => sleeping = false,
+        }
+        if wanted && held.is_none() && !sleeping {
+            let reply = manager
+                .call_method(
+                    "Inhibit",
+                    &("sleep", "kuma-shell", "Locking the screen first", "delay"),
+                )
+                .await;
+            match reply.and_then(|reply| reply.body().deserialize::<zbus::zvariant::OwnedFd>()) {
+                Ok(fd) => {
+                    log::info!("sleep inhibitor: taken");
+                    held = Some(fd);
+                }
+                Err(err) if !warned => {
+                    warned = true;
+                    log::warn!("no sleep inhibitor, so sleep won't wait for the lock: {err:#}");
+                }
+                Err(_) => {}
+            }
+        }
+    }
+}
+
+async fn run_lock_listener(
+    tx: Sender<LockEvent>,
+    hint_rx: Receiver<bool>,
+    inhibit_tx: Sender<Inhibit>,
+    inhibit_rx: Receiver<Inhibit>,
+) -> anyhow::Result<()> {
     // logind is a system-bus service, not a session one
     let connection = zbus::connection::Builder::system()?.build().await?;
     let manager = zbus::Proxy::new(
@@ -1188,6 +1327,12 @@ async fn run_lock_listener(tx: Sender<LockEvent>, hint_rx: Receiver<bool>) -> an
     };
     let path: zbus::zvariant::OwnedObjectPath = reply.body().deserialize()?;
     log::info!("lock listener on session {path}");
+    smol::spawn(keep_sleep_inhibitor(
+        manager,
+        inhibit_tx.clone(),
+        inhibit_rx,
+    ))
+    .detach();
 
     // One session proxy for everything session-shaped: the two signal
     // subscriptions and the hint calls.
@@ -1248,8 +1393,15 @@ async fn run_lock_listener(tx: Sender<LockEvent>, hint_rx: Receiver<bool>) -> an
             Ok(mut stream) => {
                 while let Some(message) = stream.next().await {
                     match message.body().deserialize::<bool>() {
-                        Ok(true) => drop(tx.try_send(LockEvent::Sleep)),
-                        Ok(false) => drop(tx.try_send(LockEvent::Wake)),
+                        Ok(true) => {
+                            // the keeper first: its time limit starts now
+                            let _ = inhibit_tx.try_send(Inhibit::Sleeping);
+                            let _ = tx.try_send(LockEvent::Sleep);
+                        }
+                        Ok(false) => {
+                            let _ = inhibit_tx.try_send(Inhibit::Woke);
+                            let _ = tx.try_send(LockEvent::Wake);
+                        }
                         Err(err) => log::warn!("unreadable PrepareForSleep: {err}"),
                     }
                 }
@@ -1276,6 +1428,7 @@ mod tests {
         // status prompt, and the answer the module ignores is empty
         let mut conversation = PasswordConversation {
             password: CString::new("hunter2").unwrap(),
+            answered: false,
         };
         use pam_client2::ConversationHandler;
         let finger = conversation
@@ -1285,6 +1438,11 @@ mod tests {
         // a real secret prompt still gets the password
         let secret = conversation.prompt_echo_off(c"Password: ").unwrap();
         assert_eq!(secret.to_string_lossy(), "hunter2");
+        // a second secret (a one-time code) is not sent the password
+        let code = conversation
+            .prompt_echo_off(c"Verification code: ")
+            .unwrap();
+        assert_eq!(code.to_string_lossy(), "");
         // and the echo-on refusal stands (a re-prompt is refused, not
         // answered)
         assert!(conversation.prompt_echo_on(c"login: ").is_err());

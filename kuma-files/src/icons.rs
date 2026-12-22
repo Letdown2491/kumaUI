@@ -3,7 +3,6 @@
 //! alpha masks tinted by the element's text color.
 
 use std::borrow::Cow;
-use std::fs;
 use std::path::Path;
 use std::sync::{Arc, LazyLock};
 
@@ -321,16 +320,26 @@ fn svg_options() -> usvg::Options<'static> {
                 default_fallback_selector(ch, fonts, db)
             }),
         },
+        // an <image> may embed its picture as data, but never name a
+        // file: usvg's default reads any local path, so an SVG naming
+        // /dev/zero would read until memory ran out
+        image_href_resolver: usvg::ImageHrefResolver {
+            resolve_data: usvg::ImageHrefResolver::default_data_resolver(),
+            resolve_string: Box::new(|_, _| None),
+        },
         ..Default::default()
     }
 }
 
 /// Rasterize an SVG file into a straight-alpha RGBA `DynamicImage`
 /// fitted within `max x max`, the thumb pipeline's shared
-/// intermediate. resvg executes nothing and fetches nothing, so an
-/// untrusted file is on par with an untrusted raster here.
+/// intermediate. resvg executes nothing, and `svg_options` keeps it
+/// from reading other files, so an untrusted file is on par with an
+/// untrusted raster here.
+const SVG_MAX_BYTES: u64 = 16 * 1024 * 1024;
+
 pub(crate) fn decode_svg_dynamic(path: &Path, max: u32) -> Option<image::DynamicImage> {
-    let bytes = fs::read(path).ok()?;
+    let bytes = kuma_platform::files::read_regular(path, SVG_MAX_BYTES).ok()?;
     decode_svg_bytes_dynamic(&bytes, max)
 }
 
@@ -408,6 +417,24 @@ mod tests {
         assert_eq!((image.width(), image.height()), (256, 128));
         assert_eq!(image.get_pixel(30, 30), image::Rgba([255, 0, 0, 255]));
         assert_eq!(image.get_pixel(200, 64), image::Rgba([0, 0, 0, 0]));
+    }
+
+    #[test]
+    fn an_svg_cannot_read_other_files() {
+        use image::GenericImageView;
+        // a red picture on disk, named by an <image>: the default
+        // resolver would draw it, ours leaves the canvas empty
+        let png = std::env::temp_dir().join(format!("koguma-svg-href-{}.png", std::process::id()));
+        image::RgbaImage::from_pixel(10, 10, image::Rgba([255, 0, 0, 255]))
+            .save(&png)
+            .unwrap();
+        let svg = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="10" height="10"><image width="10" height="10" xlink:href="{}"/></svg>"#,
+            png.display()
+        );
+        let image = decode_svg_bytes_dynamic(svg.as_bytes(), 10).expect("the svg itself decodes");
+        assert_eq!(image.get_pixel(5, 5), image::Rgba([0, 0, 0, 0]));
+        let _ = std::fs::remove_file(&png);
     }
 
     #[test]

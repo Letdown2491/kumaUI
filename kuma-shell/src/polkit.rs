@@ -207,9 +207,9 @@ impl Prompt {
 
 impl Drop for Prompt {
     fn drop(&mut self) {
-        // a dismissed or superseded prompt scrubs its typed password:
-        // the lock screen and the vault form leave no heap copy behind,
-        // and neither does this one
+        // a dismissed or superseded prompt scrubs its typed password,
+        // as the lock screen and the vault form do (typing::edit scrubs
+        // what each key replaces)
         self.password.zeroize();
         // and the fingerprint listener dies with the card: an exchange
         // left running would hold the reader (and the worker) for the
@@ -251,7 +251,9 @@ impl PolkitState {
                     "polkit: refusing {}: a prompt is already open",
                     request.action_id
                 );
-                let _ = existing.reply.try_send(Outcome::Dismissed);
+                // the new request is the one refused: the open card
+                // keeps its own reply, so its password still counts
+                let _ = request.reply.try_send(Outcome::Dismissed);
                 self.prompt = Some(existing);
                 return false;
             }
@@ -1364,7 +1366,7 @@ fn cut_off_at(end: &PumpEnd, asked: Asked, started: Instant) -> Option<Instant> 
 const TYPE_PASSWORD: &str = "Type your password to continue.";
 
 /// Where PAM's service files are, in the order PAM looks.
-const PAM_DIRS: &[&str] = &["/etc/pam.d", "/usr/lib/pam.d"];
+const PAM_DIRS: &[&str] = &crate::lock::PAM_DIRS;
 
 /// Whether the admin prompt's PAM stack uses the fingerprint reader.
 /// Without pam_fprintd there, a touch attempt could only reach the
@@ -1693,11 +1695,10 @@ fn pump_lines<R: std::io::Read, W: std::io::Write>(
                 let answer: &str = if finger {
                     let _ = notes.try_send(PumpNote::new(text.clone(), false));
                     ""
-                } else if echo || answered {
-                    ""
-                } else {
-                    answered = true;
+                } else if fingerprint::takes_password(&text, echo, &mut answered) {
                     typed.as_deref().map_or(password, String::as_str)
+                } else {
+                    ""
                 };
                 if let Err(err) = write_line(writer, answer) {
                     return PumpEnd::Broke(err.to_string());
@@ -1981,28 +1982,28 @@ mod tests {
 
     #[test]
     fn passwd_and_group_text_parse() {
-        let passwd = "root:x:0:0:root:/root:/bin/bash\nmartin:x:1000:1000::/home/martin:/bin/zsh\n";
+        let passwd = "root:x:0:0:root:/root:/bin/bash\nuser:x:1000:1000::/home/user:/bin/zsh\n";
         let users = passwd_entries(passwd);
         assert_eq!(users[0], ("root".into(), 0));
-        assert_eq!(users[1], ("martin".into(), 1000));
-        let group = "wheel:x:10:martin\nkuma:x:2000:\n";
+        assert_eq!(users[1], ("user".into(), 1000));
+        let group = "wheel:x:10:user\nkuma:x:2000:\n";
         let (name, members) = group_entry(group, 10).unwrap();
         assert_eq!(name, "wheel");
-        assert_eq!(members, vec!["martin"]);
+        assert_eq!(members, vec!["user"]);
         assert!(group_entry(group, 99).is_none());
     }
 
     #[test]
     fn candidates_expand_groups_and_dedup() {
-        let passwd = "root:x:0:0:root:/root:/bin/bash\nmartin:x:1000:1000::/home/martin:\n";
-        let group = "wheel:x:10:martin\n";
+        let passwd = "root:x:0:0:root:/root:/bin/bash\nuser:x:1000:1000::/home/user:\n";
+        let group = "wheel:x:10:user\n";
         let identities = vec![Identity::UnixGroup(10), Identity::UnixUser(1000)];
         let candidates = resolve_candidates(&identities, passwd, group);
         // the direct unix-user identity dedups against the group member
         assert_eq!(
             candidates,
             vec![Candidate {
-                name: "martin".into(),
+                name: "user".into(),
                 uid: 1000
             }]
         );
@@ -2072,7 +2073,7 @@ mod tests {
         let (end, _) = pump_conversation(
             BufReader::new(ours),
             &mut writer,
-            &["martin", "cookie-1"],
+            &["user", "cookie-1"],
             "opensesame",
             None,
             &notes_tx,
@@ -2411,7 +2412,7 @@ mod tests {
             let mut reader = BufReader::new(theirs);
             let mut line = String::new();
             reader.read_line(&mut line).unwrap();
-            assert_eq!(line, "martin\n");
+            assert_eq!(line, "user\n");
             line.clear();
             reader.read_line(&mut line).unwrap();
             assert_eq!(line, "cookie-1\n");
@@ -2426,7 +2427,7 @@ mod tests {
         let (end, _) = pump_conversation(
             BufReader::new(ours),
             &mut writer,
-            &["martin", "cookie-1"],
+            &["user", "cookie-1"],
             "opensesame",
             None,
             &notes_tx,
@@ -2455,7 +2456,7 @@ mod tests {
         let (end, _) = pump_conversation(
             BufReader::new(ours),
             &mut writer,
-            &["martin", "cookie-1"],
+            &["user", "cookie-1"],
             "opensesame",
             None,
             &notes_tx,
@@ -2505,7 +2506,7 @@ mod tests {
         let (end, _) = pump_conversation(
             BufReader::new(ours),
             &mut writer,
-            &["martin", "cookie-1"],
+            &["user", "cookie-1"],
             "opensesame",
             None,
             &notes_tx,

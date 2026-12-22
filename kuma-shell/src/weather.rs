@@ -308,10 +308,16 @@ fn parse_places(json: &[u8]) -> anyhow::Result<Vec<Place>> {
     Ok(places)
 }
 
+/// curl's flags for every weather fetch, as the album art's: `-q` first
+/// (or curl reads the user's config), and https only, redirects too, so
+/// a redirect can't carry the location to plain http.
+const CURL_SAFE: [&str; 5] = ["-q", "--proto", "=https", "--proto-redir", "=https"];
+
 /// The places that match a city or postal code, possibly none.
 /// Blocking on purpose: the caller runs it inside `background_spawn`.
 pub fn find_places(query: &str) -> anyhow::Result<Vec<Place>> {
     let output = std::process::Command::new("curl")
+        .args(CURL_SAFE)
         .args([
             "-fsSL",
             "--max-time",
@@ -358,6 +364,7 @@ fn fetch_weather(location: &ResolvedLocation) -> anyhow::Result<(Current, Vec<Fo
         location.lat, location.lon
     );
     let output = std::process::Command::new("curl")
+        .args(CURL_SAFE)
         .args(["-fsSL", "--max-time", "15", "--max-filesize", "1000000"])
         .arg(url)
         .output()?;

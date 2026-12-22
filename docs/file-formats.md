@@ -1,6 +1,6 @@
 # Settings and saved-state files
 
-These are the files kumaUI keeps in your home folder, and what you can rely on when you update, go back to an older version, or edit one by hand.
+These are the files kumaUI keeps in your home folder, and what you can rely on when you update, go back to an older version, or edit one by hand. They are one part of [what 1.0 promises](compatibility.md).
 
 ## What we promise
 
@@ -29,7 +29,7 @@ Going back has limits. You need to go back to a version that has these rules: th
 
 ### config.toml
 
-A TOML file with the sections `bar`, `background`, `theme`, `night_light`, `notifications`, `dock`, `launcher`, `idle`, `clock`, `sysinfo`, and `weather`. [This sample](../kuma-shell/testdata/config-v0.17.0.toml) has every setting in 0.17.0.
+A TOML file with the sections `bar`, `background`, `theme`, `night_light`, `notifications`, `dock`, `launcher`, `idle`, `clock`, `sysinfo`, `weather`, and `workspaces`. [This sample](../kuma-shell/testdata/config-v0.19.0.toml) has every setting in 0.19.0, including the workspace each app opens on (`dock.workspaces`) and the workspaces' icons.
 
 - **Missing setting:** the default is used.
 - **Unknown setting or choice:** ignored, and kept in the file.
@@ -50,7 +50,7 @@ One setting per line: a name, a space, and a value. Lines starting with `#` are 
 |---|---|
 | `color0` to `color15`, `foreground`, `background`, `cursor`, `cursor_text_color` | A color, such as `#89b4fa` |
 | `font_family` | A font name, or `auto` |
-| `font_size` | Points |
+| `font_size` | Points, from 6 to 72 |
 | `font_fallbacks` | Font names with commas between them, or `none` |
 | `scrollback_lines` | Up to 1000000 |
 | `background_opacity`, `background_opacity_unfocused` | 0 to 1 |
@@ -66,7 +66,7 @@ This file is the exception to the rules above. If the shell finds anything it do
 
 ### Koguma's and Kamuy's state
 
-One `name=value` per line. The value is everything after the first `=`. Unknown names and values are kept, and lines without a `=` are dropped.
+One `name=value` per line. The value is everything after the first `=`. Unknown names and values are kept, and lines without a `=` are dropped. A byte that isn't UTF-8, such as one from a hand edit in another encoding, reads as a replacement character, and the rest of the file is kept.
 
 | Koguma | Value |
 |---|---|
