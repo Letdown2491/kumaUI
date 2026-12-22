@@ -331,6 +331,11 @@ pub struct SysMon {
     /// The SSID a connect request is in flight for: the panel's
     /// "joining..." tag. Cleared by the scan that confirms it.
     pub connecting_ssid: Option<String>,
+    /// How the last join ended: the network's name and its failure,
+    /// if any. The Wi-Fi panel's password card takes it to close or
+    /// to say why. A scan cannot stand in: one that lands mid-join
+    /// clears `connecting_ssid` early.
+    pub wifi_joined: Option<(String, Option<String>)>,
     /// The Bluetooth panel's failure line, same life as `wifi_error`.
     pub bt_error: Option<String>,
     /// The device MAC an act is in flight for: the panel's
@@ -912,38 +917,6 @@ impl SysMon {
             .detach();
     }
 
-    /// Write the PSK to a 0600 file in the runtime dir (tmpfs) for
-    /// nmcli's `passwd-file`: the password must not ride argv, where
-    /// any process can read it in /proc/<pid>/cmdline for the
-    /// connect's whole life. nmcli's file format is one
-    /// `setting.property:password` line; the caller removes the file
-    /// when nmcli exits.
-    fn write_wifi_passwd(password: &str) -> anyhow::Result<std::path::PathBuf> {
-        let dir = std::env::var("XDG_RUNTIME_DIR")
-            .context("no XDG_RUNTIME_DIR: nowhere private to put the wifi password")?;
-        Self::write_wifi_passwd_to(std::path::Path::new(&dir), password)
-    }
-
-    /// The write itself, `dir` factored out so tests can point it at a
-    /// scratch directory.
-    fn write_wifi_passwd_to(
-        dir: &std::path::Path,
-        password: &str,
-    ) -> anyhow::Result<std::path::PathBuf> {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        let path = dir.join(format!("kuma-wifi-psk-{}", std::process::id()));
-        let mut file = std::fs::OpenOptions::new()
-            .create(true)
-            .truncate(true)
-            .write(true)
-            .mode(0o600)
-            .open(&path)?;
-        writeln!(file, "802-11-wireless-security.psk:{password}")?;
-        file.flush()?;
-        Ok(path)
-    }
-
     /// A trigger of the NIC's own scan, then a fresh list: the
     /// panel's rescan press. The rescan takes seconds; the list
     /// refreshes when it lands.
@@ -959,12 +932,12 @@ impl SysMon {
         .detach();
     }
 
-    /// Join a network: nmcli uses saved credentials on its own for a
-    /// known SSID, so a password only rides along for a secured
-    /// unknown one. The PSK travels by nmcli's password file, never
-    /// argv: a cleartext argv is world-readable in /proc/<pid>/cmdline
-    /// for the connect's whole life. The next scan reconciles; a
-    /// failure surfaces in the panel as `wifi_error`.
+    /// Join a network. A known or open one goes through nmcli, which
+    /// uses the saved profile on its own. A secured stranger's
+    /// password goes to NetworkManager over D-Bus (`nm::join_with_password`),
+    /// never argv, where any process could read it in
+    /// /proc/<pid>/cmdline. The next scan reconciles; a failure
+    /// surfaces in the panel as `wifi_error`, in plain words.
     pub fn request_wifi_connect(
         &mut self,
         ssid: String,
@@ -972,31 +945,26 @@ impl SysMon {
         cx: &mut Context<Self>,
     ) {
         self.connecting_ssid = Some(ssid.clone());
+        self.wifi_error = None;
+        self.wifi_joined = None;
         cx.notify();
+        let joined = ssid.clone();
         cx.spawn(async move |this, cx| {
             let result = cx
                 .background_spawn(async move {
-                    let passwd_path = match password {
-                        Some(password) => Some(Self::write_wifi_passwd(&password)?),
-                        None => None,
-                    };
+                    if let Some(password) = password {
+                        return crate::nm::join_with_password(&ssid, &password).await;
+                    }
                     // the connect waits on the whole association (DHCP
                     // included), so its bound is the generous one
-                    let mut args = vec!["dev", "wifi", "connect", ssid.as_str()];
-                    if let Some(path) = &passwd_path {
-                        args.push("passwd-file");
-                        args.push(path.to_str().context("non-UTF-8 runtime dir")?);
-                    }
-                    let output = timed_output("nmcli", &args, 60);
-                    if let Some(path) = &passwd_path {
-                        let _ = std::fs::remove_file(path);
-                    }
-                    anyhow::ensure!(output?.status.success(), "nmcli connect failed");
+                    let output = timed_output("nmcli", &["dev", "wifi", "connect", &ssid], 60)?;
+                    anyhow::ensure!(output.status.success(), "{}", nmcli_error(&output.stderr));
                     Ok(())
                 })
                 .await;
             let _ = this.update(cx, |sysmon, cx| {
                 sysmon.wifi_error = result.err().map(|err| format!("{err:#}"));
+                sysmon.wifi_joined = Some((joined, sysmon.wifi_error.clone()));
                 cx.notify();
             });
             // the scan that confirms the join (or the error's state)
@@ -1012,7 +980,7 @@ impl SysMon {
             let result = cx
                 .background_spawn(async move {
                     let output = timed_output("nmcli", &["connection", "delete", &ssid], 15)?;
-                    anyhow::ensure!(output.status.success(), "nmcli delete failed");
+                    anyhow::ensure!(output.status.success(), "{}", nmcli_error(&output.stderr));
                     Ok(())
                 })
                 .await;
@@ -2317,6 +2285,18 @@ fn parse_vpn_connections(output: &str) -> Vec<String> {
         .collect()
 }
 
+/// nmcli's own reason for a failure, for the panel: the first line
+/// of its stderr without the "Error: " prefix. An empty stderr still
+/// says something.
+fn nmcli_error(stderr: &[u8]) -> String {
+    let text = String::from_utf8_lossy(stderr);
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty());
+    match line {
+        Some(line) => line.strip_prefix("Error: ").unwrap_or(line).to_string(),
+        None => "nmcli gave no reason".to_string(),
+    }
+}
+
 /// `nmcli -t` escapes a literal colon in a field as `\:`; split on
 /// the unescaped colons only.
 fn split_nmcli_line(line: &str) -> Vec<String> {
@@ -3297,16 +3277,12 @@ mod tests {
     }
 
     #[test]
-    fn wifi_passwd_file_is_0600_and_nmcli_shaped() {
-        let dir = std::env::temp_dir().join(format!("kuma-psk-test-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = SysMon::write_wifi_passwd_to(&dir, "hunter2 but secret").unwrap();
-        let text = std::fs::read_to_string(&path).unwrap();
-        assert_eq!(text, "802-11-wireless-security.psk:hunter2 but secret\n");
-        use std::os::unix::fs::PermissionsExt;
-        let mode = std::fs::metadata(&path).unwrap().permissions().mode();
-        assert_eq!(mode & 0o777, 0o600);
-        std::fs::remove_dir_all(&dir).unwrap();
+    fn nmcli_errors_read_without_their_prefix() {
+        assert_eq!(
+            nmcli_error(b"Error: No network with SSID 'Home' found.\n"),
+            "No network with SSID 'Home' found."
+        );
+        assert_eq!(nmcli_error(b"\n  \n"), "nmcli gave no reason");
     }
 
     #[test]

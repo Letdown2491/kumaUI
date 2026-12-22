@@ -3031,6 +3031,7 @@ dependencies = [
  "futures-lite",
  "gpui",
  "gpui_platform",
+ "gpui_renderer_wgpu",
  "image",
  "jiff 0.2.46",
  "kuma-platform",

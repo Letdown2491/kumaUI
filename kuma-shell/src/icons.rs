@@ -47,6 +47,8 @@ impl AssetSource for KumaAssets {
             "icons/shield-off.svg" => Some(include_bytes!("../icons/shield-off.svg").as_slice()),
             "icons/lock.svg" => Some(include_bytes!("../icons/lock.svg").as_slice()),
             "icons/key.svg" => Some(include_bytes!("../icons/key.svg").as_slice()),
+            "icons/eye.svg" => Some(include_bytes!("../icons/eye.svg").as_slice()),
+            "icons/eye-off.svg" => Some(include_bytes!("../icons/eye-off.svg").as_slice()),
             "icons/pin.svg" => Some(include_bytes!("../icons/pin.svg").as_slice()),
             "icons/workspaces.svg" => Some(include_bytes!("../icons/workspaces.svg").as_slice()),
             "icons/title.svg" => Some(include_bytes!("../icons/title.svg").as_slice()),

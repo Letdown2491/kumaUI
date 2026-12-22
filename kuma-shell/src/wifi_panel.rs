@@ -2,6 +2,7 @@ use gpui::{
     Context, Div, Entity, FocusHandle, Render, SharedString, Window, div, prelude::*, px, rgb, rgba,
 };
 use kuma_platform::design;
+use zeroize::Zeroize as _;
 
 use crate::controls;
 use crate::keys::{Follow, KeyTarget as _};
@@ -17,8 +18,8 @@ pub struct WifiPanelView {
     on_back: Option<kit::OnBack>,
     geometry: crate::panel::PanelGeometry,
     sysmon: Entity<SysMon>,
-    /// The password prompt's state: which secured unknown network it
-    /// belongs to, the typed text, and the field's focus.
+    /// The password card's state: which secured unknown network it
+    /// opened on, the typed text, and the field's focus.
     password: Option<PasswordEdit>,
     /// The forget button's armed confirm: the ssid waiting for its
     /// second click, one arm at a time, expiring like the kit's row.
@@ -34,7 +35,37 @@ struct PasswordEdit {
     text: String,
     /// All of the text is selected (Ctrl+A): the next key replaces it.
     selected: bool,
+    /// The eye button: the password drawn as typed, not as dots.
+    shown: bool,
+    /// Join was pressed and the answer is not back: the field stops
+    /// taking keys and the button says so.
+    joining: bool,
+    /// Why the last join failed, under the field. The text stays,
+    /// selected, so a retype replaces it.
+    error: Option<String>,
     focus: FocusHandle,
+}
+
+impl PasswordEdit {
+    fn new(ssid: String, focus: FocusHandle) -> Self {
+        Self {
+            ssid,
+            text: String::new(),
+            selected: false,
+            shown: false,
+            joining: false,
+            error: None,
+            focus,
+        }
+    }
+}
+
+impl Drop for PasswordEdit {
+    // the password leaves memory with the card, as typing's own
+    // edits leave none behind
+    fn drop(&mut self) {
+        self.text.zeroize();
+    }
 }
 
 impl WifiPanelView {
@@ -44,7 +75,11 @@ impl WifiPanelView {
         cx: &mut Context<Self>,
         geometry: crate::panel::PanelGeometry,
     ) -> Self {
-        cx.observe(&sysmon, |_, _, cx| cx.notify()).detach();
+        cx.observe(&sysmon, |this, _, cx| {
+            this.settle_join(cx);
+            cx.notify();
+        })
+        .detach();
         sysmon.update(cx, |sysmon, cx| sysmon.scan_wifi_now(cx));
         Self {
             on_back: None,
@@ -102,10 +137,59 @@ impl WifiPanelView {
         }
     }
 
-    /// A password prompt's key handling: Enter joins with what is
+    /// Join with what the card holds. The card stays open, joining,
+    /// until `settle_join` hears how it went.
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.password.as_mut() else {
+            return;
+        };
+        if edit.joining || edit.text.is_empty() {
+            return;
+        }
+        edit.joining = true;
+        edit.error = None;
+        edit.selected = false;
+        let (ssid, password) = (edit.ssid.clone(), edit.text.clone());
+        self.sysmon.update(cx, |sysmon, cx| {
+            sysmon.request_wifi_connect(ssid, Some(password), cx)
+        });
+        cx.notify();
+    }
+
+    /// A join the card is waiting on has an answer: success closes
+    /// the card, a failure says why in it and selects the password.
+    /// The card owns the failure, so the line above the list does
+    /// not repeat it.
+    fn settle_join(&mut self, cx: &mut Context<Self>) {
+        let Some(edit) = self.password.as_mut() else {
+            return;
+        };
+        if !edit.joining {
+            return;
+        }
+        let failure = match &self.sysmon.read(cx).wifi_joined {
+            Some((ssid, failure)) if *ssid == edit.ssid => failure.clone(),
+            _ => return,
+        };
+        self.sysmon.update(cx, |sysmon, _| {
+            sysmon.wifi_joined = None;
+            sysmon.wifi_error = None;
+        });
+        match failure {
+            Some(failure) => {
+                edit.joining = false;
+                edit.error = Some(failure);
+                edit.selected = true;
+            }
+            None => self.password = None,
+        }
+    }
+
+    /// The password card's key handling: Enter joins with what is
     /// typed, escape backs out, characters type silently, ctrl+v
     /// pastes (a 40-char vault password is typed once, by the
-    /// password manager), ctrl+u starts over.
+    /// password manager), ctrl+u starts over. While it joins, only
+    /// escape counts: it closes the card and the join goes on.
     fn password_key(
         &mut self,
         event: &gpui::KeyDownEvent,
@@ -115,6 +199,14 @@ impl WifiPanelView {
         let Some(edit) = self.password.as_mut() else {
             return;
         };
+        if edit.joining {
+            if event.keystroke.key == "escape" {
+                self.password = None;
+                cx.stop_propagation();
+                cx.notify();
+            }
+            return;
+        }
         // any key drops a selection; only typing::edit keeps or makes one
         let mut selected = std::mem::take(&mut edit.selected);
         if selected {
@@ -127,12 +219,8 @@ impl WifiPanelView {
         }
         match event.keystroke.key.as_str() {
             "enter" => {
-                let ssid = edit.ssid.clone();
-                let password = std::mem::take(&mut edit.text);
-                self.password = None;
-                self.sysmon.update(cx, |sysmon, cx| {
-                    sysmon.request_wifi_connect(ssid, Some(password), cx)
-                });
+                self.submit(cx);
+                return;
             }
             "escape" => {
                 self.password = None;
@@ -151,12 +239,25 @@ impl WifiPanelView {
                 if !edited {
                     return;
                 }
+                edit.error = None;
             }
         }
         cx.notify();
     }
 
-    fn ap_row(&mut self, point: &AccessPoint, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn ap_row(
+        &mut self,
+        point: &AccessPoint,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        if let Some(edit) = self
+            .password
+            .as_ref()
+            .filter(|edit| edit.ssid == point.ssid)
+        {
+            return self.password_card(edit, point, window, cx);
+        }
         let ssid = point.ssid.clone();
         let joins_blind = joins_blind(point);
         let joining = self.sysmon.read(cx).connecting_ssid.as_ref() == Some(&ssid);
@@ -239,52 +340,196 @@ impl WifiPanelView {
                     // Tab can leave it and come back
                     let focus = cx.focus_handle().tab_stop(true);
                     focus.focus(window, cx);
-                    this.password = Some(PasswordEdit {
-                        ssid: ssid.clone(),
-                        text: String::new(),
-                        selected: false,
-                        focus,
-                    });
+                    this.password = Some(PasswordEdit::new(ssid.clone(), focus));
                     cx.notify();
                 }));
         }
         row
     }
 
-    fn password_row(&self, edit: &PasswordEdit) -> gpui::Stateful<Div> {
-        div()
+    /// The network's row, opened in place to ask for its password:
+    /// the name, the field with its eye button, why a join failed,
+    /// and Cancel and Join. A long password keeps its end and the
+    /// caret in view: the field shows its tail, clipped at the start.
+    fn password_card(
+        &self,
+        edit: &PasswordEdit,
+        point: &AccessPoint,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<Div> {
+        let theme = crate::theme::current();
+        let focused = edit.focus.is_focused(window);
+        let drawn = if edit.shown {
+            edit.text.clone()
+        } else {
+            "\u{2022}".repeat(edit.text.chars().count())
+        };
+        let border = if edit.error.is_some() {
+            crate::theme::URGENT
+        } else if focused && !edit.joining {
+            theme.accent
+        } else {
+            theme.divider
+        };
+        let field = div()
             .id("wifi-password")
+            .h(px(36.))
+            .pl(px(design::SPACE_MD))
+            .pr(px(6.))
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .rounded(px(design::RADIUS_CONTROL))
+            .bg(rgb(theme.inset))
+            .border_2()
+            .border_color(rgb(border))
+            .cursor_text()
+            .text_size(px(design::TEXT_BODY))
+            .text_color(rgb(if edit.joining {
+                theme.text_dim
+            } else {
+                theme.text
+            }))
+            .on_click(cx.listener(|this, _, window, cx| {
+                if let Some(edit) = &this.password {
+                    edit.focus.focus(window, cx);
+                }
+            }))
+            .child(
+                // end-aligned so an overflow clips the start; the
+                // spacer takes the room back while the text fits
+                div()
+                    .debug_selector(|| "wifi-password-text".into())
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child(
+                        crate::typing::text(drawn, edit.selected)
+                            .whitespace_nowrap()
+                            .debug_selector(|| "wifi-password-typed".into()),
+                    )
+                    .when(focused && !edit.joining, |el| {
+                        el.child(
+                            div()
+                                .debug_selector(|| "wifi-password-caret".into())
+                                .flex_none()
+                                .w(px(1.))
+                                .h(px(18.))
+                                .bg(rgb(theme.accent)),
+                        )
+                    })
+                    .when(edit.text.is_empty(), |el| {
+                        el.child(
+                            div()
+                                .flex_none()
+                                .text_color(rgb(theme.text_dim))
+                                .child("Password"),
+                        )
+                    })
+                    .child(div().flex_1()),
+            )
+            .child(kit::icon_button(
+                "wifi-password-show",
+                if edit.shown {
+                    "icons/eye-off.svg"
+                } else {
+                    "icons/eye.svg"
+                },
+                kit::ButtonVariant::Ghost,
+                cx.listener(|this, _, _, cx| {
+                    if let Some(edit) = this.password.as_mut() {
+                        edit.shown = !edit.shown;
+                        cx.notify();
+                    }
+                }),
+            ));
+
+        let buttons = div()
             .flex()
             .items_center()
             .gap_2()
-            .px_3()
-            .py_2()
-            .rounded(px(design::RADIUS_INNER))
-            .bg(rgb(crate::theme::current().inset))
-            .border_1()
-            .border_color(rgb(crate::theme::current().accent))
-            .child(
-                div()
-                    .text_size(px(design::TEXT_SMALL))
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .child(format!("Password for {}", edit.ssid)),
-            )
             .child(
                 div()
                     .flex_1()
-                    .text_size(px(design::TEXT_BODY))
-                    .text_color(rgb(crate::theme::current().text))
-                    .child(crate::typing::text(
-                        "•".repeat(edit.text.chars().count()),
-                        edit.selected,
-                    )),
+                    .min_w_0()
+                    .text_size(px(design::TEXT_SMALL))
+                    .text_color(rgb(theme.text_dim))
+                    .truncate()
+                    .when(!edit.joining, |el| el.child("Enter to join")),
             )
+            .child(kit::button(
+                "wifi-password-cancel",
+                "Cancel",
+                None,
+                kit::ButtonVariant::Ghost,
+                cx.listener(|this, _, _, cx| {
+                    this.password = None;
+                    cx.notify();
+                }),
+            ))
+            .child(kit::button(
+                "wifi-password-join",
+                if edit.joining { "Joining..." } else { "Join" },
+                None,
+                kit::ButtonVariant::Primary,
+                cx.listener(|this, _, _, cx| this.submit(cx)),
+            ));
+
+        div()
+            .id(gpui::SharedString::from(format!("ap-{}", point.ssid)))
+            .track_focus(&edit.focus)
+            .on_key_down(cx.listener(Self::password_key))
+            .flex()
+            .flex_col()
+            .gap_2()
+            .px_3()
+            .pt_2()
+            .pb_3()
+            .rounded(px(design::RADIUS_INNER))
+            .bg(rgb(theme.surface))
             .child(
                 div()
-                    .text_size(px(design::TEXT_SMALL))
-                    .text_color(rgb(crate::theme::current().text_dim))
-                    .child("Enter to join, Esc to cancel"),
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        gpui::svg()
+                            .path(Self::signal_icon(point.strength))
+                            .size(px(15.))
+                            .text_color(rgb(theme.text)),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_size(px(design::TEXT_BODY))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(theme.text))
+                            .truncate()
+                            .child(point.ssid.clone()),
+                    )
+                    .child(
+                        gpui::svg()
+                            .path("icons/key.svg")
+                            .size(px(12.))
+                            .text_color(rgb(theme.text_dim)),
+                    ),
             )
+            .child(field)
+            .when_some(edit.error.clone(), |el, error| {
+                el.child(
+                    div()
+                        .text_size(px(design::TEXT_SMALL))
+                        .text_color(rgb(crate::theme::URGENT))
+                        .child(error),
+                )
+            })
+            .child(buttons)
     }
 
     /// measured-panel flow: the content height refines the panel
@@ -548,23 +793,15 @@ impl Render for WifiPanelView {
                                 .children(
                                     points
                                         .iter()
-                                        .map(|point| self.ap_row(point, cx).into_any_element())
+                                        .map(|point| {
+                                            self.ap_row(point, window, cx).into_any_element()
+                                        })
                                         .collect::<Vec<_>>(),
                                 ),
                         )
                         .into_any_element(),
                 ]
             });
-
-        // the open password prompt rides under the list
-        if let Some(edit) = &self.password {
-            content = content.child(
-                div()
-                    .track_focus(&edit.focus.clone())
-                    .on_key_down(cx.listener(Self::password_key))
-                    .child(self.password_row(edit)),
-            );
-        }
 
         self.measured(content, window, cx)
     }
@@ -671,6 +908,150 @@ mod tests {
         assert_eq!(armed(&mut window), None);
     }
 
+    /// A card for "Home" with `text` typed, as a join left it.
+    fn card(text: &str, joining: bool, cx: &mut Context<WifiPanelView>) -> PasswordEdit {
+        let mut edit = PasswordEdit::new("Home".into(), cx.focus_handle());
+        edit.text = text.into();
+        edit.joining = joining;
+        edit
+    }
+
+    #[test]
+    fn a_join_answer_closes_the_card_or_says_why() {
+        let mut app = gpui::TestApp::new();
+        let mut window = app.open_window(|_, cx| view(cx));
+        // a failure keeps the card, says why, and selects the password
+        let shown = window.update(|view, _, cx| {
+            view.password = Some(card("hunter2", true, cx));
+            view.sysmon.update(cx, |sysmon, _| {
+                sysmon.wifi_error = Some("Wrong password".into());
+                sysmon.wifi_joined = Some(("Home".into(), Some("Wrong password".into())));
+            });
+            view.settle_join(cx);
+            let edit = view.password.as_ref().expect("a failure closed the card");
+            let sysmon = view.sysmon.read(cx);
+            assert!(
+                sysmon.wifi_error.is_none(),
+                "the line above the list repeats it"
+            );
+            assert!(sysmon.wifi_joined.is_none());
+            (
+                edit.joining,
+                edit.error.clone(),
+                edit.selected,
+                edit.text.clone(),
+            )
+        });
+        assert_eq!(
+            shown,
+            (false, Some("Wrong password".into()), true, "hunter2".into())
+        );
+        // another network's answer is not this card's
+        window.update(|view, _, cx| {
+            view.password = Some(card("hunter2", true, cx));
+            view.sysmon.update(cx, |sysmon, _| {
+                sysmon.wifi_joined = Some(("Cafe".into(), None));
+            });
+            view.settle_join(cx);
+            assert!(view.password.as_ref().is_some_and(|edit| edit.joining));
+        });
+        // success closes it
+        window.update(|view, _, cx| {
+            view.sysmon.update(cx, |sysmon, _| {
+                sysmon.wifi_joined = Some(("Home".into(), None));
+            });
+            view.settle_join(cx);
+            assert!(view.password.is_none(), "a joined network kept its card");
+        });
+    }
+
+    #[test]
+    fn a_joining_card_takes_no_typing_and_escape_closes_it() {
+        let mut app = gpui::TestApp::new();
+        let mut window = app.open_window(|_, cx| view(cx));
+        let mut press = |key: &str| {
+            let event = gpui::KeyDownEvent {
+                keystroke: gpui::Keystroke::parse_with_os(key, gpui::OperatingSystem::Linux)
+                    .unwrap(),
+                is_held: false,
+                prefer_character_input: false,
+            };
+            window.update(|view, window, cx| {
+                if view.password.is_none() {
+                    view.password = Some(card("secret", true, cx));
+                }
+                view.password_key(&event, window, cx);
+                view.password.as_ref().map(|edit| edit.text.clone())
+            })
+        };
+        assert_eq!(press("backspace"), Some("secret".into()));
+        assert_eq!(press("enter"), Some("secret".into()));
+        assert_eq!(press("escape"), None);
+    }
+
+    #[test]
+    fn a_long_password_stays_inside_its_field() {
+        let mut app = gpui::TestApp::with_text_system_and_assets(
+            std::sync::Arc::new(gpui_renderer_wgpu::CosmicTextSystem::new("system-ui")),
+            std::sync::Arc::new(crate::icons::KumaAssets),
+        );
+        // a panel's width: the field must be narrower than 63 dots
+        let options = gpui::WindowOptions {
+            window_bounds: Some(gpui::WindowBounds::Windowed(gpui::Bounds::new(
+                gpui::point(px(0.), px(0.)),
+                gpui::size(px(360.), px(700.)),
+            ))),
+            ..Default::default()
+        };
+        let mut window = app.open_window_with_options(options, |_, cx| {
+            let view = view(cx);
+            view.sysmon.update(cx, |sysmon, _| {
+                sysmon.network = Some(crate::sysmon::NetworkState {
+                    wifi_enabled: true,
+                    access_points: vec![point("Home", 80)],
+                    ..Default::default()
+                });
+            });
+            view
+        });
+        let mut typed = |text: &str| {
+            window.update(|view, window, cx| {
+                let edit = card(text, false, cx);
+                edit.focus.focus(window, cx);
+                view.password = Some(edit);
+                cx.notify();
+            });
+            app.run_until_parked();
+            window.update(|_, window, _| {
+                let bounds = |name| {
+                    window
+                        .debug_element_bounds(name)
+                        .unwrap_or_else(|| panic!("{name} never painted"))
+                };
+                (
+                    bounds("wifi-password-text"),
+                    bounds("wifi-password-typed"),
+                    bounds("wifi-password-caret"),
+                )
+            })
+        };
+        // a short one sits at the start
+        let (area, text, caret) = typed("abc");
+        assert_eq!(text.left(), area.left());
+        assert!(caret.right() <= area.right());
+        // the longest WPA password: its end and the caret stay in
+        // view, and the start is what gets clipped
+        let (area, text, caret) = typed(&"x".repeat(63));
+        assert!(
+            caret.right() <= area.right() && caret.left() >= area.left(),
+            "the caret left the field: {caret:?} in {area:?}"
+        );
+        assert!(
+            text.left() < area.left(),
+            "63 dots fit, so nothing was tested: {text:?} in {area:?}, caret {caret:?}"
+        );
+    }
+
     #[test]
     fn escape_drops_the_selection_before_the_password() {
         let mut app = gpui::TestApp::new();
@@ -684,12 +1065,9 @@ mod tests {
             };
             window.update(|view, window, cx| {
                 if key == "ctrl-a" {
-                    view.password = Some(PasswordEdit {
-                        ssid: "Home".into(),
-                        text: "secret".into(),
-                        selected: false,
-                        focus: cx.focus_handle(),
-                    });
+                    let mut edit = PasswordEdit::new("Home".into(), cx.focus_handle());
+                    edit.text = "secret".into();
+                    view.password = Some(edit);
                 }
                 view.password_key(&event, window, cx);
                 view.password

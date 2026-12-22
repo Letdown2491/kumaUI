@@ -21,8 +21,10 @@ kumaUI 1.0: stable, audited, and promising not to break your setup before 2.0.
 - Koguma's format dialog erases a drive only when you click its button. Enter in the name field no longer starts it, and clicking a locked encrypted drive in the sidebar says Koguma can't unlock it instead of offering to format it.
 - Higuma's font size can be 6 to 72 points, in its settings and with the zoom keys. A size outside that range is ignored.
 - Higuma only starts new tabs in a folder a shell reported if the report names this computer, so a remote shell over ssh can't choose where a local tab opens.
+- The Wi-Fi panel asks for a password in the network's own row, with a button to show the password and Cancel and Join buttons. It used to open under the list and grew past the edge of the panel as you typed.
 
 ### Fixed
+- Joining a Wi-Fi network that needs a password works again. Since 0.10.0, every secured network the computer had not joined before failed with "nmcli connect failed". The password now goes straight to NetworkManager, a failed join says why (such as a wrong password), and it no longer leaves a saved network behind.
 - kumaUI no longer reads the same app folders twice on kumaOS, where `XDG_DATA_DIRS` already names the Flatpak folders, and ignores a relative `XDG_DATA_HOME` or `XDG_RUNTIME_DIR` as the spec asks.
 - Koguma and Kamuy run without the single-instance socket when there is no `XDG_RUNTIME_DIR`, instead of making one in `/tmp` that another account could take first.
 - The shell and the apps find the running niri (or sway) by the socket that answers, not a crashed session's leftover.
